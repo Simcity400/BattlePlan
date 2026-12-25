@@ -51,7 +51,7 @@ priv fn MineField.known_slot(field: MineField, raw: u32) -> Option<u32> { if raw
 priv fn MineField.slot(field: MineField, raw: u32) -> u32 fails { content.Refused } { present(field.known_slot(raw), NO_MINE_LINK)? }
 /// The number of the viewing country.
 fn MineField.raw(field: MineField) -> u32 fails { content.Refused } {
-    let slots = told(try field.given.frame.column(.Countries, "canonical_slot"))?
+    let slots = column_in(field.given.frame, .Countries, "canonical_slot")?
     for at in 0..slots.len() { if slots.number(at) == field.viewer.to_i64() { return slots.keys()[at].low.to_u32() } }
     fail refused("mine summary viewing country is unavailable")
 }
@@ -62,7 +62,7 @@ priv fn MineField.place_in(field: MineField, keys: [record.file.Key], raw: u32) 
     .None
 }
 priv fn MineField.has_states(field: MineField, raw: u32) -> bool fails { content.Refused } {
-    let counts = told(try field.given.frame.column(.CountryCounterInputs, "owned_state_count"))?
+    let counts = column_in(field.given.frame, .CountryCounterInputs, "owned_state_count")?
     counts.number(present(field.place_in(counts.keys(), raw), "mine summary owned-state count is unavailable")?) > 0
 }
 
@@ -70,7 +70,7 @@ priv fn MineField.has_states(field: MineField, raw: u32) -> bool fails { content
 priv fn MineField.intel(field: MineField, source: u32, target: u32) -> i64 fails { content.Refused } {
     if source.to_i32() <= 0 || target.to_i32() <= 0 { return 0 }
     let (owner, wanted) = (field.slot(source)?, field.slot(target)?)
-    let navy = told(try field.given.frame.column(.CountryIntel, "navy"))?
+    let navy = column_in(field.given.frame, .CountryIntel, "navy")?
     let (count, value): (u64, i64) = (0, 0)
     // The rows of a country lie together, so its first and its last one say how many it has.
     let at: u64 = 0
@@ -91,7 +91,7 @@ fn MineField.penalty(field: MineField, raw: u32, enemies: [u32], levels: record.
     let (amount, weighted): (i64, i64) = (0, 0)
     for enemy in enemies {
         if enemy.to_i32() <= 0 || !field.has_states(enemy)? { continue }
-        let fallen = told(try field.given.frame.column(.Capitulation, "capitulated"))?
+        let fallen = column_in(field.given.frame, .Capitulation, "capitulated")?
         if fallen.number(present(field.place_in(fallen.keys(), enemy), "mine penalty enemy capitulation is unavailable")?) != 0 { continue }
         let mines = told(try levels.amount(field.given.links, enemy, field.area))?
         amount = amount.wrapping_add(mines)
@@ -115,10 +115,10 @@ fn MineField.penalty(field: MineField, raw: u32, enemies: [u32], levels: record.
 /// What the country's own modifiers take off.
 priv fn MineField.reduction(field: MineField, raw: u32) -> i64 fails { content.Refused } {
     let frame = field.given.frame
-    let inputs = told(try frame.loose_column(.CountryCounterInputs, "mines_effect_reduction"))?
+    let inputs = loose_column_in(frame, .CountryCounterInputs, "mines_effect_reduction")?
     let place = present(field.place_in(inputs.keys(), raw), "mine penalty country accumulator is unavailable")?
     let recorded: record.rows.Recorded<Option<Option<i64>>> = told(try inputs.nested(place))?
-    let read = told(try recorded.require("CountryCounterInputs.mines_effect_reduction"))?
+    let read = value_of(recorded, "CountryCounterInputs.mines_effect_reduction")?
     let .Some(own) = read else { fail refused("mine reduction accumulator census was refused") }
     if own is .None { return 0 }
     let row = told(try frame.find_by<record.tables.domains.politics.ModifierDefinitionRow>(game.values.modifier_keys.NAVAL_MINES_EFFECT_REDUCTION.to_u64()))?
@@ -205,7 +205,7 @@ priv fn MineField.neutral(field: MineField, enemies: [u32], allies: [u32], level
     let near: std.BTreeSet<u32> = std.BTreeSet.new()
     for raw in enemies { near.insert(field.slot(raw)?) }
     for raw in allies { near.insert(field.slot(raw)?) }
-    let slots = told(try field.given.frame.column(.Countries, "canonical_slot"))?
+    let slots = column_in(field.given.frame, .Countries, "canonical_slot")?
     let countries: Vec<(u32, u32)> = [(slots.number(at).to_u32(), slots.keys()[at].low.to_u32()) for at in 0..slots.len()]
     countries.sort_by_key { own => own.0 }
     let out: Vec<(u32, i64)> = []

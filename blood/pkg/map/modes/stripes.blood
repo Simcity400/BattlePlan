@@ -309,7 +309,7 @@ priv fn Stripes.lay_reach(mut stripes: Stripes, hour: map.hour.Hour, viewer: map
     let frame = map.reads.frame_of(hour, reads)?
     let found = said_once(try record.derive.air.AirRegistry.read(frame))?
     let .Some(registry) = found else { fail map.hour.withheld("Air assignment base registry is unavailable") }
-    let sources = said_once(try map.reads.air.FrameSources.read(frame))?
+    let sources = map.reads.air.FrameSources.read(frame) catch { record.Invalid { why } => fail map.hour.Withheld { why } }
     let defines = lent(modes.stripes.range)?
     let flights = farthest(wings, { handle => base_and_range(handle, frame, registry, defines, sources)? })?
     if flights.is_empty() { return stripes.lay_countries(hour, viewer, modes)? }

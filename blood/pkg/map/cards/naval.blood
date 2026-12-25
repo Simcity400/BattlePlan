@@ -195,12 +195,12 @@ priv fn Desk.pride_of(desk: Desk, slot: u32) -> Option<(record.tables.domains.pr
 }
 /// The number that the country with this slot has in the recording.
 fn Desk.raw_country(desk: Desk, slot: u32, absent: str) -> u32 fails { content.Refused } {
-    let slots = told(try desk.frame().column(.Countries, "canonical_slot"))?
+    let slots = column_in(desk.frame(), .Countries, "canonical_slot")?
     for at in 0..slots.len() { if slots.number(at) == slot.to_i64() { return slots.keys()[at].low.to_u32() } }
     fail refused(absent)
 }
 priv fn Desk.pride_name(desk: Desk, country: record.tables.domains.presentation.CountryCounterInputRow, force: u64) -> str fails { content.Refused } {
-    let read = told(try country.pride_name.require("CountryCounterInputs.pride_name"))?.to_owned()
+    let read = value_of(country.pride_name, "CountryCounterInputs.pride_name")?
     let bytes: Vec<u8> = present(read, "CountryCounterInputs.pride_name for ship ${country.pride_of_the_fleet} was unreadable when recorded")?
     let name = desk.stored(bytes, "pride ship retained name")?
     let navy = desk.force_name(force)?
@@ -233,7 +233,7 @@ priv fn Desk.carrier_bases(desk: Desk, id: u64) -> Vec<u64> fails { content.Refu
 }
 /// The ships of a task force, by number. Only their rows are made: a hover asks this for each task force of a stack, and there are thousands of ships.
 fn Desk.ships_of(desk: Desk, force: u64) -> Vec<record.tables.domains.naval.ShipRow> fails { content.Refused } {
-    let forces = told(try desk.frame().column(.Ships, "task_force"))?
+    let forces = column_in(desk.frame(), .Ships, "task_force")?
     let out: Vec<record.tables.domains.naval.ShipRow> = []
     for at in 0..forces.len() {
         if forces.number(at).to_u64() != force { continue }
@@ -274,7 +274,7 @@ priv fn Desk.sees_force(desk: Desk, members: [u64]) -> bool fails { content.Refu
 priv fn Desk.force_inputs(desk: Desk, id: u64) -> Option<record.tables.base.UnitSupplyInputs> fails { content.Refused } {
     let found = desk.force(id)?
     if found is .None { return .None }
-    let read = told(try desk.force_input(id)?.supply.require("TaskForceCounterInputs.supply"))?.to_owned()
+    let read = value_of(desk.force_input(id)?.supply, "TaskForceCounterInputs.supply")?
     .Some(present(read, "TaskForceCounterInputs.supply task force $id was unreadable when recorded")?)
 }
 
@@ -312,7 +312,7 @@ priv fn Desk.coarse_fleet(desk: Desk, members: [Flotilla], mut out: map.base.Too
 }
 priv fn Desk.coarse_counts(desk: Desk, known: [u64]) -> str fails { content.Refused } {
     let ships = 0i32
-    let forces = told(try desk.frame().column(.Ships, "task_force"))?
+    let forces = column_in(desk.frame(), .Ships, "task_force")?
     // A task force that stands twice counts twice, as in the app.
     for id in known { for at in 0..forces.len() { if forces.number(at).to_u64() == id { ships = ships.wrapping_add(1) } } }
     desk.say("COARSE_COUNTER_NAVIES_DESC", [("SHIPS", .Int32(ships)), ("NAVIES", .Int32(known.len().to_i32()))])?
@@ -412,7 +412,7 @@ priv fn Desk.add_kinds(desk: Desk, member: Flotilla, roster: Roster, mut kinds: 
     let first_model = models.len()
     for (_, at) in order {
         let model: view record.tables.domains.presentation.ShipModelRow = roster.models[at]
-        let read = told(try model.subunit_index.require("ShipModels.subunit_index"))?.to_owned()
+        let read = value_of(model.subunit_index, "ShipModels.subunit_index")?
         let index = present(read, "ship ${model.ship} copied sub-unit index is unreadable")?
         if mine.find_index({ kind => kind.index == index }) is .Some(place) {
             mine[place].bounds[0] = mine[place].bounds[0].wrapping_add(1)
@@ -587,7 +587,7 @@ priv fn Desk.pride_of_raw(desk: Desk, country: u32) -> Option<(record.tables.dom
 /// How a task force stands to its mission in port, as the recorder read it at this hour.
 priv fn Desk.port_mission(desk: Desk, id: u64) -> record.tables.domains.presentation.NavalPortMissionInputs fails { content.Refused } {
     let input = desk.force_input(id)?
-    let read = told(try input.port_mission.require("TaskForceCounterInputs.port_mission"))?.to_owned()
+    let read = value_of(input.port_mission, "TaskForceCounterInputs.port_mission")?
     let own = present(read, "TaskForceCounterInputs.port_mission: task force port mission sample is unreadable")?
     let hour = desk.frame().hour
     if !own.sample_hour.fresh_at(hour) { fail refused("task force $id port mission sample is from hour ${own.sample_hour.text()}, not $hour") }

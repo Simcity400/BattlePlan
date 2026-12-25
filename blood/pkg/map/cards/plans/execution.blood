@@ -128,18 +128,18 @@ priv fn Readiness.group(own: Readiness, handle: u64) -> record.tables.domains.la
 priv fn Readiness.unit(own: Readiness, handle: u64) -> record.tables.domains.land.DivisionRow fails { content.Refused } { map.cards.present(map.cards.told(try own.rows()?.find_by<record.tables.domains.land.DivisionRow>(handle))?, "assigned execution unit ${record.derive.hex(handle)} has no Divisions row")? }
 priv fn Readiness.movement(own: Readiness, handle: u64) -> record.tables.domains.land.DivisionMovementRow fails { content.Refused } { map.cards.present(map.cards.told(try own.rows()?.find_by<record.tables.domains.land.DivisionMovementRow>(handle))?, "assigned execution unit ${record.derive.hex(handle)} has no DivisionMovement row")? }
 priv fn unit_transport(row: record.tables.domains.land.DivisionMovementRow) -> record.tables.domains.land.DivisionOrderTransportInputs fails { content.Refused } {
-    let read = map.cards.told(try row.order_transport.require("DivisionMovement.order_transport"))?
+    let read = map.cards.value_of(row.order_transport, "DivisionMovement.order_transport")?
     let .Some(pack) = read else { fail map.cards.refused("DivisionMovement.order_transport class0 operands are unavailable") }
     pack.clone()
 }
 priv fn execution_inputs(plan: record.tables.domains.land.ArmyOrderPlanRow) -> record.tables.domains.land.OrderExecutionInputs fails { content.Refused } {
-    let read = map.cards.told(try plan.execution.require("ArmyOrderPlans.execution"))?
+    let read = map.cards.value_of(plan.execution, "ArmyOrderPlans.execution")?
     let .Some(inputs) = read else { fail map.cards.refused("ArmyOrderPlans.execution operands are unavailable") }
     inputs.clone()
 }
 /// The convoys that an invasion was given.
 fn invasion_transports(plan: record.tables.domains.land.ArmyOrderPlanRow) -> i32 fails { content.Refused } {
-    let read = map.cards.told(try plan.invasion_transports.require("ArmyOrderPlans.invasion_transports"))?
+    let read = map.cards.value_of(plan.invasion_transports, "ArmyOrderPlans.invasion_transports")?
     let .Some(count) = read else { fail map.cards.refused("the invasion order's allocated convoy count is unavailable") }
     count
 }
@@ -215,7 +215,7 @@ priv fn Readiness.check_relation(own: Readiness, group: record.tables.domains.la
     let slot = own.slot(group.country)?
     let identity: u32 = 0
     if slot != 0 {
-        let slots = map.cards.told(try own.rows()?.column(.Countries, "canonical_slot"))?
+        let slots = map.cards.column_in(own.rows()?, .Countries, "canonical_slot")?
         let place: Option<u64> = .None
         for at in 0..slots.len() { if place is .None && slots.number(at) == slot.to_i64() { place = .Some(at) } }
         identity = slots.keys()[map.cards.present(place, "the execution country has no Countries identity")?].low.to_u32()
@@ -226,7 +226,7 @@ priv fn Readiness.check_relation(own: Readiness, group: record.tables.domains.la
 }
 priv fn Readiness.slot(own: Readiness, raw: u32) -> u32 fails { content.Refused } {
     if raw == 0 { return 0 }
-    let slots = map.cards.told(try own.rows()?.column(.CountryLinks, "canonical_slot"))?
+    let slots = map.cards.column_in(own.rows()?, .CountryLinks, "canonical_slot")?
     slots.number(map.cards.present(slots.find(raw.to_u64()), "execution country $raw has no CountryLinks row")?).to_u32()
 }
 
@@ -266,7 +266,7 @@ priv fn Readiness.planes_for(own: Readiness, order: record.tables.domains.land.A
     if order.paradrop_target.to_i32() < 1 { return Planes.default() }
     if own.transport is .Some(land) && !land.geometry.centroids.contains(order.paradrop_target) { return Planes.default() }
     let frame = own.rows()?
-    let states = map.cards.told(try frame.column(.Provinces, "state"))?
+    let states = map.cards.column_in(frame, .Provinces, "state")?
     let state = states.number(map.cards.present(states.find(order.paradrop_target.to_u64()), "the paradrop source province has no Provinces row")?).to_u32()
     if state == 0 { return Planes.default() }
     let bases = map.cards.told(try frame.complete<record.tables.domains.air.AirBaseRow>())?
@@ -276,7 +276,7 @@ priv fn Readiness.planes_for(own: Readiness, order: record.tables.domains.land.A
     let .Some(owner) = map.cards.there_in(group) else { fail map.cards.refused("the paradrop's owner has no OrdersGroups row") }
     let slot: u32 = 0
     if owner.country != 0 {
-        let slots = map.cards.told(try frame.column(.CountryLinks, "canonical_slot"))?
+        let slots = map.cards.column_in(frame, .CountryLinks, "canonical_slot")?
         slot = slots.number(map.cards.present(slots.find(owner.country.to_u64()), "country ${owner.country} has no CountryLinks row")?).to_u32()
     }
     let id = bases[base].id
@@ -331,7 +331,7 @@ priv fn Paradrop.land(run: Paradrop) -> view map.reads.air.AirTransportContent f
     land
 }
 priv fn Paradrop.is_transport(run: Paradrop, wing: record.tables.domains.air.AirWingRow) -> bool fails { content.Refused } {
-    let read = map.cards.told(try wing.pool_subunit.require("AirWings.pool_subunit"))?
+    let read = map.cards.value_of(wing.pool_subunit, "AirWings.pool_subunit")?
     let .Some(index) = read else { fail map.cards.refused("the paradrop wing's pool sub-unit identity is unavailable") }
     if index == 0 { false } else { run.land()?.is_transport_pool(index)? }
 }
@@ -355,7 +355,7 @@ priv fn Paradrop.reaches_area(run: Paradrop, wing: record.tables.domains.air.Air
     let .Some(base) = registry.bases.get_view(wing.air_base) else { return false }
     let host = run.host(registry, base)?
     if host is .Some(force) && force.mission != 0 { return false }
-    let read = map.cards.told(try wing.raid_reference.require("AirWings.raid_reference"))?
+    let read = map.cards.value_of(wing.raid_reference, "AirWings.raid_reference")?
     let .Some(raid) = read else { fail map.cards.refused("the paradrop wing's raid reference is unavailable") }
     if raid.resolves || wing.mission_mask & TRAINS != 0 { return false }
     let land = run.land()?

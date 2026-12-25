@@ -82,18 +82,17 @@ pub struct HourAsk {
 /// Limits in a drag: 0.15 ms to read the far columns, 0.65 with those near the ground; the far layers with colours and lines 0.50, all layers near
 /// the ground 6 ms of thread time on 4 cores. No memory once the lists have grown.
 pub fn HourSlot.turn(mut slot: HourSlot, source: Source, hour: i32, ask: HourAsk, part: map.layers.run.Part) needs { SlotWork } fails { map.hour.NoHour } {
-    let held: view Held = source.held
     let moment = try map.hour.Moment.of(source.line, hour)
     // Whoever asks for an hour that is not there keeps what he sees, and his layers.
     if moment is .Err(refused) { if !(refused is .Gap(_)) { fail refused.clone() } }
-    slot.choose(held.history, ask)
+    slot.choose(source.held.history, ask)
     match part {
         .Every => go_to(mut slot.pair, source, hour, moment, slot.every)?
         .Front => go_to(mut slot.pair, source, hour, moment, slot.front)?
         .Beside => go_to(mut slot.pair, source, hour, moment, slot.beside)?
     }
     let scene = map.layers.run.Scene {
-        hour: slot.pair.shown.look(held.history), world: ask.world, options: ask.options, camera: ask.camera, ground: ask.ground, marks: .Some(held.past.marks), rosters: .Some(held.past.rosters), straits: .Some(held.past.straits), raid_memory: .Some(held.past.raids)
+        hour: slot.pair.shown.look(source.held.history), world: ask.world, options: ask.options, camera: ask.camera, ground: ask.ground, marks: .Some(source.held.past.marks), rosters: .Some(source.held.past.rosters), straits: .Some(source.held.past.straits), raid_memory: .Some(source.held.past.raids)
         scripts: ask.scripts, scripts_version: ask.scripts_version, campaign: ask.campaign, raid_offers: ask.raid_offers
     }
     slot.layers.build(scene, part)
@@ -103,12 +102,11 @@ pub fn HourSlot.turn(mut slot: HourSlot, source: Source, hour: i32, ask: HourAsk
 
 /// Has the chosen columns read for the hour. What was read for it already stays, whichever half asked for it.
 priv fn go_to(mut pair: map.hour.Pair, source: Source, hour: i32, moment: Result<map.hour.Moment, map.hour.NoHour>, chosen: map.hour.Chosen) needs { SlotWork } fails { map.hour.NoHour } {
-    let held: view Held = source.held
     if moment is .Ok(at) && pair.shown.moment() == .Some(at) {
-        map.hour.show(source.on, held.history, held.near, at, chosen, mut pair.shown)
+        map.hour.show(source.on, source.held.history, source.held.near, at, chosen, mut pair.shown)
         return
     }
-    pair.go(source.on, held.history, held.near, source.line, hour, chosen)?
+    pair.go(source.on, source.held.history, source.held.near, source.line, hour, chosen)?
 }
 
 /// Chooses the layers and their columns, when something is another than before that decides over them.

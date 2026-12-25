@@ -50,11 +50,9 @@ pub fn ResourceIcons.build(mut out: ResourceIcons, given: map.layers.run.LayerGi
     }
     // The load has told why the files cannot be read.
     let .Some(rules) = icons.resource_rules() else { return out.hold_back(.None) }
-    let read = try out.states.read(hour, rules)
-    match read {
-        .Ok(tables) => out.settle(tables.cells()?, rules.content, given.world.basis().texts)
-        .Err(refused) => out.hold_back(.Some(refused.why.clone()))
-    }
+    let tables = out.states.read(hour, rules) catch { map.hour.Withheld { why } => return out.hold_back(.Some(why)) }
+    let cells = tables.cells()?
+    out.settle(cells, rules.content, given.world.basis().texts)
 }
 
 priv fn ResourceIcons.hold_back(mut out: ResourceIcons, move why: Option<str>) {

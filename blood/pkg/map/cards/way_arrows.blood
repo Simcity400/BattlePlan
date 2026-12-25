@@ -250,7 +250,7 @@ priv fn begin_ways(hour: map.hour.Hour, world: map.world.World, viewer: map.read
     told(try countries.check_complete(.CountryLinks))?
     let raw: u32 = 0
     if viewer.ours != 0 {
-        let slots = told(try countries.column(.Countries, "canonical_slot"))?
+        let slots = column_in(countries, .Countries, "canonical_slot")?
         let found: Option<u64> = .None
         for at in 0..slots.len() { if found is .None && slots.number(at) == viewer.ours.to_i64() { found = .Some(at) } }
         raw = slots.keys()[present(found, "viewing country slot ${viewer.ours} has no Countries row")?].low.to_u32()

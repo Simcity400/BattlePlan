@@ -72,7 +72,7 @@ fn RowsGiven.weather_gates(given: RowsGiven) -> Result<Option<[u8; 2]>, str> { (
 priv fn told_gates(given: RowsGiven) -> Option<[u8; 2]> fails { content.Refused } {
     let rows = told(try given.frame.complete<record.tables.domains.presentation.SimulationFeatureRow>())?
     if rows.is_empty() { fail refused("simulation features absent") }
-    let switches = told(try rows[0].weather_suspend.require("SimulationFeatures.weather_suspend"))?
+    let switches = value_of(rows[0].weather_suspend, "SimulationFeatures.weather_suspend")?
     switches.to_owned()
 }
 /// The clock of a province at the hour of the rows.
@@ -199,13 +199,13 @@ fn state_buildings(frame: record.derive.Frame, state: u32) -> Vec<record.tables.
 /// How many levels of naval bases, air bases and radar the viewing country has in the states of a region.
 fn building_counts(given: RowsGiven, viewer: u32, area: u32) -> record.derive.naval.BuildingCounts fails { content.Refused } {
     let count = record.derive.naval.BuildingCounts { naval_base: 0, air_base: 0, radar: 0 }
-    let slots = told(try given.frame.column(.Countries, "canonical_slot"))?
+    let slots = column_in(given.frame, .Countries, "canonical_slot")?
     let place: Option<u64> = .None
     for at in 0..slots.len() { if place is .None && slots.number(at) == viewer.to_i64() { place = .Some(at) } }
     let country = present(place, "naval building viewer country is unavailable")?
     if slots.keys()[country].low.to_u32().to_i32() <= 0 { return count }
     let provinces = given.area(area, "naval building region content is unavailable")?.provinces.view_of()
-    let state_of = told(try given.frame.column(.Provinces, "state"))?
+    let state_of = column_in(given.frame, .Provinces, "state")?
     let states: Vec<u32> = []
     for province in provinces {
         let at = present(state_of.find(province.to_u64()), "naval building province state is unavailable")?
@@ -294,7 +294,7 @@ pub const TEMPLATE_READS: [record.derive.Reads; 4] = [
 /// The name of a division template as the map tells it. `script.texts.templates.display_name` gives the same name and has other words for what is missing.
 pub fn template_name(localisation: content.texts.localisation.Localisation, frame: record.derive.Frame, template: u64) -> str fails { content.Refused } {
     let icon = present(told(try frame.find_by<record.tables.domains.presentation.DivisionTemplateIconRow>(template))?, "DivisionTemplateIcons member $template is absent")?
-    let read = told(try icon.display_name.require("DivisionTemplateIcons.display_name"))?
+    let read = value_of(icon.display_name, "DivisionTemplateIcons.display_name")?
     let .Some(display) = read else { fail refused("DivisionTemplateIcons.display_name was refused when recorded") }
     let daily: Option<record.tables.base.DivisionTemplateRow> = .None
     if display.value is .SameAsDivisionTemplates { daily = .Some(present(told(try frame.find_by<record.tables.base.DivisionTemplateRow>(template))?, "DivisionTemplates member $template is absent")?) }
@@ -311,7 +311,7 @@ pub fn template_name(localisation: content.texts.localisation.Localisation, fram
 priv fn key_text(bytes: [u8]) -> str fails { content.Refused } { std.text.from_utf8_slice(content.parser.c_string(bytes)) catch { std.Malformed { .. } => fail refused("template fallback localisation key is not UTF-8") } }
 priv fn template_tag(frame: record.derive.Frame, raw: i32) -> str fails { content.Refused } {
     if raw <= 0 { fail refused("template country is not positive; its tag is not recorded") }
-    let slots = told(try frame.column(.CountryLinks, "canonical_slot"))?
+    let slots = column_in(frame, .CountryLinks, "canonical_slot")?
     let link = present(slots.find(raw.to_u64()), "CountryLinks member $raw is absent")?
     let slot = slots.number(link).to_u32()
     let countries = told(try frame.complete<record.tables.domains.world.CountryRow>())?

@@ -202,7 +202,7 @@ priv fn Tallied.add(mut tally: Tallied, present_: Result<bool, content.Refused>)
 priv fn Desk.at_border(desk: Desk, id: u64) -> bool fails { content.Refused } {
     let group = desk.row<record.tables.domains.land.DivisionRow>(id, "Divisions member $id is absent")?.orders_group
     if group == 0 { return false }
-    let read = told(try desk.group_input(group)?.border_war_presence.require("OrdersGroupCounterInputs.border_war_presence"))?.to_owned()
+    let read = value_of(desk.group_input(group)?.border_war_presence, "OrdersGroupCounterInputs.border_war_presence")?
     present(read, "OrdersGroupCounterInputs.border_war_presence was unreadable when recorded")? != 0
 }
 priv fn Desk.border_lines(desk: Desk, members: [u64], mut out: map.base.Tooltip) {
@@ -397,7 +397,7 @@ priv fn attack_lines(place: Place, members: [u64], route: Result<Vec<u32>, str>,
 }
 priv fn attack_of(desk: Desk, division: u64, start: u32, goal: u32) -> Option<record.derive.attack.Preview> fails { content.Refused } {
     let ground = AttackGround { desk }
-    let inputs = told(try record.derive.attack.FrameAttack.new(desk.frame(), ground, desk.cards.modifier_names, division))?
+    let inputs = record.derive.attack.FrameAttack.new(desk.frame(), ground, desk.cards.modifier_names, division) catch { record.Invalid { why } => fail content.Refused { why } }
     told(try record.derive.attack.preview(inputs, start, goal))?
 }
 /// Where all of them stand, or nothing when they stand apart. Two that stand apart decide it, whatever is not known of a third.

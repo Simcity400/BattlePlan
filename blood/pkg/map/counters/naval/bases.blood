@@ -114,7 +114,7 @@ pub fn Installations.build(mut out: Installations, given: map.layers.run.LayerGi
         .Ok(all) => .Ok(all)
         .Err(refused) => .Err(refused.why)
     }
-    read_harbors(hour, vision.seen, still, out.bonds, mut out.harbors, mut out.naval_bases, mut out.gaps)?
+    read_harbors(hour, given.vision()?.seen, still, out.bonds, mut out.harbors, mut out.naval_bases, mut out.gaps)?
     if out.buildings.read_tokens(hour, parts.places)? { out.refused_tokens = out.buildings.tokens().refused.clone() }
     out.read_headquarters(hour, parts.places, basis, ours)?
     out.read_facilities(hour, parts.places, basis, ours)?

@@ -24,7 +24,7 @@ struct Timed { unit: u64, province: u32, steps: u32, timing: Timing }
 
 // Divisions
 
-fn Desk.terms(desk: Desk) -> record.derive.movement.HourTerms from { desk } fails { content.Refused } { told(try record.derive.movement.HourTerms.read(desk.frame(), desk.cards.modifier_names))? }
+fn Desk.terms(desk: Desk) -> record.derive.movement.HourTerms from { desk } fails { content.Refused } { (record.derive.movement.HourTerms.read(desk.frame(), desk.cards.modifier_names) catch { record.Invalid { why } => fail content.Refused { why } }) }
 /// When a division arrives: ours at the end of its way, another at the next province.
 fn Desk.division_remaining(desk: Desk, division: u64, ours: bool) -> i64 fails { content.Refused } {
     let terms = desk.terms()?
@@ -96,7 +96,7 @@ fn Desk.has_destination(desk: Desk, path: [u32], count: u32) -> bool fails { con
     if path.len() != count.to_u64() { fail refused("ordinary route count does not match its captured path") }
     if path.is_empty() || path[path.len() - 1] == 0 { return false }
     desk.whole(.Provinces)?
-    told(try desk.frame().column(.Provinces, "state"))?.find(path[path.len() - 1].to_u64()) is .Some(_)
+    column_in(desk.frame(), .Provinces, "state")?.find(path[path.len() - 1].to_u64()) is .Some(_)
 }
 
 // Railway guns, and the ways of counters
@@ -138,7 +138,7 @@ impl content.units.unit_path.MoveWorld for CounterWorld {
         let (.Some(first), .Some(second)) = (source, target) else { return false }
         for row in [first, second] {
             if row.cooldown_ticks != 0 { return false }
-            let read = told(try row.building.require("RailCooldowns.building"))?.to_owned()
+            let read = value_of(row.building, "RailCooldowns.building")?
             let selected = present(read, "fresh ETA railway selected building was refused")?
             let stands = if selected.building is .Some(health) { health.level > 0 } else { false }
             if !stands { return false }
@@ -148,7 +148,7 @@ impl content.units.unit_path.MoveWorld for CounterWorld {
     }
     fn counter_railway_orders_group(world: CounterWorld, handle: u64) -> u64 fails { content.Refused } {
         let gun = world.desk.gun(handle)?
-        let read = told(try gun.fresh.require("RailwayGunCounterInputs.fresh"))?.to_owned()
+        let read = value_of(gun.fresh, "RailwayGunCounterInputs.fresh")?
         let fresh = present(read, "fresh ETA railway inputs were refused")?
         if !fresh.sample_hour.fresh_at(world.desk.frame().hour) { fail refused("fresh ETA railway group is not from the frame hour") }
         present(fresh.orders_group, "fresh ETA railway orders group was refused")?
@@ -189,7 +189,7 @@ fn Desk.gun_preview(desk: Desk, moves: map.reads.moves.Moves, handle: u64, goal:
     Preview { duration, route }
 }
 priv fn Desk.gun_duration(desk: Desk, ways: map.base.sight.MovementContent, gun: record.tables.domains.presentation.RailwayGunCounterInputRow, route: [u32]) -> i64 fails { content.Refused } {
-    let read = told(try gun.fresh.require("RailwayGunCounterInputs.fresh"))?.to_owned()
+    let read = value_of(gun.fresh, "RailwayGunCounterInputs.fresh")?
     let fresh = present(read, "fresh railway ETA inputs were refused")?
     let hour = desk.frame().hour
     if !fresh.sample_hour.fresh_at(hour) { fail refused("fresh railway ETA inputs sampled at ${fresh.sample_hour.text()}, frame is $hour") }
@@ -218,7 +218,7 @@ priv fn Desk.gun_duration(desk: Desk, ways: map.base.sight.MovementContent, gun:
         from_ = to
     }
     if gun.ordinary_path.is_empty() || route[0] != gun.ordinary_path[0] { return duration }
-    let eta = told(try gun.eta.require("RailwayGunCounterInputs.eta"))?.to_owned()
+    let eta = value_of(gun.eta, "RailwayGunCounterInputs.eta")?
     let actual = present(eta, "fresh railway ETA actual first-edge inputs were refused")?
     duration.wrapping_sub(ruled(try game.values.movement.eta_ratio(actual.numerator, actual.current_speed))?)
 }
@@ -241,7 +241,7 @@ priv fn Desk.rail_percentage(desk: Desk, ways: map.base.sight.MovementContent, f
         let row = told(try desk.frame().find<record.tables.domains.land.RailEdgeRow>(record.derive.pair_key(from_, to)))?
         if row is .Some(own) {
             edge = .Some(own.level)
-            health = told(try node.building.require("RailCooldowns.building"))?.to_owned()
+            health = value_of(node.building, "RailCooldowns.building")?
         }
     }
     ruled(try game.values.railways.directed_percentage(node.cooldown_ticks, edge, health, rail.maximum_level))?
@@ -292,7 +292,7 @@ fn Desk.force_remaining(desk: Desk, handle: u64, ours: bool) -> i64 fails { cont
     if !ours && motion.path.is_empty() { fail refused("task force next province is not recorded") }
     if ours && motion.path.len() != force.route_count.to_u64() { fail refused("task force destination route is incomplete") }
     let route: [u32] = if ours { motion.path } else { motion.path[0..1] }
-    let read = told(try motion.fresh.require("TaskForceMapMotion.fresh"))?.to_owned()
+    let read = value_of(motion.fresh, "TaskForceMapMotion.fresh")?
     let fresh = present(read, "fresh naval ETA task-force packet was refused")?
     if !fresh.sample_hour.fresh_at(desk.frame().hour) { fail refused("fresh naval ETA task-force packet belongs to another hour") }
     let areas = ways_of(desk.given.world)?.areas
@@ -309,7 +309,7 @@ fn Desk.force_remaining(desk: Desk, handle: u64, ours: bool) -> i64 fails { cont
         duration = duration.wrapping_add(ruled(try game.values.movement.eta_ratio(distance, speed))?)
         from_ = to
     }
-    let numerator = told(try motion.movement_numerator.require("TaskForceMapMotion.movement_numerator"))?.to_owned()
+    let numerator = value_of(motion.movement_numerator, "TaskForceMapMotion.movement_numerator")?
     let done = present(numerator, "fresh naval ETA movement numerator was refused")?
     let speed = if first_speed is .Some(known) { known } else { desk.force_speed(ways, handle, fresh, present(areas.get_cloned(force.province), "province ${force.province} has no recorded-content strategic region")?)? }
     duration.wrapping_sub(ruled(try game.values.movement.eta_ratio(done, speed))?)

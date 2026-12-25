@@ -38,7 +38,7 @@ priv const FUEL_KEY: u32 = game.values.native.country.AIR_MODIFIER_KEYS[std.aren
 
 /// What a wing burns before its mission counts: less with an ace, and as its country's modifiers say.
 priv fn Burning.modified(burning: Burning, wing: record.tables.domains.air.AirWingRow) -> i64 fails { content.Refused } {
-    let read = told(try wing.fuel_base_raw.require("AirWings.fuel_base_raw"))?.to_owned()
+    let read = value_of(wing.fuel_base_raw, "AirWings.fuel_base_raw")?
     let base = present(read, "state Air wing cached base fuel unavailable")?
     let country = burning.desk.slot_or_none(if wing.country_override > 0 { wing.country_override.to_u32() } else { wing.owner })?
     let countries = lent(burning.countries)?
@@ -47,7 +47,7 @@ priv fn Burning.modified(burning: Burning, wing: record.tables.domains.air.AirWi
         let sources = lent(burning.sources)?
         let found = told(try map.reads.air.RangeSources.ace(sources, wing.ace))?
         if found is .Some(ace) && ace.alive != 0 {
-            let packet = told(try ace.fuel_modifier.require("living ace fuel modifier"))?.to_owned()
+            let packet = value_of(ace.fuel_modifier, "living ace fuel modifier")?
             let raw = present(packet, "living ace fuel accumulator unavailable")?[0]
             let own = told(try countries.effective(FUEL_KEY, raw))?
             let share = told(try map.reads.air.ace_scale(ace.wing, lent(burning.desk.cards.range)?.to_owned(), sources))?
@@ -61,22 +61,22 @@ priv fn Burning.modified(burning: Burning, wing: record.tables.domains.air.AirWi
 /// What the mission of a wing costs with all of its planes. Nothing for a wing that does not fly.
 priv fn Burning.mission_cost(burning: Burning, wing: record.tables.domains.air.AirWingRow, base: record.tables.domains.air.AirBaseRow, pool: record.tables.domains.air.CarrierAirPool) -> Option<i64> fails { content.Refused } {
     let limits = burning.desk.cards.fuel
-    let read = told(try wing.fuel_current_type.require("AirWings.fuel_current_type"))?.to_owned()
+    let read = value_of(wing.fuel_current_type, "AirWings.fuel_current_type")?
     let current = present(read, "state Air current execution unavailable")?
     let (count, index) = (wing.planes, 11u64)
     if current != 0 {
         if current < 0 || current & (current - 1) != 0 { fail refused("state Air current fuel mission is not one positive bit") }
-        let planes = told(try wing.fuel_effective_aircraft.require("AirWings.fuel_effective_aircraft"))?.to_owned()
+        let planes = value_of(wing.fuel_effective_aircraft, "AirWings.fuel_effective_aircraft")?
         count = present(planes, "state Air execution aircraft unavailable")?
         index = 0
         while current >> index.to_i32() & 1 == 0 { index += 1 }
     } else {
         if wing.mission_mask & TRAINING_MISSION == 0 || wing.eligibility_veto != 0 || wing.eligibility_counter > wing.eligibility_limit || wing.planes <= 0 { return .None }
-        let over = told(try wing.fuel_override_resolved.require("AirWings.fuel_override_resolved"))?.to_owned()
+        let over = value_of(wing.fuel_override_resolved, "AirWings.fuel_override_resolved")?
         let elsewhere = present(over, "state Air training base override liveness unavailable")?
         if elsewhere == 1 { return .None }
         if elsewhere != 0 { fail refused("state Air training base override liveness is malformed") }
-        let class = told(try wing.fuel_capacity_class.require("AirWings.fuel_capacity_class"))?.to_owned()
+        let class = value_of(wing.fuel_capacity_class, "AirWings.fuel_capacity_class")?
         let place = present(class, "state Air training capacity class unavailable")?
         let thresholds = lent(limits.thresholds)?
         if place < 0 || place.to_u64() >= thresholds.len() { fail refused("state Air training capacity class is outside recorded-content thresholds") }
@@ -115,10 +115,10 @@ priv fn Burning.read_nights(burning: Burning, area: u32) -> i64 fails { content.
     if provinces.is_empty() { return if NO_QUOTIENT > threshold { 24 } else { 0 } }
     let defines = lent(desk.cards.day_night)?.to_owned()
     desk.whole(.WeatherProvinces)?
-    let column = told(try desk.frame().loose_column(.WeatherProvinces, "daylight"))?
+    let column = loose_column_in(desk.frame(), .WeatherProvinces, "daylight")?
     let first = present(column.find(0), "state Air forecast weather singleton unavailable")?
     let cell: record.rows.Recorded<Option<record.tables.domains.weather.WeatherDaylight>> = told(try column.nested(first))?
-    let read = told(try cell.require("WeatherProvinces.daylight"))?.to_owned()
+    let read = value_of(cell, "WeatherProvinces.daylight")?
     let daylight = present(read, "state Air forecast direction unavailable")?
     let direction = ruled(try daylight.direction(desk.frame().hour))?
     let feather = ruled(try daylight.feather(defines))?
@@ -151,7 +151,7 @@ priv fn Burning.pool(mut burning: Burning, base: record.tables.domains.air.AirBa
         let found = burning.mission_cost(wing, base, pool)?
         let .Some(cost) = found else { continue }
         let amount = (burning.modified(wing)?.wrapping_mul(lent(weight)?.to_owned()) / ONE).wrapping_mul(cost) / ONE
-        let read = told(try wing.fuel_context_mode.require("AirWings.fuel_context_mode"))?.to_owned()
+        let read = value_of(wing.fuel_context_mode, "AirWings.fuel_context_mode")?
         let mode = present(read, "state Air fuel context mode unavailable")?
         if mode > 255 { fail refused("state Air fuel context mode unavailable") }
         // By day only, by night only, or always.
@@ -223,9 +223,9 @@ priv fn Desk.fuel_description(desk: Desk, mut out: map.base.Tooltip) {
     desk.put(mut out, true, "carrier maximum fuel description", try desk.say("FUEL_DAILY_REQUIRED_MAX_DESC_NAVY", []))
 }
 priv fn Desk.land_fuel_header(desk: Desk, row: record.tables.domains.air.AirBaseRegistrationRow) -> str fails { content.Refused } {
-    let given = told(try row.fuel_allocated_raw.require("AirBaseRegistrations.fuel_allocated_raw"))?.to_owned()
+    let given = value_of(row.fuel_allocated_raw, "AirBaseRegistrations.fuel_allocated_raw")?
     let allocated = present(given, "state air-base allocated fuel unavailable")?
-    let needed = told(try row.fuel_demand_raw.require("AirBaseRegistrations.fuel_demand_raw"))?.to_owned()
+    let needed = value_of(row.fuel_demand_raw, "AirBaseRegistrations.fuel_demand_raw")?
     fuel_header(desk.texts(), allocated, present(needed, "state air-base demanded fuel unavailable")?)?
 }
 priv fn Desk.carrier_fuel_header(desk: Desk, inputs: record.tables.domains.air.AirBaseRegistrationCarrierInputs) -> str fails { content.Refused } {
@@ -233,7 +233,7 @@ priv fn Desk.carrier_fuel_header(desk: Desk, inputs: record.tables.domains.air.A
     fuel_header(desk.texts(), allocated, present(inputs.fuel_demand_raw, "carrier demanded fuel was unreadable when recorded")?)?
 }
 priv fn Desk.viewer_fuel(desk: Desk, row: record.tables.domains.air.AirBaseRegistrationRow) -> record.tables.domains.air.AirBaseRegistrationCarrierInputs fails { content.Refused } {
-    let read = told(try row.carrier.require("AirBaseRegistrations.carrier"))?.to_owned()
+    let read = value_of(row.carrier, "AirBaseRegistrations.carrier")?
     let inputs = present(read, "carrier viewer fuel inputs were unreadable when recorded")?
     if desk.slot_or_none(inputs.country)? != row.slot { fail refused("carrier viewer fuel country disagrees with its indexed slot") }
     inputs

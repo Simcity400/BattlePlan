@@ -210,7 +210,7 @@ priv fn flags_of(ways: map.base.sight.MovementContent, province: u32) -> Option<
 priv fn Desk.gun_header(desk: Desk, first: record.tables.domains.presentation.RailwayGunCounterInputRow, count: i32) -> str fails { content.Refused } {
     let country = desk.country_name(desk.slot(first.roster_owner)?)?
     if count != 1 { return desk.say("RAILWAY_GUN_HEADER_MULTIPLE", [("COUNT", .Int32(count)), ("COUNTRY", .Text(country))])? }
-    let read = told(try first.name.require("RailwayGunCounterInputs.name"))?.to_owned()
+    let read = value_of(first.name, "RailwayGunCounterInputs.name")?
     let bytes: Vec<u8> = present(read, "RailwayGunCounterInputs.name was unreadable when recorded")?
     let name = desk.stored(bytes, "railway gun name")?
     desk.say("RAILWAY_GUN_HEADER_SINGLE", [("NAME", .Text(name)), ("COUNTRY", .Text(country))])?

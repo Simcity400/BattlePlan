@@ -42,7 +42,7 @@ priv fn Desk.theatre(desk: Desk, faction: u64, ordinal: u32) -> record.tables.do
     present(told(try desk.frame().find<record.tables.domains.land.FactionTheatreRow>(record.file.Key { high: faction >> 32, low: faction << 32 | ordinal.to_u64() }))?, "FactionTheatres holds no theatre $ordinal of faction $faction")?
 }
 priv fn theatre_name(row: record.tables.domains.land.FactionTheatreRow) -> str fails { content.Refused } {
-    let bytes = told(try row.name.require("FactionTheatres.name"))?.to_owned()
+    let bytes = value_of(row.name, "FactionTheatres.name")?
     std.text.from_utf8_slice(bytes) catch { std.Malformed { .. } => fail refused("the stored theatre name is not UTF-8") }
 }
 priv fn Desk.linked_slot(desk: Desk, raw: u32) -> u32 fails { content.Refused } {
@@ -56,11 +56,11 @@ priv fn Desk.flagged(desk: Desk, slot: u32) -> (str, str) fails { content.Refuse
     (lent(tag)?.to_owned(), lent(word.plain)?.to_owned())
 }
 priv fn Desk.theatre_owner(desk: Desk, row: record.tables.domains.land.FactionTheatreRow) -> (str, str) fails { content.Refused } {
-    let raw = told(try row.owner.require("FactionTheatres.owner"))?.to_owned()
+    let raw = value_of(row.owner, "FactionTheatres.owner")?
     desk.flagged(desk.linked_slot(raw)?)?
 }
 priv fn Desk.theatre_commander(desk: Desk, row: record.tables.domains.land.FactionTheatreRow) -> str fails { content.Refused } {
-    let read = told(try row.commander.require("FactionTheatres.commander"))?.to_owned()
+    let read = value_of(row.commander, "FactionTheatres.commander")?
     let .Some(handle) = read else { return desk.say("FACTION_THEATER_TOOLTIP_NO_COMMANDER", [])? }
     let leader = desk.leader(handle)?
     let name = desk.stored(leader.inherited_text_b, "unit leader name")?
@@ -81,7 +81,7 @@ priv fn Desk.leader_title(desk: Desk, leader: record.tables.domains.intelligence
 }
 /// How many countries there are, and a line for each.
 priv fn Desk.theatre_countries(desk: Desk, row: record.tables.domains.land.FactionTheatreRow) -> (i32, str) fails { content.Refused } {
-    let raws = told(try row.countries.require("FactionTheatres.countries"))?.to_owned()
+    let raws = value_of(row.countries, "FactionTheatres.countries")?
     let slots: Vec<u32> = []
     for raw in raws { slots.push(desk.linked_slot(raw)?) }
     if slots.is_empty() { return (0, desk.say("FACTION_THEATER_TOOLTIP_NO_COUNTRIES", [])?) }
@@ -224,14 +224,14 @@ priv fn Desk.harbour_level(desk: Desk, owner: u32) -> u32 fails { content.Refuse
     present(lent(desk.cards.naval_counts)?.port_detail_level(ONE), "NIntel.NAVY_MAPICON_NAVAL_PORT_VISIBILITY_DETAIL_THRESHOLDS does not hold the five thresholds the game reads")?
 }
 priv fn Desk.has_ships(desk: Desk, province: u32) -> bool fails { content.Refused } {
-    let places = told(try desk.frame().column(.TaskForces, "province"))?
+    let places = column_in(desk.frame(), .TaskForces, "province")?
     for at in 0..places.len() { if places.number(at) == province.to_i64() { return true } }
     false
 }
 priv fn Desk.repair_queue(desk: Desk, province: u32) -> i32 fails { content.Refused } {
     let known = desk.maybe<record.tables.domains.naval.NavalRepairBaseRow>(province.to_u64())?
     if known is .None { fail refused("the repair queue of the naval base in province $province is not recorded") }
-    let queue = told(try desk.frame().column(.NavalRepairQueue, "province"))?
+    let queue = column_in(desk.frame(), .NavalRepairQueue, "province")?
     let count = 0i32
     for at in 0..queue.len() { if queue.number(at) == province.to_i64() { count += 1 } }
     count
@@ -262,7 +262,7 @@ priv fn Desk.occupation_text(desk: Desk, state: u32, token: str, mut voice: Voic
     let core = definition.kind.is_core()
     let occupied = resistance.country
     if core {
-        let read = told(try resistance.map.require("StateResistance.map"))?.to_owned()
+        let read = value_of(resistance.map, "StateResistance.map")?
         occupied = present(present(read, "StateResistance.map was unreadable when recorded")?.core_country, "occupation relation's occupied-country scope was not recorded")?
     }
     let controller = desk.links().slot(place.controller) ?? 0

@@ -169,7 +169,7 @@ priv fn Desk.template(desk: Desk, handle: u64) -> (u32, str) fails { content.Ref
     if icon.country < 0 { fail refused("template $handle country ${icon.country} is unresolved") }
     let raw = icon.country.to_u32()
     let slot = desk.slot(raw)?
-    let key: Vec<u8> = if row.name.is_empty() { told(try row.name_key.require("DivisionTemplates.name_key"))?.to_owned() } else { [] }
+    let key: Vec<u8> = if row.name.is_empty() { value_of(row.name_key, "DivisionTemplates.name_key")? } else { [] }
     if key.is_empty() { return (slot, std.text.from_utf8_slice(row.name) catch { std.Malformed { .. } => fail refused("template name is not UTF-8") }) }
     let word = std.text.from_utf8_slice(key) catch { std.Malformed { .. } => fail refused("template name key is not UTF-8") }
     let country = desk.row<record.tables.domains.world.CountryRow>(raw.to_u64(), "Countries country $raw is absent")?
@@ -318,7 +318,7 @@ priv fn Desk.staff_of(desk: Desk, id: u64) -> Option<(str, record.tables.domains
     let group = desk.orders_group(division.orders_group)?
     if group.leader == 0 || group.hq_provider != id { return .None }
     let input = desk.group_input(group.handle)?
-    let read = told(try input.hq_distance.require("OrdersGroupCounterInputs.hq_distance"))?.to_owned()
+    let read = value_of(input.hq_distance, "OrdersGroupCounterInputs.hq_distance")?
     let distance = present(read, "OrdersGroupCounterInputs.hq_distance was unreadable when recorded")?
     let most = lent(desk.cards.staff_reach)?.to_owned()
     let name = desk.leader_name(group.leader)?
@@ -326,7 +326,7 @@ priv fn Desk.staff_of(desk: Desk, id: u64) -> Option<(str, record.tables.domains
     .Some((desk.say(key, [("NAME", .Text(name)), ("DISTANCE", .Int32(distance))])?, input))
 }
 priv fn enroute_days(input: record.tables.domains.presentation.OrdersGroupCounterInputRow) -> i32 fails { content.Refused } {
-    let read = told(try input.leader_enroute_days.require("OrdersGroupCounterInputs.leader_enroute_days"))?.to_owned()
+    let read = value_of(input.leader_enroute_days, "OrdersGroupCounterInputs.leader_enroute_days")?
     present(read, "OrdersGroupCounterInputs.leader_enroute_days was unreadable when recorded")?
 }
 priv fn Desk.withdrawal(desk: Desk, input: record.tables.domains.presentation.OrdersGroupCounterInputRow) -> str fails { content.Refused } {
@@ -385,7 +385,7 @@ priv fn Desk.enemy_templates(desk: Desk, division: record.tables.domains.land.Di
     let limits = lent(desk.cards.template_limits)?
     let raws = desk.links().raws_of(desk.ours())
     if raws.is_empty() { fail refused("viewing country link missing") }
-    let between = told(try map.base.sight.Between.read(desk.frame(), desk.links()))?
+    let between = map.base.sight.Between.read(desk.frame(), desk.links()) catch { record.Invalid { why } => fail content.Refused { why } }
     let entries = told(try map.base.sight.known_templates(desk.frame(), desk.links(), between, raws[0], division.roster_owner, desk.seen().fog, limits, { template => (try script.texts.templates.display_name(desk.frame(), template, desk.texts())).map_err({ move refusal => refusal.why }) }))?
     let out = script.texts.templates.Rendered { text: "\nEnemy templates\n", refused: [] }
     for entry in entries {
@@ -493,7 +493,7 @@ priv fn Desk.supply_members(desk: Desk, ask: LandAsk) -> Vec<Result<record.table
 }
 
 priv fn dig_in_factor(status: record.tables.domains.land.DivisionStatusRow) -> i64 fails { content.Refused } {
-    let read = told(try status.dig_in_factor.require("DivisionStatus.dig_in_factor"))?.to_owned()
+    let read = value_of(status.dig_in_factor, "DivisionStatus.dig_in_factor")?
     present(read, "DivisionStatus.dig_in_factor was unreadable when recorded")?
 }
 priv fn Desk.dig_in(desk: Desk, members: [u64]) -> str fails { content.Refused } {
@@ -569,7 +569,7 @@ priv fn Desk.no_orders(desk: Desk, ask: LandAsk, mut out: map.base.Tooltip) {
 priv fn Desk.fights_at_border(desk: Desk, id: u64) -> Option<bool> fails { content.Refused } {
     let group = desk.division(id)?.orders_group
     if group == 0 { return .None }
-    let read = told(try desk.group_input(group)?.border_war_presence.require("OrdersGroupCounterInputs.border_war_presence"))?.to_owned()
+    let read = value_of(desk.group_input(group)?.border_war_presence, "OrdersGroupCounterInputs.border_war_presence")?
     .Some(present(read, "OrdersGroupCounterInputs.border_war_presence was unreadable when recorded")? != 0)
 }
 /// The keys of the reasons for which an order cannot be followed.
@@ -579,7 +579,7 @@ priv fn Desk.invalid_orders(desk: Desk, members: [u64]) -> str fails { content.R
         if !desk.is_there(false, id)? { continue }
         let status = desk.status(id)?
         if status.invalid_orders == 0 { continue }
-        let read = told(try status.invalid_orders_reason.require("DivisionStatus.invalid_orders_reason"))?.to_owned()
+        let read = value_of(status.invalid_orders_reason, "DivisionStatus.invalid_orders_reason")?
         let reason = present(read, "DivisionStatus.invalid_orders_reason was unreadable when recorded")?
         if reason < 1 || reason > 7 { return "\n" }
         return "\n${desk.say(ORDER_FAULTS[reason.to_u64() - 1], [])?}"

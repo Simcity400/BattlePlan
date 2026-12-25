@@ -136,7 +136,7 @@ priv fn Place.weather_line(place: Place, mut temperatures: Temperatures) -> str 
     let sky = desk.row<record.tables.domains.weather.WeatherRegionRow>(area.to_u64(), "region weather absent")?
     let ranges = lent(desk.cards.temperature_ranges)?
     let temperature = temperatures.at(desk.rows, desk.given.moment.at.run, place.id)?
-    let mud = told(try own.raw_mud.require("WeatherProvinces.raw_mud"))?.to_owned()
+    let mud = value_of(own.raw_mud, "WeatherProvinces.raw_mud")?
     let flags: [u8; 6] = [sky.light_rain, sky.heavy_rain, sky.snow, sky.blizzard, sky.sandstorm, mud]
     let parts = ""
     for at in 0..6u64 { if flags[at] != 0 { parts = "$parts${desk.say("PROV_TOOLTIP_WEATHER_MODIFIER", [("FRAME", .Int32(at.to_i32() + 1)), ("TEXT", .Text(desk.say(WEATHER_WORDS[at], [])?))])?} " } }
@@ -217,14 +217,14 @@ priv fn Place.port_line(place: Place) -> str fails { content.Refused } {
 priv fn Place.border_text(place: Place, flags: Result<record.tables.domains.politics.StateFlagRow, content.Refused>) -> str fails { content.Refused } {
     if flags is .Err(refusal) { fail refused(refusal.why) }
     let .Ok(flag) = flags else { return "" }
-    if told(try flag.border_conflict_active.require("StateFlags.border_conflict_active"))?.to_owned() == 0 { return "" }
+    if value_of(flag.border_conflict_active, "StateFlags.border_conflict_active")? == 0 { return "" }
     let desk = place.desk
     desk.whole(.States)?
     let viewer = desk.raw_country(desk.ours(), "border viewing country absent")?
     let holder = desk.row<record.tables.domains.world.StateRow>(place.row.state.to_u64(), "border state absent")?.controller
     let involved = told(try map.base.sight.is_same_country(desk.links(), holder, viewer))?
     if !involved {
-        let countries = told(try flag.border_conflict_countries.require("StateFlags.border_conflict_countries"))?.to_owned()
+        let countries = value_of(flag.border_conflict_countries, "StateFlags.border_conflict_countries")?
         for pair in countries { for raw in pair { if !involved { involved = told(try map.base.sight.is_same_country(desk.links(), raw.to_u32(), viewer))? } } }
     }
     if !involved { return "    ${desk.say("BORDER_WAR_NOT_OURS", [])?}" }
@@ -383,7 +383,7 @@ priv fn Place.infrastructure_line(place: Place) -> str fails { content.Refused }
     let level = 0i32
     if place.row.state != 0 {
         let state = desk.row<record.tables.domains.world.StateRow>(place.row.state.to_u64(), "the province's state was not captured")?
-        let read = told(try state.infrastructure.require("States.infrastructure"))?.to_owned()
+        let read = value_of(state.infrastructure, "States.infrastructure")?
         let built = present(read, "the infrastructure limit snapshot was not captured")?
         let name = token_word(desk.frame(), built.building_type)?
         if !content.parser.same_word(name, kind.name) { fail refused("infrastructure snapshot names $name, expected ${kind.name}") }
@@ -532,7 +532,7 @@ priv fn Place.resource_parts(place: Place, mut out: map.base.Tooltip) fails { co
     let known = lent(desk.cards.resources)?
     let .Some(types) = there_in(desk.basis().names.buildings) else { fail refused("the recorded building types are not read") }
     let words = told(try map.base.sight.ResourceWords.read(desk.frame(), desk.given.moment.at.run, types))?
-    let hour = told(try map.base.sight.ResourceHour.read(desk.frame(), desk.given.moment.at.run, known, words))?
+    let hour = map.base.sight.ResourceHour.read(desk.frame(), desk.given.moment.at.run, known, words) catch { record.Invalid { why } => fail content.Refused { why } }
     let holder = told(try hour.holder_slot(state))?
     let is_held = false
     for row in told(try desk.frame().of_first<record.tables.domains.economy.ResourceOriginRow>(state))? { if row.list == 0 && desk.links().slot(row.country) == .Some(holder) { is_held = true } }

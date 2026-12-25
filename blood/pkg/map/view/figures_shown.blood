@@ -135,29 +135,27 @@ fn FiguresShown.release(mut own: FiguresShown) needs { wgpu.Gpu } {
 
 /// The models of a kind. None while their part is not there.
 fn FiguresShown.library(own: FiguresShown, world: map.world.World, kind: FigureKind) -> Option<view map.models.Library> from { own, world } {
-    let parts: view map.world.Parts = world.parts
     match kind {
-        .Table => if parts.table.is_empty() { .None } else { .Some(parts.table[0].library) }
-        .Sprawl => if parts.sprawl.is_empty() { .None } else { .Some(parts.sprawl[0].library) }
-        .Buildings => if parts.buildings.is_empty() { .None } else { .Some(parts.buildings[0].library) }
+        .Table => if world.parts.table.is_empty() { .None } else { .Some(world.parts.table[0].library) }
+        .Sprawl => if world.parts.sprawl.is_empty() { .None } else { .Some(world.parts.sprawl[0].library) }
+        .Buildings => if world.parts.buildings.is_empty() { .None } else { .Some(world.parts.buildings[0].library) }
         .Units => .Some(own.unit_stock.library)
-        .Bridges => if parts.rails.is_empty() { .None } else { .Some(parts.rails[0].library) }
+        .Bridges => if world.parts.rails.is_empty() { .None } else { .Some(world.parts.rails[0].library) }
         .Aircraft => .Some(own.plane_stock.library)
-        .Trains => if parts.trains.is_empty() { .None } else { .Some(parts.trains[0].library) }
+        .Trains => if world.parts.trains.is_empty() { .None } else { .Some(world.parts.trains[0].library) }
     }
 }
 
 /// Their pictures and corners on the card, or empty ones.
 fn FiguresShown.art(own: FiguresShown, world: map.world.World, kind: FigureKind) -> view map.models.Art from { own, world } {
-    let parts: view map.world.Parts = world.parts
     match kind {
-        .Table => if parts.table.is_empty() { own.no_art } else { parts.table[0].art }
-        .Sprawl => if parts.sprawl.is_empty() { own.no_art } else { parts.sprawl[0].art }
-        .Buildings => if parts.buildings.is_empty() { own.no_art } else { parts.buildings[0].art }
+        .Table => if world.parts.table.is_empty() { own.no_art } else { world.parts.table[0].art }
+        .Sprawl => if world.parts.sprawl.is_empty() { own.no_art } else { world.parts.sprawl[0].art }
+        .Buildings => if world.parts.buildings.is_empty() { own.no_art } else { world.parts.buildings[0].art }
         .Units => own.unit_stock.art
-        .Bridges => if parts.rails.is_empty() { own.no_art } else { parts.rails[0].art }
+        .Bridges => if world.parts.rails.is_empty() { own.no_art } else { world.parts.rails[0].art }
         .Aircraft => own.plane_stock.art
-        .Trains => if parts.trains.is_empty() { own.no_art } else { parts.trains[0].art }
+        .Trains => if world.parts.trains.is_empty() { own.no_art } else { world.parts.trains[0].art }
     }
 }
 
@@ -191,16 +189,15 @@ priv fn FiguresShown.swap_crowds(mut own: FiguresShown, mut lines: map.lines.Lin
 fn FiguresShown.open_models(mut own: FiguresShown, world: map.world.World, opening: map.ground.Opening, kind: FigureKind) needs { map.world.Loading } {
     let read = try world.relief()
     let .Ok(relief) = read else { return }
-    let parts: view map.world.Parts = world.parts
     let at = kind.place()
     match kind {
-        .Table => if !parts.table.is_empty() { own.models.open(opening, relief, parts.table[0].library, parts.table[0].art, mut own.ways[at], parts.table[0].library.own_models()) }
-        .Sprawl => if !parts.sprawl.is_empty() { own.models.open(opening, relief, parts.sprawl[0].library, parts.sprawl[0].art, mut own.ways[at], parts.sprawl[0].library.own_models()) }
-        .Buildings => if !parts.buildings.is_empty() { own.models.open(opening, relief, parts.buildings[0].library, parts.buildings[0].art, mut own.ways[at], parts.buildings[0].library.own_models()) }
+        .Table => if !world.parts.table.is_empty() { own.models.open(opening, relief, world.parts.table[0].library, world.parts.table[0].art, mut own.ways[at], world.parts.table[0].library.own_models()) }
+        .Sprawl => if !world.parts.sprawl.is_empty() { own.models.open(opening, relief, world.parts.sprawl[0].library, world.parts.sprawl[0].art, mut own.ways[at], world.parts.sprawl[0].library.own_models()) }
+        .Buildings => if !world.parts.buildings.is_empty() { own.models.open(opening, relief, world.parts.buildings[0].library, world.parts.buildings[0].art, mut own.ways[at], world.parts.buildings[0].library.own_models()) }
         .Units => own.models.open(opening, relief, own.unit_stock.library, own.unit_stock.art, mut own.ways[at], own.unit_stock.library.own_models())
-        .Bridges => if !parts.rails.is_empty() { own.models.open(opening, relief, parts.rails[0].library, parts.rails[0].art, mut own.ways[at], parts.rails[0].library.own_models()) }
+        .Bridges => if !world.parts.rails.is_empty() { own.models.open(opening, relief, world.parts.rails[0].library, world.parts.rails[0].art, mut own.ways[at], world.parts.rails[0].library.own_models()) }
         .Aircraft => own.models.open(opening, relief, own.plane_stock.library, own.plane_stock.art, mut own.ways[at], own.plane_stock.library.own_models())
-        .Trains => if !parts.trains.is_empty() { own.models.open(opening, relief, parts.trains[0].library, parts.trains[0].art, mut own.ways[at], parts.trains[0].library.own_models()) }
+        .Trains => if !world.parts.trains.is_empty() { own.models.open(opening, relief, world.parts.trains[0].library, world.parts.trains[0].art, mut own.ways[at], world.parts.trains[0].library.own_models()) }
     }
 }
 
@@ -287,7 +284,6 @@ fn FiguresShown.take(mut own: FiguresShown, world: map.world.World, slot: HourSl
 }
 
 priv fn FiguresShown.take_units(mut own: FiguresShown, world: map.world.World, slot: HourSlot, step: HourStep, raids: bool, mut taken: Taken) {
-    let parts: view map.world.Parts = world.parts
     let (units, ships, convoys) = (taken.is_new(slot, .Units), taken.is_new(slot, .Ships), taken.is_new(slot, .Convoys))
     if units || ships { own.has_new_ways = true }
     if step.is_due(units || ships) {
@@ -296,7 +292,7 @@ priv fn FiguresShown.take_units(mut own: FiguresShown, world: map.world.World, s
         let fleet: Option<view map.units.Fleet> = if slot.out(.Ships) is .Some(out) { .Some(out.ships[0].fleet) } else { .None }
         own.units.take(standings, places, fleet, !step.goes_on)
     }
-    if convoys && slot.out(.Convoys) is .Some(out) && !parts.figures.is_empty() && parts.figures[0].routes is .Ok(defines) { own.convoys.take(out.convoys[0].routes, defines.convoys) }
+    if convoys && slot.out(.Convoys) is .Some(out) && !world.parts.figures.is_empty() && world.parts.figures[0].routes is .Ok(defines) { own.convoys.take(out.convoys[0].routes, defines.convoys) }
     if units || ships || convoys || raids || own.lacks_for[0] != own.unit_stock.version {
         own.wanted.clear()
         if slot.out(.Units) is .Some(out) { for figure in out.units[0].figures { own.wanted.push(figure.entity) } }
@@ -434,25 +430,24 @@ priv fn FiguresTurn.given(turn: FiguresTurn, is_on: bool) -> map.buildings.Figur
 
 priv fn FiguresShown.advance_units(mut own: FiguresShown, turn: FiguresTurn, given: map.buildings.FiguresGiven, mut glides: map.reads.routes.Glides) needs { sys.maths.C } {
     let (world, now, graphics) = (turn.world, turn.now, turn.shows.graphics)
-    let parts: view map.world.Parts = world.parts
     let layers = world.basis().layers()
-    let hour: Option<view map.buildings.BuildingsHour> = if turn.slot.out(.Buildings) is .Some(out) && !parts.buildings.is_empty() { .Some(out.buildings[0].hour) } else { .None }
+    let hour: Option<view map.buildings.BuildingsHour> = if turn.slot.out(.Buildings) is .Some(out) && !world.parts.buildings.is_empty() { .Some(out.buildings[0].hour) } else { .None }
     // Both take turns by province, so the buildings step out of the way of what moves the units.
     let buildings = std.mem.replace(mut own.buildings, map.buildings.BuildingsShown {})
     if hour is .Some(_) {
-        let _ = buildings.crowd.recover(parts.buildings[0].library, layers)
-        buildings.begin(parts.buildings[0], map.buildings.FiguresGiven { is_on: graphics.buildings, ..given })
+        let _ = buildings.crowd.recover(world.parts.buildings[0].library, layers)
+        buildings.begin(world.parts.buildings[0], map.buildings.FiguresGiven { is_on: graphics.buildings, ..given })
         own.is_on[FigureKind.Buildings.place()] = graphics.buildings
     }
-    if parts.figures.is_empty() {
+    if world.parts.figures.is_empty() {
         let allowed = std.u32.MAX
-        if hour is .Some(all) { buildings.finish(parts.buildings[0], all, mut allowed) }
+        if hour is .Some(all) { buildings.finish(world.parts.buildings[0], all, mut allowed) }
     } else {
         // Figures come and go by the clock of what glides: the other one stands while motion is switched off, and nobody would ever grow up.
         let seen = map.units.UnitsSeen { basis: world.basis(), camera: now.camera, size: now.size, admission: now.admission, time: turn.times.gliding, ambient: turn.times.ambient, land_models: turn.shows.mode.land_models, selected: turn.selected, jumps: turn.times.jumps }
-        own.units.advance(own.unit_stock, parts.figures[0], seen, mut glides) { province, mut allowed =>
+        own.units.advance(own.unit_stock, world.parts.figures[0], seen, mut glides) { province, mut allowed =>
             if hour is .Some(all) {
-                if province == std.u32.MAX { buildings.finish(parts.buildings[0], all, mut allowed) } else { buildings.through(parts.buildings[0], all, province, mut allowed) }
+                if province == std.u32.MAX { buildings.finish(world.parts.buildings[0], all, mut allowed) } else { buildings.through(world.parts.buildings[0], all, province, mut allowed) }
             }
         }
     }
@@ -477,15 +472,14 @@ priv const RAID_TICK: f32 = 0.0f32
 
 /// The planes and ships of raids that are under way, behind the units and before the convoys.
 priv fn FiguresShown.place_raids(mut own: FiguresShown, turn: FiguresTurn) needs { sys.maths.C } {
-    let parts: view map.world.Parts = turn.world.parts
-    if parts.raids.is_empty() || parts.arrows.is_empty() { return }
+    if turn.world.parts.raids.is_empty() || turn.world.parts.arrows.is_empty() { return }
     let .Some(out) = turn.slot.out(.Scripts) else { return }
     let made: view map.raids.RaidIcons = out.scripts[0].raid_icons
     if made.flights.is_empty() { return }
-    let told: view Result<content.raids.RaidGraphicsDefines, str> = parts.arrows[0].raids
+    let told: view Result<content.raids.RaidGraphicsDefines, str> = turn.world.parts.arrows[0].raids
     let .Ok(rules) = told else { return }
     for at in 0..made.flights.len() {
-        let .Some(figure) = made.figure(at, parts.raids[0], turn.world.basis().heights(), rules, RAID_TICK) else { continue }
+        let .Some(figure) = made.figure(at, turn.world.parts.raids[0], turn.world.basis().heights(), rules, RAID_TICK) else { continue }
         if map.units.raid_figure(own.unit_stock, figure) is .Some(placed) { own.placed.push(placed) }
     }
 }
@@ -493,13 +487,12 @@ priv fn FiguresShown.place_raids(mut own: FiguresShown, turn: FiguresTurn) needs
 /// Units, ships, raids and convoys stand in one crowd.
 priv fn FiguresShown.place_units(mut own: FiguresShown, turn: FiguresTurn) needs { sys.maths.C } {
     let (world, times, graphics) = (turn.world, turn.times, turn.shows.graphics)
-    let parts: view map.world.Parts = world.parts
     own.refused.clear()
     std.mem.swap(mut own.placed, mut own.placed_before)
     own.placed.clear()
     own.placed.append_copy(own.units.placed)
     own.place_raids(turn)
-    if !parts.figures.is_empty() && turn.slot.out(.Convoys) is .Some(_) && parts.figures[0].routes is .Ok(defines) && map.units.convoys_are_shown(defines.convoys, turn.now.camera.height, graphics.units, turn.shows.mode.trade_routes) {
+    if !world.parts.figures.is_empty() && turn.slot.out(.Convoys) is .Some(_) && world.parts.figures[0].routes is .Ok(defines) && map.units.convoys_are_shown(defines.convoys, turn.now.camera.height, graphics.units, turn.shows.mode.trade_routes) {
         let start: map.units.ConvoyStart = if times.jumps || times.film_starts { .Repeatable } else { .Fresh(times.gliding.to_bits()) }
         own.convoys.advance(own.unit_stock, defines.convoys, start, times.ambient, world.basis().heights(), mut own.placed, mut own.refused)
     }
@@ -581,12 +574,11 @@ priv fn FiguresShown.hides(own: FiguresShown, kind: FigureKind, graphics: conten
 
 /// What the events of models look like is worked out again when there are more models, or when the weather has arrived.
 priv fn FiguresShown.learn_happenings(mut own: FiguresShown, world: map.world.World) {
-    let parts: view map.world.Parts = world.parts
-    if parts.weather.is_empty() { return }
+    if world.parts.weather.is_empty() { return }
     for at in 0..FIGURE_KINDS {
         let count: u64 = if own.library(world, FigureKind.of(at)) is .Some(library) { library.models.len() } else { 0 }
         if own.happened_for[at] == (count, true) { continue }
-        let made = if own.library(world, FigureKind.of(at)) is .Some(library) { map.models.Happenings.of(library, parts.weather[0]) } else { map.models.Happenings {} }
+        let made = if own.library(world, FigureKind.of(at)) is .Some(library) { map.models.Happenings.of(library, world.parts.weather[0]) } else { map.models.Happenings {} }
         own.happenings[at] = move made
         own.happened_for[at] = (count, true)
     }
@@ -776,18 +768,17 @@ fn FiguresShown.next_due(mut own: FiguresShown, turn: FiguresTurn, mut lines: ma
 /// In how many seconds a train, a plane, a convoy or a missile first comes into the picture.
 priv fn FiguresShown.next_arrival(own: FiguresShown, turn: FiguresTurn) -> Option<f32> needs { sys.maths.C } {
     let (world, now, time, graphics) = (turn.world, turn.now, turn.times.ambient, turn.shows.graphics)
-    let parts: view map.world.Parts = world.parts
     let passing = map.models.Passing.of(now.camera, now.size)
     let next = std.f32.INFINITY
-    if own.is_on[FigureKind.Trains.place()] && !parts.trains.is_empty() && turn.slot.out(.Trains) is .Some(out) {
-        if own.trains.next_arrival(parts.trains[0], out.trains[0].plan, passing, time) is .Some(seconds) { next = next.min(seconds) }
+    if own.is_on[FigureKind.Trains.place()] && !world.parts.trains.is_empty() && turn.slot.out(.Trains) is .Some(out) {
+        if own.trains.next_arrival(world.parts.trains[0], out.trains[0].plan, passing, time) is .Some(seconds) { next = next.min(seconds) }
     }
-    if !parts.aircraft.is_empty() && turn.slot.out(.Aircraft) is .Some(out) {
+    if !world.parts.aircraft.is_empty() && turn.slot.out(.Aircraft) is .Some(out) {
         let hour: view map.aircraft.Flights = out.aircraft[0].flights
-        if own.is_on[FigureKind.Aircraft.place()] { next = next.min(own.flights.next_arrival(hour, parts.aircraft[0], own.plane_stock, passing, time, graphics)) }
+        if own.is_on[FigureKind.Aircraft.place()] { next = next.min(own.flights.next_arrival(hour, world.parts.aircraft[0], own.plane_stock, passing, time, graphics)) }
         if graphics.missile_explosions && now.camera.height - map.base.WATER_HEIGHT < now.camera.defines.map_objects_cutoff { next = next.min(own.flights.next_impact(hour, time, { bounds => now.admission.admits(bounds) })) }
     }
-    if !parts.figures.is_empty() && turn.slot.out(.Convoys) is .Some(_) && parts.figures[0].routes is .Ok(defines) && map.units.convoys_are_shown(defines.convoys, now.camera.height, graphics.units, turn.shows.mode.trade_routes) {
+    if !world.parts.figures.is_empty() && turn.slot.out(.Convoys) is .Some(_) && world.parts.figures[0].routes is .Ok(defines) && map.units.convoys_are_shown(defines.convoys, now.camera.height, graphics.units, turn.shows.mode.trade_routes) {
         next = next.min(own.convoys.next_arrival(own.unit_stock, defines.convoys, passing, world.basis().heights()))
     }
     if next.is_finite() { .Some(next) } else { .None }

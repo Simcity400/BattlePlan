@@ -157,8 +157,8 @@ priv fn Desk.has_capitulated(desk: Desk, country: u32) -> bool fails { content.R
     fail refused("the occupied country has no CountryCounterInputs row")
 }
 priv fn Desk.victory_points(desk: Desk, state: u32) -> i64 fails { content.Refused } {
-    let states = told(try desk.frame().column(.Provinces, "state"))?
-    let points = told(try desk.frame().column(.Provinces, "victory_points"))?
+    let states = column_in(desk.frame(), .Provinces, "state")?
+    let points = column_in(desk.frame(), .Provinces, "victory_points")?
     let sum = 0i64
     for at in 0..states.len() { if states.number(at) == state.to_i64() { sum += points.number(at) } }
     sum
