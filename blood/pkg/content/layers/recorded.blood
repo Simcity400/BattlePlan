@@ -262,7 +262,7 @@ priv fn mounted(identity: Identity, move pack: Option<Pack>, missing: str, optio
         content.script.Vocabulary.none()
     } } }
     if withheld is .Some(reason) { lines.push("The game's executable tables are withheld: $reason") }
-    Mount { layers, recorded, shown: [], shown_defines: [], notes: Notebook.new(), words, reports_uncovered: false, changed, lines, packs: move held, base_uncompared: uncompared, standing: Standing.new(seen) }
+    Mount { layers, recorded, shown: [], shown_defines: [], notes: Notebook.new(), words, reports_uncovered: false, changed, lines, packs: move held, base_uncompared: uncompared, pieces: Pieces.none(), standing: Standing.new(seen) }
 }
 
 /// The carried files beside the installed ones: the recording's facts, the installation's artwork.

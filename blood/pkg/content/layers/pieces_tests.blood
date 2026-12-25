@@ -1,0 +1,183 @@
+/// What readers make is kept for exactly the files that it was made of.
+namespace content.layers
+
+/// A mount of the installation at `root` whose readers keep what they make, for a game whose program has these tables.
+fn keeping(root: str, program: str, tables: u8) -> Mount needs { content.Reading } fails { content.Failure } {
+    let (mount, _) = gather(options_of(root))?
+    mount.words.identity = [tables; 32]
+    mount.keep_in("$root/cache/pieces", program)
+    mount
+}
+/// The ideas of the game as one text, and whether they had to be read.
+fn ideas_of(mount: Mount, form: str) -> (str, bool) needs { content.Reading } fails { content.Failure } {
+    let is_made = false
+    let text = mount.layers().kept("ideas", form, { stack =>
+        is_made = true
+        stack.note_refused("an idea")
+        try all_ideas(stack)
+    })?
+    (text, is_made)
+}
+fn all_ideas(layers: Layers) -> str needs { content.Reading } fails { content.Failure } {
+    let out: str = ""
+    for path in layers.listed("common/ideas/", ".txt")? { out.push(std.text.from_utf8_lossy(layers.read(path)?)) }
+    out
+}
+/// What another opening gets, and whether it had to read it. It keeps what it made.
+fn opened(root: str, program: str, tables: u8, form: str) -> (str, bool) needs { content.Reading } fails { content.Failure } {
+    let mount = keeping(root, program, tables)?
+    let got = try ideas_of(mount, form)
+    let noted = mount.layers().notes.so_far().refused.contains("an idea")
+    let faults = mount.keep_made(false)
+    let _ = mount.close()
+    if !noted || faults.len() > 0 { fail content.Failure.invalid("not noted, or not written: ${std.text.join(faults, "; ")}") }
+    got?
+}
+test "what a reader made comes back for the same files alone, with what it noted" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-pieces")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let root = folder.path().replace("\\", "/")
+        installation(root)?
+        let own = "$root/steamapps/workshop/content/394360/111/common/ideas/mod.txt"
+        let first = "ideas = { a = 1 }ideas = { b = 1 }"
+        assert opened(root, "1", 1, "1")? == (first.clone(), true) && opened(root, "1", 1, "1")? == (first.clone(), false)
+        // Artwork is no fact. Another fact, version, build of the game or form is another piece, and takes the place of the last one.
+        put("$root/steamapps/common/Game/gfx/flags/GER.tga", "another flag")?
+        assert opened(root, "1", 1, "1")? == (first.clone(), false)
+        for (program, tables, form) in [("2", 1u8, "1"), ("1", 2, "1"), ("1", 1, "2"), ("1", 1, "1")] {
+            assert opened(root, program, tables, form)? == (first.clone(), true) && opened(root, program, tables, form)? == (first.clone(), false)
+        }
+        put(own, "ideas = { b = 2 }")?
+        assert opened(root, "1", 1, "1")? == ("ideas = { a = 1 }ideas = { b = 2 }", true) && opened(root, "1", 1, "1")?.1 == false
+        put(own, "ideas = { b = 1 }")?
+        assert opened(root, "1", 1, "1")? == (first.clone(), true)
+        let files = std.sys.Fs.list("$root/cache/pieces")?
+        assert files.len() == 1
+        let path = "$root/cache/pieces/${files[0].name}"
+        let whole = std.sys.Fs.read(path)?
+        for at in [0u64, 20, 44, 52, 56, whole.len() - 1] {
+            let bent = whole.clone()
+            bent[at] = bent[at] ^ 16
+            std.sys.Fs.write(path, bent)?
+            assert opened(root, "1", 1, "1")? == (first.clone(), true)
+        }
+        // Nobody knows which game's words these are, so nothing is believed and nothing kept.
+        std.sys.Fs.remove(path)?
+        assert opened(root, "1", 0, "1")? == (first.clone(), true) && std.sys.Fs.list("$root/cache/pieces")?.is_empty()
+    }
+}
+test "nothing is kept of files that change, that cannot be read, or that a recording carries" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-pieces-not")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let root = folder.path().replace("\\", "/")
+        installation(root)?
+        let (identity, bytes) = recorded_in(root)?
+        let failing = keeping(root, "1", 1)?
+        let failed: Result<str, content.Failure> = try failing.layers().kept("fails", "1", { _ => .Err(content.Failure.content("not today")) })
+        let waits = failing.made()
+        let _ = failing.close()
+        assert failed is .Err(why) && why.why == "not today" && waits.is_empty()
+        // Changed between the reading and the writing.
+        let changing = keeping(root, "1", 1)?
+        let read = try ideas_of(changing, "1")
+        let written = try put("$root/steamapps/common/Game/common/ideas/more.txt", "ideas = { c = 1 }")
+        let faults = changing.keep_made(false)
+        let _ = changing.close()
+        read?
+        written?
+        assert faults.is_empty() && !std.sys.Fs.exists("$root/cache/pieces")?
+        std.sys.Fs.remove("$root/steamapps/common/Game/common/ideas/more.txt")?
+        for same in [false, true] {
+            let mount = mounted_again(root, identity, bytes)?
+            mount.words.identity = [1u8; 32]
+            mount.keep_in("$root/cache/pieces", "1")
+            let got = try ideas_of(mount, "1")
+            // As in a recording that holds the files themselves and not only what they hash to.
+            mount.layers[0].facts = .Carried
+            let _ = mount.keep_made(same)
+            let _ = mount.close()
+            assert got? == ("ideas = { a = 1 }ideas = { b = 1 }", true) && std.sys.Fs.exists("$root/cache/pieces")? == same
+        }
+        // The installation has the same facts, so it takes what the recording's readers made.
+        assert opened(root, "1", 1, "1")?.1 == false
+    }
+}
+test "a piece of a few files is made anew when one of these changes or comes, and for no other reason" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-pieces-few")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let root = folder.path().replace("\\", "/")
+        installation(root)?
+        let (game, item) = ("$root/steamapps/common/Game", "$root/steamapps/workshop/content/394360/111")
+        put("$game/gfx/FX/a.shader", "one")?
+        put("$game/gfx/models/b.fxh", "two")?
+        let steps: Vec<(str, str, str, bool)> = [
+            ("", "", "one two -", true), ("", "", "one two -", false), ("$game/common/ideas/a.txt", "ideas = { }", "one two -", false), ("$game/gfx/FX/a.shader", "ONE", "ONE two -", true)
+            // Outside of what a recording vouches for, where only sizes and dates tell.
+            ("$game/gfx/models/b.fxh", "TWO", "ONE TWO -", true), ("$item/gfx/FX/c.fxh", "three", "ONE TWO three", true), ("$item/gfx/models/b.fxh", "TWO", "ONE TWO three", true), ("", "", "ONE TWO three", false)
+        ]
+        for (path, text, wanted, is_new) in steps {
+            if path != "" { put(path, text)? }
+            let mount = keeping(root, "1", 1)?
+            mount.reports_uncovered = true
+            let is_made = false
+            let got = try mount.layers().kept_on("few", "1", { stack =>
+                is_made = true
+                try few(stack)
+            })
+            let faults = mount.keep_made(false)
+            let _ = mount.close()
+            assert got? == wanted && is_made == is_new && faults.is_empty()
+        }
+    }
+}
+fn few(layers: Layers) -> (str, Vec<Vec<u8>>) needs { content.Reading } fails { content.Failure } {
+    let asked: Vec<Vec<u8>> = [b"gfx/FX/a.shader", b"gfx/models/b.fxh", b"gfx/FX/c.fxh"]
+    let texts: Vec<str> = []
+    for path in asked { texts.push(if layers.open_request(path)? is .Some(bytes) { std.text.from_utf8_lossy(bytes) } else { "-" }) }
+    (std.text.join(texts, " "), asked)
+}
+test "a load takes the mount's word for what is not there, and hears afterwards that something came" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-load")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let root = folder.path().replace("\\", "/")
+        installation(root)?
+        let (mount, _) = gather(options_of(root))?
+        defer { let _ = mount.close() }
+        let (all, load) = (mount.layers(), mount.layers().for_load())
+        for path in ["common/ideas/a.txt", "common/ideas/mod.txt", "gfx/flags/ONE.tga", "common/two.txt", "events/none.txt"] {
+            assert all.has(path)? == load.has(path)? && (all.open_request(path)? == load.open_request(path)?)
+        }
+        mount.admit()?
+        // The mod gets a file that lies over the game's.
+        put("$root/steamapps/workshop/content/394360/111/common/ideas/a.txt", "ideas = { a = 9 }")?
+        assert (try all.read("common/ideas/a.txt")) is .Err(_) && load.read("common/ideas/a.txt")? == b"ideas = { a = 1 }"
+        assert (try mount.admit()) is .Err(_)
+        // Where nobody has walked the disk is asked all the same, and a name that Windows may read otherwise is not judged.
+        put("$root/steamapps/workshop/content/394360/111/music/new.txt", "la")?
+        mount.reports_uncovered = true
+        assert mount.layers().for_load().has("music/new.txt")? && is_walked("gfx/a/b.dds", "gfx/a/b.dds")
+        for odd in ["gfx/a/b.dds.", "gfx/a /b.dds", "gfx/PROGRA~1/b.dds", "gfx//b.dds", "other/b.dds"] { assert !is_walked(odd, odd) }
+    }
+}
+test "descriptors are listed the same in one pass and by the longer way" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-descriptors")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let root = folder.path().replace("\\", "/")
+        installation(root)?
+        let (game, item) = ("$root/steamapps/common/Game", "$root/steamapps/workshop/content/394360/111")
+        for (path, text) in [("$game/gfx/entities/a.asset", ""), ("$game/gfx/entities/z.asset", ""), ("$game/gfx/entities/deep/b.gfx", ""), ("$game/dlc/dlc001_one/files/gfx/entities/m.asset", ""), ("$item/gfx/entities/z.asset", ""), ("$item/gfx/entities/c.txt", "")] { put(path, text)? }
+        let (mount, _) = gather(options_of(root))?
+        defer { let _ = mount.close() }
+        let wanted = ["gfx/entities/a.asset", "gfx/entities/deep/b.gfx", "gfx/entities/m.asset", "gfx/entities/z.asset"]
+        let short = [std.text.from_utf8_lossy(path) for path in mount.layers().descriptor_paths("gfx/entities", [".asset", ".gfx"])?]
+        // A layer that replaces some other folder takes the longer way.
+        mount.layers[mount.layers.len() - 1].replace_paths.push(b"history/nothing")
+        let long = [std.text.from_utf8_lossy(path) for path in mount.layers().descriptor_paths("gfx/entities", [".asset", ".gfx"])?]
+        assert short == wanted && long == wanted
+    }
+}

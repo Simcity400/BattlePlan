@@ -132,16 +132,13 @@ test "the whole map: what lies where, who touches whom, and how far raids go" {
     }
 }
 
-test "states and the ways between provinces come back from their packed form" {
+test "states come back from their kept form" {
     provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, lua.Native } {
         let folder = std.r#test.TempDir.with_prefix("battleplan-packed")?
         defer std.r#test.TempDir.close_quiet(move folder)
         let text = "state = { id = 1 name = \"ONE\" impassable = maybe state_category = town provinces = { 2 3 99 } resources = { oil = 3 } history = { victory_points = { 2 5 } buildings = { fort = 2 3 = { bunker = 4 } } 1939.1.1 = { } } }"
         let (states, _) = states_of(folder.join("states")?, "resources = { oil = { } }", text)?
-        let out = std.buf.new<u8>()
-        states.pack(mut out)
-        let bytes = out.view_of().to_vec()
-        let reader = bind.reader_with_limit(bytes, bytes.len())?
-        assert content.map.states.States.unpack(bytes, mut reader)? == states && reader.at == bytes.len() && states.definitions().len() == 1
+        let back: content.map.states.States = content.kept.kept_value(content.kept.kept_bytes(states))?
+        assert back == states && states.definitions().len() == 1
     }
 }

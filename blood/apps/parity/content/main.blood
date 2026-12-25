@@ -77,7 +77,7 @@ priv fn loaded(args: Vec<str>, ask: map.world.LoadAsk, shaders: shade.Store, sto
         told(mut lines, "mount", from)
         let costs = try map.world.costs_apart(mount.layers(), ask, shaders, true)
         let _ = mount.close()
-        for own in costs? { lines.push("${own.what}|${own.ticks}|${own.spent}|0") }
+        for own in costs? { lines.push("${own.what}|${own.ticks}|${own.spent}|${own.allocations}") }
         return
     }
     let from = begun()

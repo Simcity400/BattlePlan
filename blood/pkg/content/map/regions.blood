@@ -1,7 +1,22 @@
 /// The strategic regions: their provinces and their weather through the year.
 namespace content.map.regions
 
-@derive(Eq, bind.Pack)
+/// Of another package, so what it holds is written down here.
+impl content.kept.Keep for game.time.weather_period.Period {
+    fn put(x: Self, mut out: std.bytes.Bytes) {
+        content.kept.Keep.put((x.start, x.end), mut out)
+        content.kept.Keep.put((x.minimum, x.maximum), mut out)
+    }
+    fn take(bytes: [u8], mut at: u64) -> game.time.weather_period.Period fails { std.Malformed } {
+        let (start, end): (i32, i32) = content.kept.Keep.take(bytes, mut at)?
+        let (minimum, maximum): (i64, i64) = content.kept.Keep.take(bytes, mut at)?
+        game.time.weather_period.Period { start, end, minimum, maximum }
+    }
+    fn put_all(all: [Self], mut out: std.bytes.Bytes) { content.kept.put_each(all, mut out) }
+    fn take_all(bytes: [u8], mut at: u64, count: u64) -> Vec<game.time.weather_period.Period> fails { std.Malformed } { content.kept.take_each(bytes, mut at, count)? }
+}
+
+@derive(Eq, content.kept.Keep)
 pub struct StrategicRegion {
     pub id: u32
     pub name_key: str
@@ -14,7 +29,7 @@ pub struct StrategicRegion {
     pub periods_refused: Option<str>
 }
 
-@derive(Eq, Default)
+@derive(Eq, Default, content.kept.Keep)
 pub struct StrategicRegions {
     pub regions: std.BTreeMap<u32, StrategicRegion>
     pub notes: Vec<str>

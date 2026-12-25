@@ -73,18 +73,18 @@ test "a folder tells of its files what each of them would tell by itself" {
         }
         // The digest of the whole is the same however it is asked for, and another one after any change.
         let before = found.glanced()
-        assert before is .Some(_) && before == glance(folder.path()) && glance(folder.join("none")?) is .None
+        assert before is .Some(_) && before == glance(folder.path(), 0) && before == glance(folder.path(), found.volume) && glance(folder.join("none")?, found.volume) is .None && glance(folder.join("b.txt")?, found.volume) is .None
         let sums: Vec<Option<[u8; 32]>> = [before]
         for (name, text) in [("b.txt", "other"), ("b.txt", "OTHER"), ("c.txt", "")] {
             std.sys.Fs.write(folder.join(name)?, std.bytes.of_str(text))?
-            sums.push(glance(folder.path()))
+            sums.push(glance(folder.path(), 0))
         }
         std.sys.Fs.rename(folder.join("c.txt")?, folder.join("C.txt")?)?
-        sums.push(glance(folder.path()))
+        sums.push(glance(folder.path(), 0))
         for a in 0..sums.len() { for b in 0..a { assert sums[a] != sums[b] } }
         // What changes in a folder below is that folder's.
         std.sys.Fs.write(folder.join("a/deeper.txt")?, b"")?
-        assert glance(folder.path()) == sums[4]
+        assert glance(folder.path(), 0) == sums[4]
         assert (try listing(folder.join("none")?)) is .Err(gone) && gone.kind is .NotFound
         assert (try listing(folder.join("b.txt")?)) is .Err(_)
         assert (try read_dated(folder.join("none")?)) is .Err(missing) && missing.kind is .NotFound

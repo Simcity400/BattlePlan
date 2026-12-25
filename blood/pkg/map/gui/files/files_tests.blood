@@ -309,22 +309,35 @@ test "the map shows the user's visual mods in windows and sprites, also at anoth
         }
         let (mount, _) = content.layers.gather(content.layers.GatherOptions { game_dir: "$root/game", user_dir: "$root/user", cache_dir: "", dlc_order: .None })?
         mount.words = sample_words()
+        mount.words.identity = [7u8; 32]
+        mount.keep_in("$root/cache", "test")
         defer { let _ = mount.close() }
         let options = content.layers.ResolveOptions { game_dir: "$root/game", user_dir: "$root/user", cache_dir: "" }
         let never = content.layers.Stop.new()
-        for (name, shows) in [("good", true), ("bad", false)] {
+        // The second time from what the first one kept: other mods, other pieces, and the notes come along.
+        for (name, shows, is_kept) in [("good", true, false), ("bad", false, false), ("good", true, true), ("bad", false, true)] {
             let _ = content.layers.visual.apply(mut mount, options, [content.layers.visual.Choice { id: "mod/$name.mod", name: name.clone() }], [], never)?
-            let layers = mount.layers()
+            let notes = content.layers.Notebook.new()
+            defer { let _ = notes.close() }
+            let layers = mount.layers().noting(notes)
             let interface = Interface.read_for_map(layers, [1920, 1080])?
+            // Windows without a fleet are kept too: only the map refuses them.
+            assert mount.made().is_empty() == is_kept
             assert (interface.number(b"wide") is .Some(_)) == shows && (interface.registry.sprite(b"GFX_more") is .Some(_)) == shows && interface.registry.sprite(b"GFX_own") is .Some(_)
             assert interface.stack(layers).shows_visual_mods() == shows && interface.recorded is .None && interface.warnings.is_empty()
             assert layers.notes.so_far().fallbacks.contains("map icons and interface (no .gui file declares naval_combat_mapicon)") == !shows
-            let other = interface.windows_for(layers, [1280, 720])?
+            let other = interface.windows_for([1280, 720])
             assert (other is .Some(_)) == shows
+            // The same as the files give for that size, and back again.
+            if other is .Some(windows) {
+                assert windows.guis == Windows.read(interface.stack(layers), [1280, 720])?.guis && windows.guis != interface.windows.guis
+                assert windows.guis.for_viewport([1920, 1080]) == interface.windows.guis
+            }
             if move other is .Some(windows) { interface.set_windows(windows) }
             assert (interface.number(b"wide") is .Some(_)) == shows
             // The game's own windows need no fleet, and have the recording's sprites beside a mod's.
             let own = Interface.read_at(layers, [1920, 1080])?
+            assert mount.keep_made(false).is_empty()
             assert own.number(b"wide") is .Some(_) && own.recorded is .Some(below) && below.sprite(b"GFX_own") is .Some(_) && below.sprite(b"GFX_more") is .None
         }
     }

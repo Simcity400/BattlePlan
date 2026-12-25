@@ -8,7 +8,7 @@ pub enum Stage {
     Pixel
 }
 
-@derive(Eq)
+@derive(Eq, content.kept.Keep)
 pub struct Sampler {
     pub name: str
     pub index: u32
@@ -24,7 +24,7 @@ pub struct Sampler {
     pub max_lod: i32
 }
 
-@derive(Eq)
+@derive(Eq, content.kept.Keep)
 pub struct Program {
     pub effect: str
     pub identity: [u8; 32]
@@ -40,14 +40,14 @@ pub struct Program {
     pub header: Source
 }
 
-@derive(Copy, Eq)
+@derive(Copy, Eq, content.kept.Keep)
 pub enum Filter {
     Point
     Linear
     Anisotropic
 }
 
-@derive(Eq, Default)
+@derive(Eq, Default, content.kept.Keep)
 pub struct Declarations {
     pub samplers: Vec<Sampler>
     pub structures: Vec<Structure>
@@ -56,7 +56,7 @@ pub struct Declarations {
     pub entries: Vec<Entry>
 }
 
-@derive(Eq)
+@derive(Eq, content.kept.Keep)
 pub struct Technique {
     pub name: str
     pub vertex: str
@@ -72,34 +72,47 @@ pub struct State<T> {
     pub name: str
     pub value: T
 }
+impl<T: content.kept.Keep> content.kept.Keep for State<T> {
+    fn put(x: Self, mut out: std.bytes.Bytes) {
+        content.kept.Keep.put(x.name, mut out)
+        content.kept.Keep.put(x.value, mut out)
+    }
+    fn take(bytes: [u8], mut at: u64) -> State<T> fails { std.Malformed } {
+        let name: str = content.kept.Keep.take(bytes, mut at)?
+        let value: T = content.kept.Keep.take(bytes, mut at)?
+        State { name, value }
+    }
+    fn put_all(all: [Self], mut out: std.bytes.Bytes) { content.kept.put_each(all, mut out) }
+    fn take_all(bytes: [u8], mut at: u64, count: u64) -> Vec<State<T>> fails { std.Malformed } { content.kept.take_each(bytes, mut at, count)? }
+}
 
-@derive(Eq, Default)
+@derive(Eq, Default, content.kept.Keep)
 pub struct Source {
     pub path: str
     pub text: str
 }
 
-@derive(Eq)
+@derive(Eq, content.kept.Keep)
 pub struct Structure {
     pub name: str
     pub body: str
     pub members: Vec<Member>
 }
 
-@derive(Eq)
+@derive(Eq, content.kept.Keep)
 pub struct ConstantBuffer {
     pub index: u32
     pub legacy_register: u32
     pub body: str
 }
 
-@derive(Eq)
+@derive(Eq, content.kept.Keep)
 pub struct Entry {
     pub name: str
     pub source: Source
 }
 
-@derive(Eq)
+@derive(Eq, content.kept.Keep)
 pub struct Member {
     pub ty: str
     pub name: str
@@ -114,9 +127,11 @@ priv struct Sources {
     read: std.bytes.Bytes
     errors: Vec<str>
     files: Vec<(Vec<u8>, Program)>
+    asked: Vec<Vec<u8>>
 }
 priv fn Sources.bytes(mut sources: Sources, layers: content.layers.Layers, path: [u8]) -> Option<Vec<u8>> needs { content.Reading } {
     let found = if sources.reported { try layers.read(path) } else { try layers.read_uncovered(path) }
+    sources.asked.push(path.to_vec())
     sources.read.push_u64_le(path.len())
     sources.read.push_bytes(path)
     sources.read.push_byte(if found is .Ok(_) { 1 } else { 0 })
@@ -135,15 +150,22 @@ priv fn Sources.bytes(mut sources: Sources, layers: content.layers.Layers, path:
 priv fn lossy(bytes: [u8]) -> str { std.text.from_utf8_lossy(bytes) }
 priv fn empty_program(move effect: str) -> Program { Program { effect, identity: [0; 32], dependencies: [], warnings: [], common: Declarations.new(), vertex: Declarations.new(), pixel: Declarations.new(), techniques: [], blends: [], depth_stencils: [], rasterizers: [], header: Source { path: "", text: "" } } }
 
-pub fn read(layers: content.layers.Layers, effect: [u8]) -> Program needs { content.Reading } fails { content.Refused } { read_layers(layers, effect, false)? }
+/// From an earlier opening while its files are the same: the effect's own and those that it includes.
+pub fn read(layers: content.layers.Layers, effect: [u8]) -> Program needs { content.Reading } fails { content.Refused } {
+    let name = "shader-"
+    for byte in content.parser.lower(effect) { name.push_byte(if byte >= 'a' && byte <= 'z' || byte >= '0' && byte <= '9' || byte is '.' | '_' { byte } else { '~' }) }
+    layers.kept_on(name, "1 ${game.text.quoted(lossy(effect))}", { stack => told(try read_layers(stack, effect, false)) }) catch { content.Failure { why, .. } => fail content.Refused { why } }
+}
+priv fn told(move read: Result<(Program, Vec<Vec<u8>>), content.Refused>) -> Result<(Program, Vec<Vec<u8>>), content.Failure> { match move read { .Ok(own) => .Ok(own), .Err(refused) => .Err(content.Failure.content(refused.why)) } }
 /// As a person sees it: only what a recording covers, and its warnings are noted.
 pub fn read_reported(layers: content.layers.Layers, effect: [u8]) -> Program needs { content.Reading } fails { content.Refused } {
-    let program = read_layers(layers, effect, true)?
+    let (program, _) = read_layers(layers, effect, true)?
     for warning in program.warnings { layers.note_shader_warning(warning.clone()) }
     program
 }
-priv fn read_layers(layers: content.layers.Layers, effect: [u8], reported: bool) -> Program needs { content.Reading } fails { content.Refused } {
-    let sources = Sources { reported, seen: std.BTreeSet.new(), read: std.bytes.Bytes.new(), errors: [], files: [] }
+/// With the files that it asked for.
+priv fn read_layers(layers: content.layers.Layers, effect: [u8], reported: bool) -> (Program, Vec<Vec<u8>>) needs { content.Reading } fails { content.Refused } {
+    let sources = Sources { reported, seen: std.BTreeSet.new(), read: std.bytes.Bytes.new(), errors: [], files: [], asked: [] }
     let name = lossy(effect)
     let result = try assembled(layers, effect, mut sources)
     if sources.errors.len() > 0 { fail content.Refused { why: "effect ${game.text.quoted(name)}: ${std.text.join(sources.errors, "; ")}" } }
@@ -151,7 +173,7 @@ priv fn read_layers(layers: content.layers.Layers, effect: [u8], reported: bool)
     program.identity = std.crypto.sha256(sources.read.view_of())
     let uncovered: Vec<str> = [lossy(path) for path in program.dependencies if !layers.covered(path)]
     if !reported && uncovered.len() > 0 { program.warnings.push("Effect ${game.text.quoted(name)} reads sources outside the content coverage policy; these bytes are not hash-verified: ${std.text.join(uncovered, ", ")}") }
-    program
+    (program, sources.asked)
 }
 priv const HEADER: str = "gfx/FX/defines_hlsl_dx11.fxh"
 priv fn assembled(layers: content.layers.Layers, effect: [u8], mut sources: Sources) -> Program needs { content.Reading } fails { content.Refused } {

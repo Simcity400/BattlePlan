@@ -97,11 +97,13 @@ pub linear struct Mount {
     pub base_uncompared: bool
     /// How much was read to compare or to name the content.
     pub hashed: HashStats = HashStats {}
+    priv pieces: Pieces
     priv standing: Standing
 }
 pub fn Mount.close(move mount: Mount) -> Notes {
-    let Mount { notes, packs, standing, .. } = move mount
+    let Mount { notes, packs, standing, pieces, .. } = move mount
     standing.close()
+    pieces.close()
     packs.drain_with { move pack => pack.close() }
     notes.close()
 }

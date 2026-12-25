@@ -183,7 +183,7 @@ priv fn still_so(folder: str, shown: bool, sources: [LayerSource], searches: [Se
 @derive(Copy, Eq)
 priv enum Still { Same, SameNames, Other }
 priv fn folder_still(kept: WalkedFolder) -> Still needs { content.Files } {
-    if kept.glanced != NO_GLANCE && sys.files.glance(kept.path) == .Some(kept.glanced) { return .Same }
+    if kept.glanced != NO_GLANCE && sys.files.glance(kept.path, kept.volume) == .Some(kept.glanced) { return .Same }
     let .Ok((names, stamps)) = (try folder_digests(kept.path)) else { return .Other }
     if names != kept.names { .Other } else if stamps == kept.stamps { .Same } else { .SameNames }
 }
@@ -200,9 +200,11 @@ priv fn has_same_top(source: LayerSource, mut inventory: Inventory) -> bool need
     match source {
         .Archive(path) => inventory.stamp is .Some(_) && (try stamp_of(path)).ok() == inventory.stamp
         .Folder(root) => {
-            let (tops, refused, names) = tops_of(root)
+            let Tops { names: tops, refused, all, volume } = tops_of(root)
             if refused is .Some(_) || inventory.tops != .Some(tops.clone()) { return false }
-            inventory.top_names = names
+            inventory.top_names = all
+            // No link leads out of a layer that is kept.
+            for folder in mut inventory.folders { folder.volume = volume }
             // A link in the place of a folder leads elsewhere.
             for name in tops { if is_link(joined(root, name)) { return false } }
             for at in 0..inventory.members.len() {

@@ -1,14 +1,14 @@
 /// Provinces: their definitions and the map's picture of them.
 namespace content.map
 
-@derive(Copy, Eq, bind.Pack)
+@derive(Copy, Eq, content.kept.Keep)
 pub enum ProvinceKind {
     Land
     Sea
     Lake
 }
 
-@derive(Copy, Eq)
+@derive(Copy, Eq, content.kept.Keep)
 pub struct ProvinceDefinition {
     pub id: u32
     pub rgb: [u8; 3]
@@ -25,7 +25,7 @@ pub struct MapData {
     pub country_colors: CountryColors
 }
 
-@derive(Eq, Default)
+@derive(Eq, Default, content.kept.Keep)
 pub struct CountryColors {
     pub use_overlord_color: std.BTreeMap<Vec<u8>, bool>
 }

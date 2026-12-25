@@ -25,13 +25,16 @@ pub struct Listing {
     priv places: Vec<u32>
     /// Each file has its state.
     priv is_dated: bool
+    /// The number of its drive; 0 where the system does not tell.
+    pub volume: u64
 }
 priv const NAME_AT: u64 = 48
 priv const DATED: u32 = 256
 
 /// Goes through a folder as the system tells it, piece by piece: the rows, how many they are, and how many of them are files without dates.
-priv fn told_pieces(path: str, each: ([u8], u64, u64) -> ()) needs { Native } fails { std.sys.IoError } {
-    let told: [u64; 4] = [0; 4]
+/// `known` is the drive that it lies on, or 0. The answer is that drive.
+priv fn told_pieces(path: str, known: u64, each: ([u8], u64, u64) -> ()) -> u64 needs { Native } fails { std.sys.IoError } {
+    let told: [u64; 4] = [0, known, 0, 0]
     let folder = Native.open_folder(path, mut told)
     if folder == 0 { fail told_refusal(path, told[0].to_u32()) }
     let volume = told[0]
@@ -48,11 +51,12 @@ priv fn told_pieces(path: str, each: ([u8], u64, u64) -> ()) needs { Native } fa
     }
     Native.shut_folder(folder)
     if error != 0 { fail told_refusal(path, error) }
+    volume
 }
 pub fn listing(path: str) -> Listing needs { Native } fails { std.sys.IoError } {
     let rows: Vec<u8> = []
     let (count, undated): (u64, u64) = (0, 0)
-    told_pieces(path, { piece, own, without =>
+    let volume = told_pieces(path, 0, { piece, own, without =>
         rows.push_bytes(piece)
         count += own
         undated += without
@@ -64,14 +68,15 @@ pub fn listing(path: str) -> Listing needs { Native } fails { std.sys.IoError } 
         at += (NAME_AT + std.bytes.load_u32_le(rows, at + 4).to_u64() + 7) & ~7u64
     }
     places.sort_by { a, b => std.slice.cmp(name_in(rows, a), name_in(rows, b)) }
-    Listing { rows, places, is_dated: undated == 0 }
+    Listing { rows, places, is_dated: undated == 0, volume }
 }
 /// A digest of all that a folder tells: its names, and the states of its files. For folders that were listed before: nothing is sorted and
-/// nothing kept. None where it cannot be listed or does not tell the dates of each file.
-pub fn glance(path: str) -> Option<[u8; 32]> needs { Native } {
+/// nothing kept. None where it cannot be listed or does not tell the dates of each file. `volume` is the drive that it surely lies on, as the
+/// folder above it says, or 0.
+pub fn glance(path: str, volume: u64) -> Option<[u8; 32]> needs { Native } {
     let hash = std.hash.Blake3.new()
     let without: u64 = 0
-    let went = try told_pieces(path, { piece, _, own =>
+    let went = try told_pieces(path, volume, { piece, _, own =>
         hash.update(piece)
         without += own
     })
@@ -87,7 +92,7 @@ priv fn name_in(rows: [u8], place: u32) -> [u8] from { rows } {
 
 /// A listing of names alone, for tests.
 pub fn Listing.made(names: [(Kind, Vec<u8>)]) -> Listing {
-    let out = Listing { rows: [], places: [], is_dated: false }
+    let out = Listing { rows: [], places: [], is_dated: false, volume: 0 }
     for (kind, name) in names {
         out.places.push(out.rows.len().to_u32())
         out.rows.push(match kind { .File => 0, .Folder => 1, .Link => 2, .Other => 3, .Nameless => 4 })

@@ -34,7 +34,6 @@ pub struct BasisGiven {
     pub layers: content.layers.Layers
     pub ask: view LoadAsk
     pub decode: content.image.Decode
-    kept: view Kept
 }
 
 /// The pictures of the map that say what lies where, one byte a province pixel.
@@ -100,11 +99,6 @@ pub linear struct Basis {
     /// What a person should hear about the files.
     pub warnings: Vec<str>
     pub costs: Vec<Cost>
-    region_notes: Vec<str>
-    state_notes: Vec<str>
-    kept: Kept
-    /// The pieces that no cache had.
-    pub made: Vec<Piece>
 }
 
 /// How many cycles of its own thread a reader took. What it shared out to other threads is not in it.
@@ -136,6 +130,7 @@ pub struct Changed { pub why: str }
 /// Reads the basis, its readers side by side. The mount is the recording's; on a failure it is closed and the map is not drawn.
 /// `stop` ends the load early when nobody wants the map any more.
 pub fn Basis.load(move mount: content.layers.Mount, ask: LoadAsk, shaders: shade.Store, stop: content.layers.Stop) -> Basis needs { Loading } fails { content.Failure, Changed } {
+    if ask.cache is .Some(folder) { mount.keep_in(folder, ask.program) }
     match move (try read_contents(mount.layers().stopped_by(stop), ask, shaders)) {
         .Ok(contents) => basis_of(move mount, ask, move contents)
         .Err(failure) => {
@@ -148,7 +143,7 @@ pub fn Basis.load(move mount: content.layers.Mount, ask: LoadAsk, shaders: shade
     }
 }
 
-/// Fails when a game file has changed since the mount was made. `read_parts` asks this behind its last part, `Basis.keep` before it writes.
+/// Fails when a game file has changed since the mount was made. `read_parts` asks this behind its last part.
 pub fn Basis.admit(basis: Basis) needs { content.Reading } fails { Changed } { basis.mount.admit() catch { content.Failure { why, .. } => fail Changed { why } } }
 
 pub fn Basis.close(move basis: Basis) {

@@ -69,9 +69,11 @@ uint64_t sys_open_folder(const uint8_t *path, size_t length, uint64_t *told, siz
         told[0] = refusal ? refusal : ERROR_INVALID_FUNCTION;
         return 0;
     }
-    BY_HANDLE_FILE_INFORMATION about;
-    if (!GetFileInformationByHandle(folder, &about)) refusal = GetLastError();
-    else if (!(about.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) refusal = ERROR_DIRECTORY;
+    BY_HANDLE_FILE_INFORMATION about = {.dwVolumeSerialNumber = (DWORD)told[1]};
+    if (!told[1]) {
+        if (!GetFileInformationByHandle(folder, &about)) refusal = GetLastError();
+        else if (!(about.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) refusal = ERROR_DIRECTORY;
+    }
     told[0] = refusal ? refusal : about.dwVolumeSerialNumber;
     if (!refusal) return (uint64_t)(uintptr_t)folder;
     CloseHandle(folder);

@@ -1,13 +1,13 @@
 /// Which modules a design may have together.
 namespace content.names.equipment.validity
 
-@derive(Eq)
+@derive(Eq, content.kept.Keep)
 pub enum CountKey {
     Category(Vec<u8>)
     Module(Vec<u8>)
 }
 
-@derive(Eq)
+@derive(Eq, content.kept.Keep)
 pub struct ModuleCountLimit {
     pub key: CountKey
     pub operator: content.parser.Operator

@@ -183,7 +183,7 @@ priv fn find(layers: Layers, path: [u8], sure: bool) -> Option<Hit> needs { cont
                 if layer.withheld is .Some(why) { fail withheld_at(layer, path, why) }
                 if layer.art_unmounted is .Some(why) { fail content.Failure.invalid("game files of ${layer.id} at ${display(path)} are not installed: $why") }
             }
-            found = find_in(layers.mount, layer, index, path, lower, sure)?
+            found = find_in(layers.mount, layer, index, path, lower, sure, layers.settled)?
         }
         if !(found is .Some(_)) && !replaces(layer, lower) { continue }
         if withholds_fact(layer, path) && layer.unproven is .Some(why) { fail withheld_at(layer, path, why) }
@@ -209,7 +209,16 @@ priv fn stack_of(layers: Layers) -> view Stack from { layers } {
     mount.recorded
 }
 
-priv fn find_in(mount: Mount, layer: Layer, index: u64, path: [u8], lower: [u8], sure: bool) -> Option<Hit> needs { content.Reading } fails { content.Failure } {
+/// Whether the walk of a layer's folders would have come across a file of this name, however it is written. A name that Windows may take for
+/// another one counts as unknown.
+priv fn is_walked(path: [u8], lower: [u8]) -> bool {
+    let rooted = false
+    for walked in WALKED { rooted = rooted || below(lower, walked) }
+    if !rooted || !is_plain_path(path) { return false }
+    for at in 0..path.len() { if path[at] == '~' || path[at] is '.' | ' ' && (at + 1 == path.len() || path[at + 1] == '/') { return false } }
+    true
+}
+priv fn find_in(mount: Mount, layer: Layer, index: u64, path: [u8], lower: [u8], sure: bool, settled: bool) -> Option<Hit> needs { content.Reading } fails { content.Failure } {
     match layer.source {
         .Archive(place) => {
             let .Some(contents) = layer.inventory.archive else { return .None }
@@ -229,6 +238,7 @@ priv fn find_in(mount: Mount, layer: Layer, index: u64, path: [u8], lower: [u8],
                 if !sure || is_file(joined(root, text_of(own)?)) { return .Some(Hit { layer: index, member: .Some(member), path: own, password: .None, fact: .None }) }
                 if layer.verifies() && layer.inventory.members[member].covered { fail changed(own) }
             }
+            if settled && known is .None && is_walked(path, lower) { return .None }
             let text = std.text.from_utf8_slice(path) catch { std.Malformed {} => return .None }
             if layer.art_unmounted is .None { witness_folder(mount, root, text, lower) }
             let asked = joined(root, text)
@@ -365,6 +375,11 @@ pub fn Layers.facts_key(layers: Layers) -> Option<[u8; 32]> {
         if layer.is_overlay() { continue }
         if layer.withheld is .Some(_) || layer.unproven is .Some(_) { return .None }
     }
+    facts_digest(layers)
+}
+/// The same whatever is withheld. None where a file's digest is not known.
+priv fn facts_digest(layers: Layers) -> Option<[u8; 32]> {
+    let stack = stack_of(layers)
     let all = std.bytes.Bytes.with_capacity(stack.effective.len() * 100)
     all.push_str("content facts 1")
     for one in stack.effective {

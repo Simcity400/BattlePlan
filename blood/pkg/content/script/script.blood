@@ -14,7 +14,10 @@ pub struct Vocabulary {
     priv effects: Map<str, u32>
     /// The equipment categories that a script may count and that are no triggers.
     priv counted_equipment: Set<str>
+    /// Names all tables by what they mean, and says which are missing. `UNKNOWN_TABLES` where nobody has said it.
+    pub identity: [u8; 32]
 }
+pub const UNKNOWN_TABLES: [u8; 32] = [0u8; 32]
 
 /// Equipment, strategies and rules. Each list can be missing alone.
 pub fn Auxiliary.missing(withheld: exe.Withheld) -> Auxiliary {
@@ -64,7 +67,7 @@ pub fn Vocabulary.new(move keywords: Result<exe.keywords.KeywordTables, exe.With
     }
     let has_auxiliary = auxiliary is .Ok(_)
     let auxiliary = match move auxiliary { .Ok(lists) => lists, .Err(withheld) => Auxiliary.missing(withheld) }
-    Vocabulary { keywords, registries, auxiliary, has_auxiliary, variables, triggers, effects, counted_equipment }
+    Vocabulary { keywords, registries, auxiliary, has_auxiliary, variables, triggers, effects, counted_equipment, identity: UNKNOWN_TABLES }
 }
 /// From the tables of a game's program.
 pub fn Vocabulary.of(tables: exe.tables.Tables) -> Vocabulary {
@@ -72,7 +75,17 @@ pub fn Vocabulary.of(tables: exe.tables.Tables) -> Vocabulary {
     let registries: Result<exe.registries.RegistryTables, exe.Withheld> = match (try tables.registries.get_view()) { .Ok(own) => .Ok(own.to_owned()), .Err(withheld) => .Err(withheld.clone()) }
     let auxiliary: Result<Auxiliary, exe.Withheld> = match (try tables.auxiliary.get_view()) { .Ok(own) => .Ok(auxiliary_of(own)), .Err(withheld) => .Err(withheld.clone()) }
     let variables: Result<exe.variables.VariableTables, exe.Withheld> = match (try tables.variables.get_view()) { .Ok(own) => .Ok(own.to_owned()), .Err(withheld) => .Err(withheld.clone()) }
-    Vocabulary.new(keywords, registries, auxiliary, variables)
+    let words = Vocabulary.new(keywords, registries, auxiliary, variables)
+    let all = std.hash.Blake3.new()
+    for (part, digest) in tables.content_digests() {
+        all.update("$part\0")
+        match digest {
+            .Ok(own) => all.update(own)
+            .Err(withheld) => all.update("${withheld.reason}\0")
+        }
+    }
+    words.identity = all.finish()
+    words
 }
 priv fn auxiliary_of(own: exe.auxiliary.Tables) -> Auxiliary {
     let families: Result<CategoryFamilies, exe.Withheld> = match (try own.category_families.get_view()) {

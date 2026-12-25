@@ -1,7 +1,7 @@
 /// The sprites, fonts and other objects that the game reads from its `.gfx` files.
 namespace content.gui.native.sprites
 
-@derive(Eq)
+@derive(Eq, content.kept.Keep)
 pub struct AnimationData {
     pub mask_file: Vec<u8>
     pub texture_file: Vec<u8>
@@ -18,7 +18,7 @@ pub struct AnimationData {
     pub texture_size: [i32; 2]
 }
 
-@derive(Copy, Eq)
+@derive(Copy, Eq, content.kept.Keep)
 pub struct FrameAnimation {
     pub seconds_per_frame: f32
     pub looping: bool
@@ -26,7 +26,7 @@ pub struct FrameAnimation {
     pub pause_on_loop: f32
 }
 
-@derive(Eq)
+@derive(Eq, content.kept.Keep)
 pub struct TextSprite {
     pub frames: u32
     pub texture: Vec<u8>
@@ -36,7 +36,7 @@ pub struct TextSprite {
 }
 
 /// In boxes, because every look at a case copies what it holds.
-@derive(Eq)
+@derive(Eq, content.kept.Keep)
 pub enum SpriteKind {
     Plain(Box<Plain>)
     FrameAnimated { plain: Box<Plain>, animation: FrameAnimation }
@@ -51,7 +51,7 @@ pub enum SpriteKind {
     LineChart(Box<LineChart>)
 }
 
-@derive(Eq, Default)
+@derive(Eq, Default, content.kept.Keep)
 pub struct Sprites {
     pub sprites: Vec<SpriteFacts>
     pub objects: Vec<ObjectFacts>
@@ -64,7 +64,7 @@ pub struct Sprites {
     pub overlay_fallback: Option<str>
 }
 
-@derive(Eq)
+@derive(Eq, content.kept.Keep)
 pub struct Plain {
     pub texture: Vec<u8>
     pub frames: i32
@@ -89,7 +89,7 @@ pub struct Plain {
     pub generate_mip_maps: bool
 }
 
-@derive(Eq, Default)
+@derive(Eq, Default, content.kept.Keep)
 pub struct MaskedShield {
     pub texture1: Vec<u8>
     pub texture2: Vec<u8>
@@ -97,7 +97,7 @@ pub struct MaskedShield {
     pub small: bool
 }
 
-@derive(Eq)
+@derive(Eq, content.kept.Keep)
 pub struct CorneredTile {
     pub frames: u32
     pub texture: Vec<u8>
@@ -110,7 +110,7 @@ pub struct CorneredTile {
     pub looping: bool
 }
 
-@derive(Eq)
+@derive(Eq, content.kept.Keep)
 pub struct Progress {
     pub texture1: Vec<u8>
     pub texture2: Vec<u8>
@@ -123,14 +123,14 @@ pub struct Progress {
     pub steps: i32
 }
 
-@derive(Eq)
+@derive(Eq, content.kept.Keep)
 pub struct Resizeable {
     pub frames: u32
     pub texture: Vec<u8>
     pub size: [i32; 2]
 }
 
-@derive(Eq, Default)
+@derive(Eq, Default, content.kept.Keep)
 pub struct CircularProgress {
     pub texture1: Vec<u8>
     pub texture2: Vec<u8>
@@ -139,20 +139,20 @@ pub struct CircularProgress {
     pub amount: f32
 }
 
-@derive(Eq, Default)
+@derive(Eq, Default, content.kept.Keep)
 pub struct PieChart {
     pub size: Option<i32>
     pub colors: Vec<[f32; 4]>
 }
 
-@derive(Eq)
+@derive(Eq, content.kept.Keep)
 pub struct LineChart {
     pub size: [i32; 2]
     pub effect_file: Vec<u8>
     pub half_width: f32
 }
 
-@derive(Eq)
+@derive(Eq, content.kept.Keep)
 pub struct SpriteFacts {
     pub name: Vec<u8>
     pub load_type: u8
@@ -160,7 +160,7 @@ pub struct SpriteFacts {
     pub refusals: Vec<content.gui.native.Refusal>
 }
 
-@derive(Eq)
+@derive(Eq, content.kept.Keep)
 pub struct ObjectFacts {
     pub name: Vec<u8>
     pub scale: f32
@@ -169,7 +169,7 @@ pub struct ObjectFacts {
     pub refusals: Vec<content.gui.native.Refusal>
 }
 
-@derive(Eq)
+@derive(Eq, content.kept.Keep)
 pub enum ObjectKind {
     Arrow(Box<ArrowDefinition>)
     AnimatedMapText(Box<AnimatedMapTextDefinition>)
@@ -177,7 +177,7 @@ pub enum ObjectKind {
     PdxParticle
 }
 
-@derive(Eq)
+@derive(Eq, content.kept.Keep)
 pub struct ArrowDefinition {
     pub size: f32
     pub end_at: f32
@@ -193,7 +193,7 @@ pub struct ArrowDefinition {
     pub effect: Vec<u8>
 }
 
-@derive(Eq)
+@derive(Eq, content.kept.Keep)
 pub struct AnimatedMapTextDefinition {
     pub speed: f32
     pub text_block: content.gui.native.TextBlock

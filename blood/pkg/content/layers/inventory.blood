@@ -133,8 +133,8 @@ fn Inventory.digests(inventory: Inventory) -> std.BTreeMap<Vec<u8>, [u8; 32]> {
 priv const WALKED: [str; 7] = ["map", "common", "history", "events", "localisation", "interface", "gfx"]
 
 /// A folder that was looked through: the digests of its names and of its files' stamps, and the one that `sys.files.glance` gives, which is the
-/// quickest to compare; `NO_GLANCE` where the system tells too little for it.
-struct WalkedFolder { path: str, names: [u8; 32], stamps: [u8; 32] = [0u8; 32], glanced: [u8; 32] = NO_GLANCE }
+/// quickest to compare; `NO_GLANCE` where the system tells too little for it. `volume` is its drive where the layer's top has just told it.
+struct WalkedFolder { path: str, names: [u8; 32], stamps: [u8; 32] = [0u8; 32], glanced: [u8; 32] = NO_GLANCE, volume: u64 = 0 }
 const NO_GLANCE: [u8; 32] = [0u8; 32]
 /// What a walk has come across: the files, by the names that lie in `names`; the folders; and the links.
 struct Walked { names: Vec<u8> = [], files: Vec<Member> = [], folders: Vec<WalkedFolder> = [], links: Vec<(str, Link)> = [] }
@@ -377,7 +377,7 @@ priv fn take_inventory(source: LayerSource, shown: bool, mut seen: Seen) -> Inve
 }
 /// The folders of the layer that the walk begins with, and how it ended.
 priv fn walk_layer(root: str, shown: bool, mut found: Walked) -> (Vec<str>, Result<(), content.Failure>) needs { content.Reading } {
-    let (tops, refused, _) = tops_of(root)
+    let Tops { names: tops, refused, .. } = tops_of(root)
     let paths = [joined(root, name) for name in tops]
     let ahead = list_ahead(paths)
     for at in 0..tops.len() {
@@ -390,18 +390,19 @@ priv fn walk_top(path: str, name: str, shown: bool, mut ahead: Ahead, mut found:
     if shown && is_link(path) && !leads_on(path)? { fail content.Failure.invalid("symbolic link $path names a folder, whose files the game lists only from a folder below it") }
     walk_listed(path, name, shown, mut ahead, mut found)?
 }
-/// The names at the layer's top that are walked, why the ones behind them are not known, and the digest of all names there.
-priv fn tops_of(root: str) -> (Vec<str>, Option<content.Failure>, Option<[u8; 32]>) needs { content.Files } {
+/// The names at the layer's top that are walked, why the ones behind them are not known, the digest of all names there, and the drive.
+priv struct Tops { names: Vec<str>, refused: Option<content.Failure> = .None, all: Option<[u8; 32]> = .None, volume: u64 = 0 }
+priv fn tops_of(root: str) -> Tops needs { content.Files } {
     let tops: Vec<str> = []
     let listed = try sys.files.listing(root)
-    if listed is .Err(error) { return (tops, if error.kind is .NotFound { .None } else { .Some(system(error.kind)) }, .None) }
-    let .Ok(entries) = listed else { return (tops, .None, .None) }
+    if listed is .Err(error) { return Tops { names: tops, refused: if error.kind is .NotFound { .None } else { .Some(system(error.kind)) } } }
+    let .Ok(entries) = listed else { return Tops { names: tops } }
     let all = names_in(entries)
     for wanted in WALKED {
         let names = try matching_in(root, entries, wanted, true)
-        match names { .Ok(own) => for name in own { tops.push(name.clone()) }, .Err(failure) => return (tops, .Some(failure.clone()), .Some(all)) }
+        match names { .Ok(own) => for name in own { tops.push(name.clone()) }, .Err(failure) => return Tops { names: tops, refused: .Some(failure.clone()), all: .Some(all) } }
     }
-    (tops, .None, .Some(all))
+    Tops { names: tops, all: .Some(all), volume: entries.volume }
 }
 /// Of the entry itself, also where it is a link.
 priv fn own_stamp(path: str) -> FileStamp needs { std.sys.Fs } fails { content.Failure } { stamp_from(std.sys.Fs.stat(path) catch { std.sys.IoError { kind, .. } => fail system(kind) }) }

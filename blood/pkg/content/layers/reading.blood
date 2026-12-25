@@ -408,8 +408,11 @@ priv fn files_below(mount: Mount, layer: Layer, folder: [u8], endings: Vec<Vec<u
         found.sort_by { a, b => std.slice.cmp(a, b) }
     }
     if !layer.is_overlay() && layer.facts == .Own {
-        let seen: Set<Vec<u8>> = Set.new()
-        for path in found { if !seen.insert(content.parser.lower(path)) { fail content.Failure.invalid("layer holds case-ambiguous paths: ${display(path)}") } }
+        // A walked layer has told of them when it was mounted.
+        if !walked || layer.inventory.ambiguous() is .Some(_) {
+            let seen: Set<Vec<u8>> = Set.new()
+            for path in found { if !seen.insert(content.parser.lower(path)) { fail content.Failure.invalid("layer holds case-ambiguous paths: ${display(path)}") } }
+        }
     }
     found
 }
@@ -430,6 +433,7 @@ priv fn files_ending(layers: Layers, folder: [u8], extensions: [str]) -> Vec<Vec
     for ending in extensions { endings.push(content.parser.lower(ending)) }
     refuse_listing(layers, folder, endings)?
     let stack = stack_of(layers)
+    if files_in_plain(layers, folder, endings)? is .Some(files) { return files }
     let listings: Vec<Vec<Vec<u8>>> = []
     // The paths of each listing: in small letters for a folder, as they are for an archive.
     let known: Vec<Set<Vec<u8>>> = []
@@ -460,6 +464,39 @@ priv fn files_ending(layers: Layers, folder: [u8], extensions: [str]) -> Vec<Vec
     let out: Vec<Vec<u8>> = []
     for (_, path) in move files { out.push(path) }
     out
+}
+/// The same for a stack of which no layer hides what lies below it, as the plain game and most mods are: the topmost layer that has a path
+/// answers for it. Nothing where one path is written in two ways, which only the longer way settles.
+priv fn files_in_plain(layers: Layers, folder: [u8], endings: Vec<Vec<u8>>) -> Option<Vec<Vec<u8>>> needs { content.Reading } fails { content.Failure } {
+    let stack = stack_of(layers)
+    for index in stack.at {
+        let layer: view Layer = layers.mount.layers[index]
+        if layer.is_overlay() || layer.replace_paths.len() > 0 || layer.unproven is .Some(_) { return .None }
+    }
+    // By their paths in small letters: the paths themselves.
+    let topmost: Map<Vec<u8>, Vec<u8>> = Map.new()
+    let by_layer: Vec<Vec<Vec<u8>>> = []
+    let at = stack.at.len()
+    while at > 0 {
+        at -= 1
+        let own: Vec<Vec<u8>> = []
+        for path in move files_below(layers.mount, layers.mount.layers[stack.at[at]], folder, endings)? {
+            let lower = content.parser.lower(path)
+            if topmost.get_view(lower) is .Some(known) {
+                if known.view_of() != path.view_of() { return .None }
+                continue
+            }
+            topmost.insert(lower, path.clone())
+            own.push(path)
+        }
+        by_layer.push(own)
+    }
+    let out: Vec<Vec<u8>> = Vec.with_capacity(topmost.len())
+    while by_layer.len() > 0 {
+        let own = std.Vec.pop(mut by_layer) ?? []
+        for path in move own { out.push(path) }
+    }
+    .Some(out)
 }
 /// The place in the stack that answers a request for exactly this path.
 priv fn answering(layers: Layers, known: Vec<Set<Vec<u8>>>, path: Vec<u8>, lower: Vec<u8>) -> Option<u64> {

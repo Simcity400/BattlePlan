@@ -46,7 +46,7 @@ fn Play.all(mut play: Play, art: Art, mut interface: map.gui.files.Interface, la
         let v = play.told.u8()
         if v != at {
             at = v
-            if interface.windows_for(layers, play.viewports[v.to_u64()])? is .Some(windows) { interface.set_windows(windows) }
+            if interface.windows_for(play.viewports[v.to_u64()]) is .Some(windows) { interface.set_windows(windows) }
             play.dump.paths.clear()
         }
         let letter = match kind { 'W' => "W", 'Q' => "Q", 'T' => "T", _ => "N" }

@@ -121,7 +121,7 @@ priv fn revision_of(options: ResolveOptions, selected: [content.layers.visual.Ch
 /// Whether the mod draws another map than the recording's.
 priv fn another_map(mount: Mount, layer: Layer) -> bool needs { content.Reading } fails { content.Failure } {
     let path = std.bytes.of_str("map/provinces.bmp")
-    let found = find_in(mount, layer, 0, path, path, true)?
+    let found = find_in(mount, layer, 0, path, path, true, false)?
     let .Some(hit) = found else { return false }
     let theirs = load(mount, layer, hit)?
     let ours = mount.layers().read(path)?
@@ -157,6 +157,7 @@ priv fn show_nothing(mut mount: Mount) {
     // The layers of an earlier selection are the last ones.
     while mount.layers.len() > 0 && mount.layers[mount.layers.len() - 1].is_overlay() { mount.layers.truncate(mount.layers.len() - 1) }
     mount.standing.forget_shown()
+    mount.pieces.forget_names()
 }
 priv fn show_over(mut mount: Mount, options: ResolveOptions, selected: [content.layers.visual.Choice], recorded: [content.layers.visual.RecordedMod], stop: Stop, scope: Scope) -> content.layers.visual.Plan needs { content.Reading } fails { content.Failure } {
     show_nothing(mut mount)
@@ -219,6 +220,7 @@ priv fn show_over(mut mount: Mount, options: ResolveOptions, selected: [content.
     if shown.len() == 0 { return plan }
     let presentation = stacked(mount.layers, with_shown(mount, shown), scope)?
     mount.shown.push(presentation)
+    mount.pieces.forget_names()
     if scope == .Look { show_defines(mut mount, shown, mut plan) }
     plan
 }

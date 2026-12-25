@@ -1,7 +1,7 @@
 /// The names a recording's content defines, as far as they decide how scripts are read.
 namespace content.script.key_names
 
-@derive(Eq, Default)
+@derive(Eq, Default, content.kept.Keep)
 pub struct KeyNames {
     /// Scripted triggers.
     pub scripted: std.BTreeSet<Vec<u8>>
