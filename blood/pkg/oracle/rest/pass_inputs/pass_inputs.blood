@@ -1,0 +1,225 @@
+/// What the app works out the counters, routes and windows from: task forces, fleets, countries, army groups and the leaders' portraits.
+namespace oracle.rest.pass_inputs
+
+/// Its groups under the names of their tables, with those of `oracle.rest.naval_missions` among them.
+pub fn compare(captured: oracle.Captured, save: content.save.Save, mut report: oracle.Report) {
+    let _ = report.attempt_table(.TaskForceCounterInputs) { mut report => try compare_task_forces(captured, save, mut report) }
+    compare_motion(captured, save, mut report)
+    let _ = report.attempt_table(.TaskForceMissions) { mut report => try compare_missions(captured, save.counter_inputs, mut report) }
+    oracle.rest.naval_missions.compare(captured, save, mut report)
+    let _ = report.attempt_table(.FleetCounterInputs) { mut report => try compare_fleets(captured, save.counter_inputs, mut report) }
+    // Three groups ask for these large rows.
+    let countries: Result<Vec<record.tables.domains.presentation.CountryCounterInputRow>, record.Invalid> = try captured.frame.complete()
+    let _ = report.attempt_table(.CountryCounterInputs) { mut report => try compare_countries(captured, save, countries, mut report) }
+    let _ = report.attempt("CountryCounterInputs forward visibility", { mut report => try compare_forward_visibility(captured, countries, mut report) })
+    let _ = report.attempt("CountryCounterInputs directed wars", { mut report => try compare_directed_wars(countries, mut report) })
+    let _ = report.attempt_table(.OrdersGroupCounterInputs) { mut report => try compare_groups(captured, save, mut report) }
+    let _ = report.attempt_table(.LeaderPortraitPaths) { mut report => try compare_leader_paths(captured, save, mut report) }
+}
+
+/// The number, unless it is the one that the save leaves out.
+fn unless<T: Eq>(move value: T, omitted: T) -> Option<T> { if value == omitted { .None } else { .Some(value) } }
+/// A count that the save only has above zero.
+fn counted(count: i32) -> Option<u64> { if count > 0 { .Some(count.to_u64()) } else { .None } }
+/// A distance that the save only has from zero on.
+fn from_zero(distance: i32) -> Option<i32> { if distance >= 0 { .Some(distance) } else { .None } }
+
+priv fn compare_missions(captured: oracle.Captured, saved: content.save.counter_inputs.Pack, mut report: oracle.Report) fails { record.Invalid } {
+    // The key is the task force, so no row stands twice.
+    let rows: Vec<record.tables.domains.weather.TaskForceMissionRow> = captured.frame.complete()?
+    let forces: Vec<record.tables.domains.naval.TaskForceRow> = captured.frame.complete()?
+    let links: Vec<record.tables.domains.world.CountryLinkRow> = captured.frame.complete()?
+    let listed: std.BTreeSet<u64> = std.BTreeSet.new()
+    for row in rows {
+        let label = "TaskForceMissions ${row.task_force}"
+        if oracle.found(forces.len(), { at => forces[at].id }, row.task_force).is_none() { fail oracle.invalid("$label names no task force") }
+        if oracle.found(links.len(), { at => links[at].id.to_u64() }, row.owner.to_u64()).is_none() { fail oracle.invalid("$label owner ${row.owner} is unresolved") }
+        let _ = listed.insert(row.task_force)
+        if saved.task_forces.get_view(row.task_force) is .Some(expected) && has_mission(expected) {
+            report.check({ => "$label.current_region" }, unless(row.current_region, 0), expected.spotting_region)
+            report.check({ => "$label.regions" }, unless(row.regions.clone(), []), expected.accessible_regions)
+        } else { report.difference(label, "present", "absent: no saved spotting_region or accessible_regions") }
+    }
+    saved.task_forces.for_each { id, expected => if has_mission(expected) && !listed.contains(id) { report.difference("TaskForceMissions $id", "absent", "saved spotting_region or accessible_regions") } }
+    report.compared("TaskForceMissions", rows.len())
+    report.limitation("the game does not write the mission owner whose strategic navy registers the mission; it is checked only to resolve to a recorded country", "TaskForceMissions.owner")
+}
+priv fn has_mission(force: content.save.counter_inputs.TaskForce) -> bool { force.spotting_region.is_some() || force.accessible_regions.is_some() }
+
+priv fn compare_task_forces(captured: oracle.Captured, save: content.save.Save, mut report: oracle.Report) fails { record.Invalid } {
+    let rows: Vec<record.tables.domains.presentation.TaskForceCounterInputRow> = captured.frame.complete()?
+    let forces: Vec<record.tables.domains.naval.TaskForceRow> = captured.frame.complete()?
+    report.check_set("TaskForceCounterInputs TaskForces census", oracle.numbers_of(rows.len(), { at => rows[at].task_force }), oracle.numbers_of(forces.len(), { at => forces[at].id }))
+    let unresolved: u64 = 0
+    for row in rows {
+        let label = "TaskForceCounterInputs ${row.task_force}"
+        note_supply(row, "$label.supply", mut report)
+        compare_cached_name(row, save, "$label.name", mut report)
+        let .Some(expected) = save.counter_inputs.task_forces.get_view(row.task_force) else {
+            report.difference(label, "present", "absent")
+            continue
+        }
+        if oracle.found(forces.len(), { at => forces[at].id }, row.task_force) is .Some(at) { compare_port(captured.frame.hour, row, forces[at], expected, "$label.port_mission", mut report) }
+        report.check({ => "$label.is_in_regions" }, row.is_in_regions != 0, expected.is_in_regions ?? false)
+        report.check({ => "$label.engagement_rule" }, Option.Some(row.engagement_rule), expected.engagement_rule)
+        report.check({ => "$label.bombardment_region" }, unless(row.bombardment_region, 0), expected.bombardment_region)
+        report.check({ => "$label.mission_region_count" }, counted(row.mission_region_count), length_of(expected.accessible_regions))
+        let activity = if row.detached_activity >= 1 && row.detached_activity <= 4 { row.detached_activity } else { 0 }
+        report.check({ => "$label.detached_activity" }, Option.Some(activity), activity_of(expected.detached_activity))
+        report.check({ => "$label.repair_last_mission" }, unless(row.repair_last_mission, 0), expected.repair_last_mission)
+        let headquarters: Option<u64> = if row.attached_headquarters >= 0 { .Some(row.attached_headquarters.to_u64()) } else { .None }
+        report.check({ => "$label.attached_headquarters" }, headquarters, Option.Some(expected.attached_headquarters))
+        if expected.repair_parent is .Some(parent) { report.check({ => "$label.repair_parent" }, row.repair_parent, parent) } else if row.repair_parent != 0 { unresolved += 1 }
+    }
+    report.check({ => "TaskForceCounterInputs saved task-force census" }, rows.len(), save.counter_inputs.task_forces.len())
+    if unresolved != 0 {
+        report.limitation(
+            "the game writes repair_parent only when the game resolves the nonzero reference; nonzero raw references without a saved field did not resolve at save time and are not compared",
+            "TaskForceCounterInputs.repair_parent: $unresolved rows"
+        )
+    }
+    report.compared("TaskForceCounterInputs", rows.len())
+    report.limitation(
+        "the running-away byte is not written by the mission or task-force writer; is_in_regions is saved only as truth, and detached_activity values outside 1..4 are omitted like 0",
+        "TaskForceCounterInputs running_away, is_in_regions byte value, detached_activity outside 1..4"
+    )
+    report.limitation("the task force writer does not save the supply-consumer received-supply ratio; compare it against paused memory", "TaskForceCounterInputs.received_supply_ratio")
+}
+priv fn length_of(list: Option<Vec<u32>>) -> Option<u64> { if oracle.there(list) is .Some(own) { .Some(own.len()) } else { .None } }
+/// The number of what a detached task force does, nothing for a word we don't know.
+priv fn activity_of(word: Option<Vec<u8>>) -> Option<i32> {
+    let .Some(own) = oracle.there(word) else { return .Some(0) }
+    let name = own.view_of()
+    if name == b"repairing" { .Some(1) } else if name == b"moving_to_refit" { .Some(2) } else if name == b"refitting" { .Some(3) } else if name == b"reinforcing" { .Some(4) } else { .None }
+}
+priv fn note_supply(row: record.tables.domains.presentation.TaskForceCounterInputRow, label: str, mut report: oracle.Report) {
+    let .Some(kept) = report.recorded(row.supply, "TaskForceCounterInputs.supply", { => label.clone() }) else { return }
+    let .Some(supply) = oracle.there(kept) else {
+        report.difference(label, "capture refused", "native supply inputs")
+        return
+    }
+    report.limitation(
+        "the task force save writer and the unit save writer establish no save path for this supply-consumer footer pack, stored at the footer's display step; asked/received, state/air-drop receipts, demand pairs, disruption and ordered origins require matched native memory and hovers",
+        label.clone()
+    )
+    if supply.origins.is_none() { report.difference("$label.origins", "capture refused", "native origin vector") }
+}
+priv fn compare_cached_name(row: record.tables.domains.presentation.TaskForceCounterInputRow, save: content.save.Save, label: str, mut report: oracle.Report) {
+    let .Some(kept) = oracle.read_of(row.name) else {
+        report.limitation("TaskForceCounterInputs.name not recorded", label.clone())
+        return
+    }
+    let .Some(name) = oracle.there(kept) else {
+        report.difference(label, "capture refused", "native cached name")
+        return
+    }
+    let .Some(expected) = save.task_forces.get_view(row.task_force) else {
+        report.difference(label, "task force present", "absent from save")
+        return
+    }
+    let text = content.parser.c_string(name.view_of())
+    let written: Option<Vec<u8>> = if name.is_empty() { .None } else { .Some(text.to_vec()) }
+    report.check({ => label.clone() }, written, expected.name)
+    if text.len() != name.len() { report.limitation("unit writer name text serialization stops at the first NUL; captured suffix bytes are not save-comparable", label.clone()) }
+}
+
+/// What a task force in port looks for.
+priv fn compare_port(hour: i32, row: record.tables.domains.presentation.TaskForceCounterInputRow, force: record.tables.domains.naval.TaskForceRow, saved: content.save.counter_inputs.TaskForce, label: str, mut report: oracle.Report) {
+    let .Some(kept) = report.recorded(row.port_mission, "TaskForceCounterInputs.port_mission", { => label.clone() }) else { return }
+    let .Some(packet) = oracle.there(kept) else {
+        report.difference(label, "capture refused", "native port mission packet")
+        return
+    }
+    let _ = report.packet_fresh({ => label.clone() }, packet.sample_hour, hour)
+    if oracle.there(packet.searching) is .Some(searching) { compare_searching(searching.view_of(), saved.spotters, "$label.searching", mut report) } else {
+        report.difference("$label.searching", "capture refused", "native searching vector")
+    }
+    let is_strike = force.mission == 2 && row.detached_activity == 0 && force.combat_references <= 0
+    let is_resolved = false
+    if packet.engagement_target is .Some(target) {
+        report.check({ => "$label.engagement_target" }, unless(target.reference, 0), saved.strike_force_target)
+        if target.resolves.is_none() { report.difference("$label.engagement_target.resolves", "capture refused", "native resolution") }
+        report.limitation(
+            "strike_force_target writes raw reference halves without resolving them; captured liveness needs an independent matched native/write witness, still pending",
+            "$label.engagement_target.resolves"
+        )
+        is_resolved = target.reference != 0 && target.resolves == .Some(true)
+    } else if is_strike { report.difference("$label.engagement_target", "capture refused", "native raw target") }
+    if oracle.there(packet.avoided_ship_types) is .Some(types) { compare_ship_types(types.view_of(), saved.target_ship_types, "$label.avoided_ship_types", mut report) } else if is_strike && !is_resolved && row.engagement_rule != 4 {
+        report.difference("$label.avoided_ship_types", "capture refused", "native target ship types")
+    }
+}
+priv fn compare_searching(searching: [record.tables.domains.presentation.NavalSearcher], saved: [u64], label: str, mut report: oracle.Report) {
+    report.check({ => "$label.len" }, searching.len(), saved.len())
+    for at in 0..searching.len() {
+        let field = "$label[$at]"
+        let searcher = searching[at]
+        if searcher.reference is .Some(reference) {
+            let expected: Option<u64> = if at < saved.len() { .Some(saved[at]) } else { .None }
+            report.check({ => field.clone() }, Option.Some(reference), expected)
+            if searcher.resolves.is_none() { report.difference("$field.resolves", "capture refused", "native resolution") }
+        } else { report.difference(field, "raw reference capture refused", "saved raw reference") }
+        if searcher.resolves == .Some(true) && searcher.roster_owner.is_none() { report.difference("$field.roster_owner", "capture refused", "native roster owner") }
+    }
+    if searching.is_empty() { return }
+    report.limitation("the saved spotters list contains raw references only; unit resolution and roster owner need an independent matched native/write witness, still pending", "$label resolution/roster_owner")
+}
+priv fn compare_ship_types(types: [Option<Vec<u8>>], saved: [Vec<u8>], label: str, mut report: oracle.Report) {
+    report.check({ => "$label.len" }, types.len(), saved.len())
+    for at in 0..types.len() {
+        let field = "$label[$at]"
+        let .Some(kind) = oracle.there(types[at]) else {
+            report.difference(field, "string capture refused", "saved raw string")
+            continue
+        }
+        let text = content.parser.c_string(kind.view_of())
+        if text.len() < kind.len() { report.limitation("native text serialization ends at the first NUL; captured trailing ship-type bytes are not save-comparable", field.clone()) }
+        let expected: Option<Vec<u8>> = if at < saved.len() { .Some(saved[at].clone()) } else { .None }
+        report.check({ => field.clone() }, Option.Some(text.to_vec()), expected)
+    }
+}
+
+priv fn compare_fleets(captured: oracle.Captured, saved: content.save.counter_inputs.Pack, mut report: oracle.Report) fails { record.Invalid } {
+    let rows: Vec<record.tables.domains.presentation.FleetCounterInputRow> = captured.frame.complete()?
+    let fleets: Vec<record.tables.domains.naval.FleetRow> = captured.frame.complete()?
+    report.check_set("FleetCounterInputs Fleets census", oracle.numbers_of(rows.len(), { at => rows[at].fleet }), oracle.numbers_of(fleets.len(), { at => fleets[at].id }))
+    let withheld: u64 = 0
+    for row in rows {
+        let label = "FleetCounterInputs ${row.fleet}"
+        let .Some(expected) = saved.fleets.get_view(row.fleet) else {
+            report.difference(label, "present", "absent")
+            continue
+        }
+        report.check({ => "$label.task_forces" }, row.task_forces.view_of(), expected.task_forces.view_of())
+        report.check({ => "$label.mission_region_count" }, counted(row.mission_region_count), length_of(expected.strategic_regions))
+        if oracle.there(row.mission_regions.require("fleet mission regions")?) is .Some(areas) {
+            let membership = expected.strategic_regions.clone() ?? []
+            membership.sort()
+            report.check({ => "$label.mission_regions" }, Option.Some(areas.to_owned()), Option.Some(membership))
+        } else { withheld += 1 }
+        let components: Option<u64> = if oracle.there(expected.color) is .Some(color) { .Some(color.len()) } else { .None }
+        report.check({ => "$label saved color components" }, components, Option.Some(3u64))
+    }
+    report.check({ => "FleetCounterInputs saved fleet census" }, rows.len(), saved.fleets.len())
+    if withheld != 0 { report.incomplete("FleetCounterInputs.mission_regions", "mission-region membership was not recorded for $withheld fleets") }
+    report.compared("FleetCounterInputs", rows.len())
+    report.limitation("the game saves the colour as quantized RGB without alpha; the four raw f32 component words are not independently compared", "FleetCounterInputs red, green, blue, alpha")
+}
+
+/// Leaders of headquarters and the tags that their portraits are looked for under.
+priv fn compare_leader_paths(captured: oracle.Captured, save: content.save.Save, mut report: oracle.Report) fails { record.Invalid } {
+    let rows: Vec<record.tables.domains.presentation.LeaderPortraitPathRow> = captured.frame.complete()?
+    oracle.rest.counters.compare_hq_leaders(captured, save, "LeaderPortraitPaths", oracle.numbers_of(rows.len(), { at => rows[at].leader }), mut report)?
+    let countries: Vec<record.tables.domains.world.CountryRow> = captured.frame.complete()?
+    for row in rows {
+        if row.tag.is_empty() { continue }
+        let label = "LeaderPortraitPaths ${row.leader}"
+        if oracle.found(countries.len(), { at => countries[at].id.to_u64() }, row.tag_reference.to_u64()) is .Some(at) { report.check({ => "$label Countries tag" }, row.tag, countries[at].tag) }
+        report.check({ => "$label saved country tag" }, save.countries.contains(row.tag), true)
+    }
+    report.compared("LeaderPortraitPaths", rows.len())
+    report.limitation(
+        "the unit-leader writer does not serialize the resolved unit-leader owner country reference, and the original-tag reference is not compared here; tag strings are checked against the recorded Countries tags and saved country keys only",
+        "LeaderPortraitPaths country and tag_reference"
+    )
+}

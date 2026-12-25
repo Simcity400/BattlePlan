@@ -1,0 +1,22 @@
+{
+ "about": "A part of the picture that lies outside, or is no part, is refused before anything is drawn; one that reaches over the edge is cut",
+ "from": ["agent_cli.rs invalid_shot_regions_are_refused_before_resizing_the_image"],
+ "recordings": {"campaign": "two-days"},
+ "session": "default",
+ "drawn": true,
+ "steps": [
+  [["session", "start", "--size", "960x600", "--scale", "1.1111112"]],
+  {"each": [["app", "shot", "--region", "2000,0,10,500", "--max-edge", "128"], ["app", "shot", "--region", "0,900,500,10", "--max-edge", "128"], ["app", "shot", "--region", "NaN,0,50,50", "--max-edge", "128"], ["app", "shot", "--region", "0,0,inf,20", "--max-edge", "128"], ["app", "shot", "--region", "1,2,bad,3,4", "--max-edge", "128"], ["app", "shot", "--region", "-55,0,10,10", "--max-edge", "128"]],
+   "so": [
+    "fails region.invalid"]},
+  [["app", "shot", "--region", "930,550,100,100"], "it.size == [30, 50]"],
+  [["app", "shot", "--target", "map:100,100"], "fails region.invalid"],
+  [["app", "open", "$(campaign)", "--hour", "20"]],
+  [["app", "show", "map"]],
+  [["app", "click", "Pop Out Map"]],
+  [["app", "show", "analytics"]],
+  [["app", "shot", "--popout", "--region", "0,0,100,100"], "it.size == [100, 100]"],
+  [["app", "ui", "--match", "Scoreboard"], "board = it.nodes[0].ref"],
+  {"each": [["app", "shot", "--popout", "--target", "ref:$(board)"], ["app", "shot", "--popout", "--widget", "overview/1"]], "so": ["fails region.invalid"]}
+ ]
+}

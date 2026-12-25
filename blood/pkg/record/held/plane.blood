@@ -1,0 +1,84 @@
+/// An hour of an era as a plane, for whoever reads cells that way.
+namespace record.held
+
+/// The cells at an hour that the era holds: of all rows, or of those that are listed, in their order. `codes` is room.
+pub fn Era.plane(era: Era, kind: record.file.ColumnKind, hour: i32, listed: Option<Vec<u32>>, mut codes: Vec<u16>) -> record.file.Plane fails { record.file.Refused } {
+    let rows = if listed is .Some(own) { own.len() } else { era.rows.to_u64() }
+    if era.is_by_row() {
+        let plane = record.file.Plane.with_capacity(kind, rows)
+        let room: Vec<u8> = []
+        for i in 0..rows {
+            let code = era.code_at(if listed is .Some(own) { own[i].to_u64() } else { i }, hour)
+            let state = era.book.state(code)
+            plane.states.push(state)
+            plane.numbers.push(era.book.number(code))
+            if kind != .Bytes { continue }
+            if state != .Value {
+                plane.spans.push(record.file.Span { from: 0, length: 0 })
+                continue
+            }
+            let text = era.book.bytes(code, mut room)
+            plane.spans.push(record.file.span_at(plane.heap.len(), text.len())?)
+            plane.heap.push_bytes(text)
+        }
+        let quiet = era.quiet_by_row(hour)
+        plane.since = quiet.0
+        plane.until = quiet.1
+        return plane
+    }
+    if codes.len() < era.rows.to_u64() { codes = Vec.filled(era.rows.to_u64(), 0u16) }
+    let every = codes.slice_mut(0, era.rows.to_u64())
+    let quiet = era.read(hour, era.block_at(hour, 0), mut every)
+    let plane = if listed is .Some(own) {
+        let picked: Vec<u16> = [if row < era.rows { every[row.to_u64()] } else { 0 } for row in own]
+        era.book.plane(kind, picked)?
+    } else { era.book.plane(kind, every)? }
+    plane.since = quiet.0
+    plane.until = quiet.1
+    plane
+}
+
+/// The cells that these codes stand for.
+priv fn Book.plane(book: Book, kind: record.file.ColumnKind, codes: [u16]) -> record.file.Plane fails { record.file.Refused } {
+    let plane = record.file.Plane.with_capacity(kind, 0)
+    plane.states = Vec.filled(codes.len(), record.file.State.Value)
+    plane.numbers = Vec.filled(codes.len(), 0i64)
+    // Mostly code 0, a row that is not there, is the only one without a value, and often no row has it.
+    if lowest(codes) == 0 || book.states.view_of()[1..].any({ state => state != .Value }) { look_up(book.states, codes, mut plane.states.view_of_mut()) }
+    let (small, large) = book.numbers()
+    if !small.is_empty() {
+        let numbers = plane.numbers.view_of_mut()
+        for i in 0..codes.len() { numbers[i] = small[codes[i].to_u64()].to_i64() }
+    } else if !large.is_empty() { look_up(large, codes, mut plane.numbers.view_of_mut()) }
+    if kind == .Bytes { put_texts(mut plane, book, codes)? }
+    plane
+}
+
+priv fn lowest(codes: [u16]) -> u16 {
+    let least = std.u16.MAX
+    for code in codes { least = std.num.min(least, code) }
+    least
+}
+
+@inline
+priv fn look_up<T: std.Copy>(book: [T], codes: [u16], mut out: [T]) { for i in 0..codes.len() { out[i] = book[codes[i].to_u64()] } }
+
+/// Rows that hold the same text share its bytes.
+priv fn put_texts(mut plane: record.file.Plane, book: Book, codes: [u16]) fails { record.file.Refused } {
+    plane.spans.reserve(codes.len())
+    let places: Vec<record.file.Span> = Vec.filled(book.len(), record.file.Span { from: std.u32.MAX, length: 0 })
+    let room: Vec<u8> = []
+    for code in codes {
+        let at = code.to_u64()
+        if book.states[at] != .Value {
+            plane.spans.push(record.file.Span { from: 0, length: 0 })
+            continue
+        }
+        if places[at].from == std.u32.MAX {
+            let text = book.bytes(at, mut room)
+            places[at] = record.file.span_at(plane.heap.len(), text.len())?
+            plane.heap.push_bytes(text)
+        }
+        plane.spans.push(places[at])
+    }
+}

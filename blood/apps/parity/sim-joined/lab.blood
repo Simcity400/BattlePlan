@@ -1,0 +1,54 @@
+/// What the page offers and what a search finds, where `battleplan-cli simulator catalogue`, `setup` and `search` answer with the pull request's.
+namespace parity_simulator
+
+fn lab(asked: Asked) needs { content.Reading, lua.Native, sys.maths.C64, std.sys.Stdio, std.sys.Clock } fails { Failed } {
+    let folder = asked.needs("out")?
+    std.sys.Fs.make_dir_all(folder) catch { std.sys.IoError { .. } => fail Failed { why: "cannot make $folder" } }
+    let (mount, starts, rules) = mounts(asked)?
+    defer {
+        let _ = mount.close()
+        for own in move starts { let _ = own.close() }
+    }
+    let began = std.sys.Clock.now()
+    let files = if starts.is_empty() { mount.layers() } else { starts[0].layers() }
+    let (held, catalogue) = simulator.lab.Lab.open(mount.layers(), .Some(files), rules) catch { failure => fail failed(failure) }
+    std.sys.Stdio.eprintln("lab opened in ${(std.sys.Clock.now() - began) / 1_000_000} ms")
+    save("$folder/catalogue.json", game.json.to_text(catalogue))?
+    let .Some(own) = asked.get("own-navy") else { return }
+    let setup = naval.setup.Setup { sides: [navy(held, own)?, navy(held, asked.needs("enemy-navy")?)?], ..naval.setup.Setup.usual() }
+    let code = setup.code() catch { error => fail Failed { why: error.text() } }
+    save("$folder/setup.json", "${game.json.to_text(setup)}\n$code\n")?
+    let fleets = asked.number("fleets", 0)?.to_u32()
+    if fleets > 0 { searches(held, catalogue, setup, fleets, folder)? }
+}
+priv fn navy(held: simulator.lab.Lab, wanted: str) -> naval.setup.Side fails { Failed } {
+    let parts = wanted.split(":")
+    if parts.len() != 2 { fail Failed { why: "$wanted is not a country and start year" } }
+    let year = whole(parts[1])?.to_i32()
+    let own = held.navy(parts[0], year) catch { failure => fail failed(failure) }
+    own.side.clone()
+}
+/// The search of the command without any wish of its own: for trade, for side 0, against the enemy of the setup alone.
+priv fn searches(held: simulator.lab.Lab, catalogue: naval.setup.Catalogue, setup: naval.setup.Setup, fleets: u32, folder: str) needs { content.Reading, sys.maths.C64 } fails { Failed } {
+    let limits = simulator.lab.limits(held.own, setup, 0) catch { failure => fail failed(failure) }
+    let request = naval.setup.Request { setup: setup.clone(), side: 0, goal: .Trade, free: naval.setup.Free.usual(), limits, enemies: [], admirals: setup.sides[0].admirals.clone(), fleets }
+    let last: Vec<naval.setup.Progress> = []
+    let workers = simulator.fights.Workers.new()
+    let stop = std.sync.Atomic.new(false)
+    simulator.fights.search(held.own, catalogue, request, workers, stop, { move progress =>
+        last.clear()
+        last.push(progress)
+    }) catch {
+        content.Failure { why, .. } => fail Failed { why: why.clone() }
+        simulator.battle.Unfought { why } => fail Failed { why: why.clone() }
+    }
+    if last.is_empty() { fail Failed { why: "the search gave no answer" } }
+    let told = "${game.json.to_text(last[0])}\n"
+    for found in last[0].best {
+        let next = setup.clone()
+        next.sides[0] = found.side.clone()
+        told.push(next.code() catch { error => fail Failed { why: error.text() } })
+        told.push("\n")
+    }
+    save("$folder/search.json", told)?
+}

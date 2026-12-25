@@ -1,0 +1,56 @@
+{
+ "about": "What the export dialog is told and what the command line is told give the same file: with and without the date, with a pinned widget at its own hour or following, as a loop of thirty hours; sound and a cropped page are refused in the same words. The crop of a map is held by the tables of maps",
+ "from": ["export_job.rs the_gui_job_and_the_command_line_give_equal_frames_for_every_dialog_control_and_encode_30_samples_for_hours_10_to_39"],
+ "recordings": {"campaign": "two-days"},
+ "drawn": true,
+ "steps": [
+  {"pages": {"alpha": [{"view": "factories/race", "cell": ["0", 0, "1/2", 8]}, {"view": "army-size/race", "cell": ["1/2", 0, "1/2", 8], "time": {"Pin": 2}}], "beta": [{"view": "army-size/table", "cell": ["0", 0, "1/2", 8]}]}},
+  {"check": ["pictures = {}"]},
+  {"for": "case", "in": [["stamped", {}, []], ["plain", {"date_stamp": false}, ["--date-stamp", "off"]], ["following", {"follow_pinned": true}, ["--follow-pinned"]]], "do": [
+    {"play": [{"opened": "$(campaign)"}, {"app": {"ExportOf": "$({'Page': 'alpha'})"}}, {"app": {"Export": {"Edit": "$({**{'from': 0, 'to': 47, 'hours_per_second': 24.0, 'skip_gaps': True, 'cut_card_seconds': 1.0, 'width': 320, 'height': 180, 'fps': 'Sixty', 'quality': 'High', 'date_stamp': True, 'audio': False, 'output': 'Picture', 'at': 20.0}, **case[1]})"}}}, {"app": {"Export": {"Destination": "$(run)/$(case[0])-dialog.png"}}}, {"app": {"Export": "Start"}}, 1, "settle", 2],
+     "so": [
+      "job = it.app.export"]},
+    {"check": ["job.state == 'done'"]},
+    [["render", "$(campaign)", "--target", "page:alpha", "--hour", "20", "--size", "320x180", "--data", "$(run)/data", "--out", "$(run)/$(case[0])-command.png", "$*(case[2])"]],
+    {"check": [
+      "told = picture(run + '/' + case[0] + '-dialog.png')",
+      "told.size == [320, 180] and told == picture(run + '/' + case[0] + '-command.png')",
+      "pictures = {**pictures, case[0]: told}"]}]},
+  {"check": ["not pictures['stamped'] == pictures['plain'] and not pictures['stamped'] == pictures['following']"]},
+  {"play": [{"opened": "$(campaign)"}, {"app": {"ExportOf": "$({'Page': 'alpha'})"}}, {"app": {"Export": {"Edit": {"from": 10, "to": 39, "hours_per_second": 15.0, "skip_gaps": false, "cut_card_seconds": 1.0, "width": 320, "height": 180, "fps": "Sixty", "quality": "High", "date_stamp": true, "audio": false, "output": {"Loop": "Gif"}, "at": 20.0, "loop_fps": 15}}}}, {"app": {"Export": {"Destination": "$(run)/dialog.gif"}}}, {"app": {"Export": "Start"}}, 1, "settle", 2],
+   "so": [
+    "job = it.app.export"]},
+  {"check": ["job.state == 'done'"]},
+  [["export", "$(campaign)", "--target", "page:alpha", "--from", "10", "--to", "39", "--fps", "15", "--speed", "15", "--linear", "--size", "320x180", "--data", "$(run)/data", "--out", "$(run)/command.gif"], "it.frames == 30"],
+  {"check": ["raw(run + '/dialog.gif') == raw(run + '/command.gif')"]},
+  {"play": [{"opened": "$(campaign)"}, {"app": {"ExportOf": "$({'Page': 'alpha'})"}}, {"app": {"Export": {"Edit": {"from": 10, "to": 39, "hours_per_second": 30.0, "skip_gaps": false, "cut_card_seconds": 1.0, "width": 320, "height": 180, "fps": "Thirty", "quality": "High", "date_stamp": true, "audio": true, "output": "Video", "at": 20.0}}}}, {"app": {"Export": {"Destination": "$(run)/refused.mp4"}}}, {"app": {"Export": "Start"}}, 1, "settle", 2],
+   "so": [
+    "job = it.app.export"]},
+  {"check": ["job.state != 'done' and 'Page and widget exports are silent. Turn audio off to export the video.' in compact(job)"]},
+  [["export", "$(campaign)", "--target", "page:alpha", "--from", "10", "--to", "39", "--audio", "--data", "$(run)/data", "--out", "$(run)/refused.mp4"],
+    "fails *",
+    "'Page and widget exports are silent. Turn audio off to export the video.' in error.message"],
+  {"play": [{"opened": "$(campaign)"}, {"app": {"ExportOf": "Map"}}, {"app": {"Export": {"Edit": {"from": 10, "to": 39, "hours_per_second": 30.0, "skip_gaps": false, "cut_card_seconds": 1.0, "width": 320, "height": 180, "fps": "Thirty", "quality": "High", "date_stamp": true, "audio": true, "output": "Video", "at": 20.0}}}}, {"app": {"Export": {"Destination": "$(run)/refused.mp4"}}}, {"app": {"Export": "Start"}}, 1, "settle", 2],
+   "so": [
+    "job = it.app.export"]},
+  {"check": ["job.state != 'done' and \"Map audio is not in the app's export yet: the map's sound plays live and is not mixed into exported frames.\" in compact(job)"]},
+  [["export", "$(campaign)", "--target", "map", "--from", "10", "--to", "39", "--audio", "--data", "$(run)/data", "--out", "$(run)/refused.mp4"],
+    "fails *",
+    "\"Map audio is not in the app's export yet: the map's sound plays live and is not mixed into exported frames.\" in error.message"],
+  {"play": [{"opened": "$(campaign)"}, {"app": {"ExportOf": "$({'Page': 'alpha'})"}}, {"app": {"Export": {"Edit": {"from": 0, "to": 47, "hours_per_second": 24.0, "skip_gaps": true, "cut_card_seconds": 1.0, "width": 320, "height": 180, "fps": "Sixty", "quality": "High", "date_stamp": true, "audio": false, "output": "Picture", "at": 20.0, "crop": {"x": 0.25, "y": 0.125, "width": 0.5, "height": 0.5}}}}}, {"app": {"Export": {"Destination": "$(run)/cropped.png"}}}, {"app": {"Export": "Start"}}, 1, "settle", 2],
+   "so": [
+    "job = it.app.export"]},
+  {"check": ["job.state != 'done' and 'Only a map export can be cropped' in compact(job)"]},
+  [["render", "$(campaign)", "--target", "page:alpha", "--hour", "20", "--crop", "0.25,0.125,0.5,0.5", "--data", "$(run)/data", "--out", "$(run)/cropped.png"],
+    "fails *",
+    "'Only a map export can be cropped' in error.message"],
+  {"check": ["not exists(run + '/refused.mp4') and not exists(run + '/cropped.png')"]},
+  [["export", "$(campaign)", "--target", "page:alpha", "--from", "10", "--to", "39", "--fps", "30", "--speed", "30", "--linear", "--size", "320x180", "--data", "$(run)/data", "--out", "$(run)/command.mp4"], "it.frames == 30 and it.fps == 30"],
+  {"for": "rate", "in": [24, 120], "do": [
+    {"for": "quality", "in": ["standard", "high", "max"], "do": [
+      [["export", "$(campaign)", "--target", "page:alpha", "--from", "10", "--to", "14", "--fps", "$(rate)", "--speed", "$(rate)", "--linear", "--quality", "$(quality)", "--size", "320x180", "--data", "$(run)/data", "--out", "$(run)/$(rate)-$(quality).mp4"], "it.frames == 5 and it.fps == rate"]]}]},
+  [["export", "$(campaign)", "--target", "page:alpha", "--from", "10", "--to", "39", "--fps", "25", "--data", "$(run)/data", "--out", "$(run)/refused.mp4"],
+    "fails *",
+    "'a frame rate of 24, 30, 60 or 120' in error.message"]
+ ]
+}

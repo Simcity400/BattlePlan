@@ -1,0 +1,19 @@
+{
+ "about": "The country of the header reaches the widgets that follow it, and neither one that is pinned nor one with many countries; a click on a row changes nothing",
+ "from": ["acceptance.rs the_header_country_reaches_unpinned_cards_while_pinned_cards_and_multi_country_views_stay_put"],
+ "recordings": {"campaign": "two-days"},
+ "steps": [
+  {"pages": {"custom": [{"view": "army-size/table", "cell": ["0", 0, "1/2", 10]}, {"view": "factories/country", "cell": ["1/2", 0, "1/2", 10]}, {"view": "factories/country", "cell": ["0", 10, "1/2", 10], "options": {"country": {"Country": "ZZB"}}}, {"view": "factories/race", "cell": ["1/2", 10, "1/2", 10]}]}},
+  {"play": [{"opened": "$(campaign)"}, [{"resize": [1280, 1200]}, {"seek": 24}, 2, "settle", 2, "settle", 2]], "points": true,
+   "so": [
+    "[widget(it, place).body for place in (2, 3, 4)] == ['choose', 'picture', 'picture']",
+    "row = middle([part.shown for part in parts(it, 1) if part.role in ('Row', 'Cell') and any('Zedland' in text or 'ZZA' in text for text in (part.name, part['value']) if text)][0])"]},
+  {"play": [{"opened": "$(campaign)"}, [{"resize": [1280, 1200]}, {"seek": 24}, 2, "settle", 2, "settle", 2], {"click": "$(row)"}, {"settled": "clicked"}, {"press": "Header Country: Choose Country"}, 2, {"press": "Zedland (ZZA)"}, 2, "settle", 2, "settle", 2], "points": true,
+   "so": [
+    "on(clicked, 'Header Country: Choose Country') and clicked.app.playback.hour == 24 and widget(clicked, 2).body == 'choose'",
+    "told_of = lambda seen, place: [text for part in parts(seen, place) for text in (part.name, part['value']) if text]",
+    "on(it, 'Header Country: Zedland (ZZA)') and widget(it, 2).body == 'picture' and any('Zedland' in text for text in told_of(it, 2))",
+    "any('Bexmark' in text and 'Pinned' in text for text in told_of(it, 3))",
+    "all(any(name in text or tag in text for text in told_of(it, 4)) for name, tag in (('Zedland', 'ZZA'), ('Bexmark', 'ZZB')))"]}
+ ]
+}

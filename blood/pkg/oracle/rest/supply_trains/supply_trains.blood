@@ -1,0 +1,185 @@
+/// Where supply comes from: the nodes of each country, its trains and trucks, and floating harbours.
+namespace oracle.rest.supply_trains
+
+/// Three groups, each under the name of its table.
+pub fn compare(captured: oracle.Captured, save: content.save.Save, membership: Result<content.save.PartialMapMembership, str>, mut report: oracle.Report) {
+    // Three groups ask for these rows.
+    let trains: Result<Vec<record.tables.domains.land.TrainInventoryRow>, record.Invalid> = try captured.frame.complete()
+    let _ = report.attempt_table(.SupplyNodes) { mut report => try compare_nodes(captured, trains, membership, mut report) }
+    let _ = report.attempt_table(.TrainInventory) { mut report => try compare_trains(captured, trains, save, mut report) }
+    let _ = report.attempt_table(.FloatingHarborDeployments) { mut report => try compare_harbours(captured, trains, save.economy, mut report) }
+}
+
+priv const NOWHERE: str = "a supply node or parent id the game resolves as the null province; no map province joins it"
+/// The nodes of a country are numbered from 0; behind them stand the provinces that only lead to one.
+priv fn compare_nodes(captured: oracle.Captured, read: Result<Vec<record.tables.domains.land.TrainInventoryRow>, record.Invalid>, given: Result<content.save.PartialMapMembership, str>, mut report: oracle.Report) fails { record.Invalid } {
+    let membership = oracle.required("known map membership", given)?
+    let countries: Vec<record.tables.domains.world.CountryRow> = captured.frame.complete()?
+    let trains = record.derive.kept(read)?.view_of()
+    // The key is the country and the index, so no node stands twice.
+    let rows: Vec<record.tables.domains.land.SupplyNodeRow> = captured.frame.complete()?
+    let counts: std.BTreeMap<u32, u32> = std.BTreeMap.new()
+    let provinces: std.BTreeSet<(u32, u32)> = std.BTreeSet.new()
+    for row in rows {
+        if oracle.found(countries.len(), { at => countries[at].id.to_u64() }, row.country.to_u64()).is_none() { fail oracle.invalid("SupplyNodes country or identity invalid") }
+        let _ = provinces.insert((row.country, row.province))
+        if row.is_vertex() {
+            let is_bare = row.kind == 0 && row.flag == 0 && row.available == 0 && row.consumed == 0
+            if row.index != record.tables.domains.land.SupplyNodeRow.VERTEX | row.province || !is_bare { fail oracle.invalid("SupplyNodes vertex row is not a bare parent edge") }
+        } else {
+            let known = counts.remove(row.country) ?? 0
+            counts.insert(row.country, known + 1)
+        }
+        let label = "SupplyNodes ${row.country}:${row.index}"
+        if !is_known(membership, row.province) { report.limitation(NOWHERE, "$label.province ${row.province}") }
+        if row.parent > 0 && !is_known(membership, row.parent.to_u32()) { report.limitation(NOWHERE, "$label.parent ${row.parent}") }
+        for province in row.path { if !is_known(membership, province) { fail oracle.invalid("SupplyNodes route contains a province outside the map") } }
+        if row.route_from != 0 && (row.route_from.to_i32() != row.parent || row.route_to.to_u32() != row.province) { fail oracle.invalid("SupplyNodes route endpoints differ from parent lookup") }
+    }
+    for row in rows { if row.parent > 0 && !provinces.contains((row.country, row.parent.to_u32())) { fail oracle.invalid("SupplyNodes parent chain leaves the recorded rows") } }
+    let groups = oracle.runs(rows.len(), { at => rows[at].country.to_u64() })
+    for train in trains {
+        report.check({ => "SupplyNodes ${train.country} recorded census" }, counts.remove(train.country) ?? 0, train.node_count)
+        // The nodes stand first and rise, so they are dense when the last one has the right number.
+        let own = oracle.group_of(groups, train.country.to_u64())
+        let count = train.node_count.to_u64()
+        if count > own.len() || (count > 0 && rows[own.from + count - 1].index.to_u64() != count - 1) { fail oracle.invalid("SupplyNodes native node index census is not dense") }
+    }
+    if counts.len() != 0 { fail oracle.invalid("SupplyNodes country lacks TrainInventory census") }
+    report.compared("SupplyNodes", rows.len())
+    report.limitation(
+        "the game serializes country settings (province, node kind, disabled and motorization), disrupted_supply and foreign_homebase supply; these are distinct containers, not a serialization of simulation nodes. Existing HubMotorization, DisruptedSupply and ForeignHomebases comparisons cover their saved fields. No exact saved counterpart is established for node index/kind/flag, available/consumed fixed5 values, selected parent map, route arrays or controller-access bytes; they remain unverified. Province joins and internal census checks do not validate those values",
+        "SupplyNodes simulation values and routes; TrainInventory.controller_access"
+    )
+}
+priv fn is_known(membership: content.save.PartialMapMembership, province: u32) -> bool { province != 0 && membership.contains_province(province) }
+
+/// How many rows have a value, and how many could have had one.
+@derive(Copy)
+priv struct Counted { captured: u64, unavailable: u64 }
+priv fn compare_trains(captured: oracle.Captured, read: Result<Vec<record.tables.domains.land.TrainInventoryRow>, record.Invalid>, save: content.save.Save, mut report: oracle.Report) fails { record.Invalid } {
+    let countries: Vec<record.tables.domains.world.CountryRow> = captured.frame.complete()?
+    let current = captured.current_slice_owners(.TrainInventory, report)?
+    captured.note_slice_owners(.TrainInventory, current, mut report)
+    let .Some(systems) = oracle.there(save.economy.supply) else { fail oracle.invalid("TrainInventory save supply_system_2 absent") }
+    // The key is the country, so no row stands twice.
+    let rows = record.derive.kept(read)?.view_of()
+    let (trucks, required, trains) = (Counted { captured: 0, unavailable: 0 }, Counted { captured: 0, unavailable: 0 }, Counted { captured: 0, unavailable: 0 })
+    for row in rows {
+        let .Some(at) = oracle.found(countries.len(), { place => countries[place].id.to_u64() }, row.country.to_u64()) else { fail oracle.invalid("TrainInventory country missing") }
+        report.check({ => "TrainInventory ${row.country} saved country" }, save.countries.contains(countries[at].tag), true)
+        let is_read_now = if current is .Some(owners) { owners.contains(row.country) } else { true }
+        if is_read_now {
+            for allocation in row.allocations {
+                if allocation.variant == 0 { continue }
+                report.check({ => "TrainInventory ${row.country} variant ${allocation.variant} saved identity" }, save.equipment_definitions.contains(((allocation.variant >> 32).to_u32(), allocation.variant.to_u32())), true)
+            }
+        }
+        // In the order in which the Rust app asks for them.
+        let subject = "country ${row.country}"
+        let raw = report.recorded_copy(row.required_trucks_raw, "TrainInventory.required_trucks_raw", { => subject.clone() })
+        if raw is .Some(.Some(amount)) { report.check({ => "TrainInventory ${row.country} required_trucks_raw non-negative" }, amount >= 0, true) }
+        let allocated = report.recorded_copy(row.allocated_trucks, "TrainInventory.allocated_trucks", { => subject.clone() })
+        let wanted = report.recorded_copy(row.required_trains, "TrainInventory.required_trains", { => subject.clone() })
+        count_field(if allocated is .Some(own) { .Some(own.is_some()) } else { .None }, "allocated_trucks", subject, mut trucks, mut report)
+        count_field(if raw is .Some(own) { .Some(own.is_some()) } else { .None }, "required_trucks_raw", subject, mut required, mut report)
+        count_field(if wanted is .Some(own) { .Some(own.is_some()) } else { .None }, "required_trains", subject, mut trains, mut report)
+    }
+    report.check_set("TrainInventory Countries census", oracle.numbers_of(rows.len(), { at => rows[at].country.to_u64() }), oracle.numbers_of(countries.len(), { at => countries[at].id.to_u64() }))
+    compare_systems(captured, countries, systems, mut report)
+    report.compared("TrainInventory", rows.len())
+    note_field(
+        trucks, "allocated_trucks",
+        "the game does not serialize the stored signed allocated-truck total. Its truck roster is not an exact substitute: the loader adds those counts to the existing total without first clearing it", mut report
+    )
+    note_field(
+        required, "required_trucks_raw",
+        "the game does not serialize the required-truck fixed5 cache; capture verifies it against same-hour supply nodes, motorization settings, overrides, defines and fulfillment ratio and withholds unverified rows", mut report
+    )
+    note_field(trains, "required_trains", "the game does not serialize the required-train cache, reset by the game and accumulated by the game", mut report)
+    report.limitation(
+        "allocated train entries are full equipment variant references with signed i32 counts, not equipment-type tokens or stockpile fixed5 quantities. The game does not serialize this array; its saved truck array cannot validate trains. Allocation counts, order, null/duplicate entries and fleet-cap sum remain unverified by the save. Saved variant identities are checked; VariantDefinitions separately compares definition keys/names on its existing refresh cadence. The scheduler RNG, timetable phase and already spawned trains are not recorded",
+        "TrainInventory allocations; native train fleet"
+    )
+}
+/// `is_there`: whether the column has a value, nothing when the recording lacks the column.
+priv fn count_field(is_there: Option<bool>, field: str, subject: str, mut counted: Counted, mut report: oracle.Report) {
+    if is_there == .Some(true) { counted.captured += 1 } else if is_there == .Some(false) {
+        counted.unavailable += 1
+        report.limitation("TrainInventory.$field native capture is unavailable", subject.clone())
+    }
+}
+priv fn note_field(counted: Counted, field: str, why: str, mut report: oracle.Report) {
+    if counted.captured != 0 { report.limitation(why, "TrainInventory.$field: ${counted.captured} rows captured; ${counted.unavailable} native captures unavailable") }
+}
+/// A country has a supply system in the save as long as it owns a state.
+priv fn compare_systems(captured: oracle.Captured, countries: [record.tables.domains.world.CountryRow], systems: std.BTreeMap<Vec<u8>, content.save.economy.Supply>, mut report: oracle.Report) {
+    let tags: std.BTreeSet<Vec<u8>> = std.BTreeSet.new()
+    for country in countries { let _ = tags.insert(country.tag.clone()) }
+    let saved: std.BTreeSet<Vec<u8>> = std.BTreeSet.new()
+    systems.for_each { tag, _ =>
+        let _ = saved.insert(tag.clone())
+        report.check({ => "TrainInventory saved supply country ${oracle.debugged(tag)}" }, tags.contains(tag), true)
+    }
+    let inputs = try captured.frame.complete<record.tables.domains.presentation.CountryCounterInputRow>()
+    if inputs is .Err(refused) {
+        report.limitation(
+            "the game serializes a country supply system only when the owned-state count is positive. Without a complete CountryCounterInputs table this predicate is uncaptured and the saved subset's membership is not compared exactly. Every saved supply country must still join the recorded Countries and TrainInventory censuses",
+            "TrainInventory saved supply-system subset: ${refused.why}"
+        )
+        return
+    }
+    let .Ok(rows) = inputs else { return }
+    let members: std.BTreeSet<Vec<u8>> = std.BTreeSet.new()
+    for row in rows { if row.owned_state_count > 0 && oracle.found(countries.len(), { at => countries[at].id.to_u64() }, row.country.to_u64()) is .Some(at) { let _ = members.insert(countries[at].tag.clone()) } }
+    report.check_set("TrainInventory saved supply-system membership (CountryCounterInputs.owned_state_count > 0)", members, saved)
+}
+
+/// Floating harbours in the order in which each country has built them.
+priv fn compare_harbours(captured: oracle.Captured, read: Result<Vec<record.tables.domains.land.TrainInventoryRow>, record.Invalid>, saved: content.save.economy.Pack, mut report: oracle.Report) fails { record.Invalid } {
+    let countries = captured.countries()?
+    let systems: std.BTreeSet<u32> = std.BTreeSet.new()
+    for train in record.derive.kept(read)?.view_of() {
+        let .Some(country) = countries.of_number(train.country) else { fail oracle.invalid("TrainInventory country missing") }
+        let _ = systems.insert(country.canonical_slot)
+    }
+    let rows: Vec<record.tables.domains.presentation.FloatingHarborDeploymentRow> = captured.frame.complete()?
+    let .Some(supplies) = oracle.there(saved.supply) else { fail oracle.invalid("FloatingHarborDeployments save supply_system_2 absent") }
+    // This table numbers its countries by their place in the game's list.
+    let left: std.BTreeMap<Vec<u8>, oracle.Group> = std.BTreeMap.new()
+    for group in oracle.runs(rows.len(), { at => rows[at].country.to_u64() }) {
+        let slot = rows[group.from].country
+        if !systems.contains(slot) { fail oracle.invalid("FloatingHarborDeployments country lacks a supply system") }
+        let .Some(country) = countries.of_slot(slot) else { fail oracle.invalid("FloatingHarborDeployments canonical country missing") }
+        for at in group.from..group.to { if rows[at].ordinal.to_u64() != at - group.from { fail oracle.invalid("FloatingHarborDeployments ordinals are not dense") } }
+        left.insert(country.tag.clone(), group)
+    }
+    let compared: u64 = 0
+    supplies.for_each { tag, supply =>
+        if countries.of_tag(tag).is_none() { fail oracle.invalid("FloatingHarborDeployments saved country missing") }
+        let own = left.remove(tag) ?? oracle.Group { parent: 0, from: 0, to: 0 }
+        let name = oracle.text_of(tag)
+        report.check({ => "$name.temp_nodes.count" }, own.len(), supply.temp_nodes.len())
+        for at in 0..std.num.min(own.len(), supply.temp_nodes.len()) {
+            let (row, expected) = (rows[own.from + at], supply.temp_nodes[at].clone())
+            let label = "$name.temp_nodes[${expected.ordinal}]"
+            report.check({ => "$label.ordinal" }, row.ordinal, expected.ordinal)
+            report.check({ => "$label.province" }, row.province, expected.province)
+            report.check({ => "$label.base" }, row.status != 0, expected.base)
+            compared += 1
+        }
+    }
+    left.for_each { tag, own => report.check({ => "${oracle.text_of(tag)}.temp_nodes.count" }, own.len(), 0) }
+    report.compared("FloatingHarborDeployments", compared)
+    report.limitation("the game preserves status zero/nonzero truth as temp_nodes.base; the magnitude of a nonzero status byte is not saved", "FloatingHarborDeployments.status")
+}
+
+test "a column counts by whether it could be read" {
+    let report = oracle.Report.new(.None)
+    let counted = Counted { captured: 0, unavailable: 0 }
+    count_field(.Some(true), "required_trains", "country 5", mut counted, mut report)
+    count_field(.Some(false), "required_trains", "country 6", mut counted, mut report)
+    count_field(.None, "required_trains", "country 7", mut counted, mut report)
+    assert counted.captured == 1 && counted.unavailable == 1
+    assert report.limitations.get_cloned("TrainInventory.required_trains native capture is unavailable") is .Some(places) && places == ["country 6"]
+}

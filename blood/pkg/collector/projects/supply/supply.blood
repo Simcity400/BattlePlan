@@ -1,0 +1,212 @@
+/// Supply hubs and naval bases with what flows through them, and the trains and trucks that carry it.
+///
+/// The value here has the five calls that the head of `collector.sorties` explains.
+namespace collector.projects.supply
+
+pub struct SupplyTables {
+    pub nodes: collector.projection.Told<record.tables.domains.land.SupplyNodeRow>
+    pub trains: collector.projection.Told<record.tables.domains.land.TrainInventoryRow>
+}
+/// **What vouches.** Nobody, in Rust either: a country is read at its turn, once in 24 hours, and at once when it is new. So its rows can be a day old, and `SliceReads` says from when they are.
+///
+/// **What it costs an hour.** The list of the countries, and the hubs, the chains of provinces and the trains of one country in 24. In the first hour those of all, split among the crew. Which provinces lie where the game's list says is remembered as long as the list stands.
+pub struct Supply {
+    priv nodes: collector.sorties.Part
+    priv trains: collector.sorties.Part
+    priv selection: collector.workers.owners.Selection
+    priv prints: collector.workers.owners.Prints
+    priv provinces: engine.land.ProvinceMemo
+    priv trucks: TruckDemand
+    /// What the errands have brought, in the order of the errands. `.None` when it wasn't their hour.
+    priv found: Option<Vec<Load>>
+    pub withheld: collector.memory.Withheld
+}
+pub fn Supply.new() -> Supply {
+    Supply {
+        nodes: collector.sorties.Part.new(), trains: collector.sorties.Part.new(), selection: collector.workers.owners.Selection.staggered(0, false), prints: collector.workers.owners.Prints.new(), provinces: engine.land.ProvinceMemo.new()
+        trucks: TruckDemand { withheld_rows: 0, last_hour: .None, last_reason: .None }, found: .None, withheld: collector.memory.Withheld.nothing()
+    }
+}
+
+/// The hubs of every `parts`-th country from the one behind `part` on, or the trains of all, as far as they are `chosen`: numbers of countries, rising, or everybody.
+priv struct Errand { game: u64, is_trains: bool, part: u64, parts: u64, is_whole: bool, chosen: Vec<u32> }
+priv fn Errand.wants(errand: Errand, country: u32) -> bool { errand.is_whole || (try errand.chosen.binary_search(country)).is_ok() }
+/// What an errand has brought: hubs with their ways, which lie in `paths`, or trains.
+priv struct Load { is_trains: bool, rows: Vec<engine.land.SupplyNodeRow>, paths: Vec<u32>, trains: engine.world.SupplyTrains, failure: Option<str>, withheld: collector.memory.Withheld }
+priv fn Load.nothing(is_trains: bool) -> Load { Load { is_trains, rows: [], paths: [], trains: engine.world.SupplyTrains.new(), failure: .None, withheld: collector.memory.Withheld.nothing() } }
+priv fn Load.refused(is_trains: bool, why: str) -> Load {
+    let load = Load.nothing(is_trains)
+    load.failure = .Some(why.clone())
+    load
+}
+
+/// So many countries are read as one job. Fewer than two jobs are done at once.
+priv const TOGETHER: u64 = 8
+pub fn Supply.read(mut supply: Supply, at: collector.projection.At) needs { collector.core.Reading, collector.workers.Crews } {
+    let table: record.tables.Table = .SupplyNodes
+    supply.found = .None
+    supply.selection = collector.workers.owners.Selection.staggered(at.hour, at.is_forced || supply.nodes.wants_all() || supply.trains.wants_all())
+    if !table.should_walk(at.hour, at.is_forced) { return }
+    supply.scan(at.game)
+    if !supply.selection.reads_any() {
+        supply.found = .Some([])
+        return
+    }
+    let is_whole = supply.selection.is_whole
+    let chosen = supply.selection.read_owners()
+    let provinces = std.mem.replace(mut supply.provinces, engine.land.ProvinceMemo.new())
+    let loads: Vec<Load> = if chosen.len() < 2 * TOGETHER {
+        let nodes = read_load(Errand { game: at.game, is_trains: false, part: 0, parts: 1, is_whole, chosen: chosen.clone() }, mut provinces)
+        let trains = read_load(Errand { game: at.game, is_trains: true, part: 0, parts: 1, is_whole, chosen: move chosen }, mut provinces)
+        [move nodes, move trains]
+    } else { read_side_by_side(at.game, is_whole, chosen) }
+    supply.provinces = move provinces
+    for load in loads { supply.withheld.add(load.withheld) }
+    supply.note_trucks(at.hour, loads)
+    supply.found = .Some(move loads)
+}
+/// Whose turn it is, and who is new.
+priv fn Supply.scan(mut supply: Supply, game: u64) needs { engine.memory.Game } {
+    let is_complete = false
+    if (try engine.country.CountryReader.new(game)) is .Ok(countries) {
+        is_complete = true
+        for slot in 1..countries.count() {
+            let found = try countries.at(slot)
+            if found is .Err(_) { is_complete = false }
+            if found is .Ok(.Some(country)) { supply.selection.scan(mut supply.prints, country.id, .Some(0)) }
+        }
+    }
+    supply.selection.finish(mut supply.prints, is_complete)
+}
+priv fn read_side_by_side(game: u64, is_whole: bool, chosen: [u32]) -> Vec<Load> needs { collector.workers.Crews } {
+    let parts = (chosen.len() + TOGETHER - 1) / TOGETHER
+    // The trains are one walk, the longest job, and so the first.
+    let errands: Vec<Errand> = [Errand { game, is_trains: true, part: 0, parts: 1, is_whole, chosen: chosen.to_vec() }]
+    for part in 0..parts { errands.push(Errand { game, is_trains: false, part, parts, is_whole, chosen: chosen.to_vec() }) }
+    let done = collector.workers.Crew.Readers.map<Errand, Load>(collector.workers.Crews.supply_part(), move errands)
+    let .Some(loads) = move done else { return [Load.refused(true, "supply worker broke off"), Load.refused(false, "supply worker broke off")] }
+    loads
+}
+@c_fn("collector_supply_part")
+fn read_part(job: u64) -> u32 {
+    provide { engine.memory.Native, engine.memory.Memory.Live, collector.slots.Native } {
+        collector.workers.work<Errand, Load>(job, { move errand =>
+            let provinces = engine.land.ProvinceMemo.new()
+            let is_trains = errand.is_trains
+            collector.core.LOCATED.look { found => provide { exe.sites.Sites.Installed(found.sites, found.words), engine.memory.Known.Nothing } { read_load(errand, mut provinces) } } ?? Load.refused(is_trains, "the executable has not been located yet")
+        })
+    }
+}
+/// `provinces` are those that were found in the game's list before, as long as that list stands.
+priv fn read_load(errand: Errand, mut provinces: engine.land.ProvinceMemo) -> Load needs { engine.memory.Game } {
+    let load = Load.nothing(errand.is_trains)
+    let withheld = collector.memory.Withheld.nothing()
+    if errand.is_trains {
+        let trains = engine.world.SupplyTrains.new()
+        let read = withheld.reading(.TrainInventory) { => try read_trains(errand, mut trains) }
+        if read is .Err(refused) { load.failure = .Some(refused.why.clone()) }
+        load.trains = move trains
+    } else {
+        let rows: Vec<engine.land.SupplyNodeRow> = []
+        let paths: Vec<u32> = []
+        let report = withheld.reading(.SupplyNodes) { => read_nodes(errand, mut rows, mut paths, mut provinces) }
+        if report.outcome is .Unavailable(why) { load.failure = .Some(why.clone()) }
+        load.rows = move rows
+        load.paths = move paths
+    }
+    load.withheld = move withheld
+    load
+}
+priv fn read_trains(errand: Errand, mut trains: engine.world.SupplyTrains) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if errand.is_whole { engine.world.CountrySupplySystem.walk_trains(errand.game, mut trains)? } else { engine.world.CountrySupplySystem.walk_trains_selected(errand.game, mut trains, { country => errand.wants(country) })? }
+}
+priv fn read_nodes(errand: Errand, mut rows: Vec<engine.land.SupplyNodeRow>, mut paths: Vec<u32>, mut provinces: engine.land.ProvinceMemo) -> engine.land.SupplyNodeReport needs { engine.memory.Game } {
+    provinces.begin(errand.game)
+    if errand.is_whole { return engine.land.SupplyNode.walk_part(errand.game, errand.part, errand.parts, mut rows, mut paths, mut provinces) }
+    engine.land.SupplyNode.walk_part_where(errand.game, errand.part, errand.parts, { country => errand.wants(country) }, mut rows, mut paths, mut provinces)
+}
+
+/// The rows of the countries whose turn it is. Either table can be unavailable by itself.
+pub fn Supply.tell(mut supply: Supply, at: collector.projection.At, stretch: collector.projection.Stretch) -> SupplyTables {
+    let read = std.mem.replace(mut supply.found, .None)
+    let .Some(loads) = move read else { return SupplyTables { nodes: .NotRead, trains: .NotRead } }
+    let nodes: Vec<record.tables.domains.land.SupplyNodeRow> = []
+    let trains: Vec<record.tables.domains.land.TrainInventoryRow> = []
+    let node_failure: Option<str> = .None
+    let train_failure: Option<str> = .None
+    for load in loads {
+        if load.is_trains {
+            if train_failure.is_none() { train_failure = load.failure.clone() }
+            for one in load.trains.rows { trains.push(train_row(one, load.trains)) }
+        } else {
+            if node_failure.is_none() { node_failure = load.failure.clone() }
+            for one in load.rows { nodes.push(node_row(one, load.paths)) }
+        }
+    }
+    let node_covers = supply.nodes.covers<record.tables.domains.land.SupplyNodeRow>(supply.selection)
+    let train_covers = supply.trains.covers<record.tables.domains.land.TrainInventoryRow>(supply.selection)
+    let node_told = if node_failure is .Some(why) { supply.nodes.missed(.SupplyNodes, at, stretch, why) } else { supply.nodes.tell(.SupplyNodes, at, stretch, node_covers, move nodes) }
+    let train_told = if train_failure is .Some(why) { supply.trains.missed(.TrainInventory, at, stretch, why) } else { supply.trains.tell(.TrainInventory, at, stretch, train_covers, move trains) }
+    SupplyTables { nodes: move node_told, trains: move train_told }
+}
+pub fn Supply.settled(mut _supply: Supply) { }
+pub fn Supply.forget(mut supply: Supply) {
+    supply.nodes.forget()
+    supply.trains.forget()
+    supply.prints.forget()
+    supply.found = .None
+}
+/// Whose rows the last hour told, for `SliceReads`: countries by their number. It is right between `tell` and the next `read`.
+pub fn Supply.selection(supply: Supply) -> view collector.workers.owners.Selection from { supply } { supply.selection }
+
+priv fn node_row(one: engine.land.SupplyNodeRow, paths: [u32]) -> record.tables.domains.land.SupplyNodeRow {
+    record.tables.domains.land.SupplyNodeRow {
+        country: one.country
+        index: one.index
+        province: one.province
+        kind: one.kind
+        flag: one.flag
+        available: one.available
+        consumed: one.consumed
+        parent: one.parent
+        route_from: one.route.r#from
+        route_to: one.route.to
+        break_after: one.route.break_after
+        path: paths[one.route.start..one.route.start + one.route.len].to_vec()
+    }
+}
+/// The places that a country may draw supply from are runs of places, and behind one another in `trains.access` a byte for each.
+priv fn train_row(one: engine.world.SupplyTrainsRow, trains: engine.world.SupplyTrains) -> record.tables.domains.land.TrainInventoryRow {
+    let allocations: Vec<record.tables.domains.land.TrainAllocation> = Vec.with_capacity(one.entries_len)
+    for entry in trains.entries[one.entries_start..one.entries_start + one.entries_len] { allocations.push(record.tables.domains.land.TrainAllocation { variant: entry.variant, count: entry.count }) }
+    let runs: Vec<record.tables.domains.land.ByteRun> = Vec.with_capacity(one.runs_len)
+    let next = one.values_start
+    for run in trains.runs[one.runs_start..one.runs_start + one.runs_len] {
+        let end = next + run[1].to_u64()
+        runs.push(record.tables.domains.land.ByteRun { start: run[0], bytes: trains.access[next..end].to_vec() })
+        next = end
+    }
+    record.tables.domains.land.TrainInventoryRow {
+        country: one.country
+        node_count: one.node_count
+        allocations: move allocations
+        controller_access: record.tables.domains.land.SparseBytes { len: one.access_count, runs: move runs }
+        allocated_trucks: .Value(one.allocated_trucks)
+        required_trucks_raw: .Value(one.required_trucks_raw)
+        required_trains: .Value(one.required_trains)
+    }
+}
+
+/// `supply_truck_demand_witness` of status.json: how many rows since the recording began lack the number of trucks that a country needs, because its hubs didn't add up to it, and when and why that was so last.
+@derive(Eq, std.Json)
+pub struct TruckDemand { pub withheld_rows: u64, pub last_hour: Option<i32>, pub last_reason: Option<str> }
+pub fn Supply.truck_demand(supply: Supply) -> TruckDemand { supply.trucks.clone() }
+priv fn Supply.note_trucks(mut supply: Supply, hour: i32, loads: [Load]) {
+    for load in loads {
+        supply.trucks.withheld_rows += load.trains.vehicle_failures[1].to_u64()
+        if load.trains.required_trucks_withheld is .Some(why) {
+            supply.trucks.last_hour = .Some(hour)
+            supply.trucks.last_reason = .Some(why.clone())
+        }
+    }
+}

@@ -19,7 +19,7 @@ what = "widget.timeline: 260 whole widgets with no lane up to 60, groups that op
 [[case]]
 kind = "marks"
 part = "kept"
-what = "200 charts and 200 timelines that Blood makes up itself, 30 turns each: hours that come, one or forty, hours that are dragged and zoomed, lines that are hidden, a pointer, other sizes. After every turn the widget that was kept is compared with one made from nothing: every mark, place, spoken node and fact once all has come to rest, but for how high something lies (an axis shrinks only when there is much room above, so it hangs on what was before). Whether the kept one is built again is left to it, as in the app. Nothing comes from the Rust side; KEPT_FIRST and KEPT_COUNT choose others"
+what = "200 charts and 200 timelines that Blood makes up itself, 30 turns each: hours that come, one or forty, hours that are dragged and zoomed, lines that are hidden, a pointer, other sizes up to 900 pixels high, where shares have two plots above each other, and the same chart in another form (lines, a stack, shares, bars of months). After every turn the widget that was kept is compared with one made from nothing: every mark, place, spoken node and fact once all has come to rest, but for how high something lies (an axis shrinks only when there is much room above, so it hangs on what was before). Whether the kept one is built again is left to it, as in the app. Nothing comes from the Rust side; KEPT_FIRST and KEPT_COUNT choose others"
 
 [[allowed]]
 case = "charts"

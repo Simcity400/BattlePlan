@@ -1,0 +1,205 @@
+/// The typical battle hour by hour: the marks of the page, and all that the battle window shows. Made after each round of battles.
+namespace simulator.fights
+
+/// Ships that fare alike, while they are added up. `strength` and `organisation` are the most they could have.
+priv struct Mark { token: naval.setup.Token, country: u32, strength: i64, organisation: i64 }
+
+fn Played.hour(played: Played, frame: simulator.battle.Frame) -> naval.setup.Hour {
+    naval.setup.Hour {
+        hour: frame.hour, clock: frame.clock, night: frame.darkness > naval.setup.SCALE / 2, balance: plain(frame.balance), sides: [played.side_hour(frame, 0), played.side_hour(frame, 1)]
+    }
+}
+priv fn Played.side_hour(played: Played, frame: simulator.battle.Frame, side: u64) -> naval.setup.SideHour {
+    let at: view simulator.battle.Standing = frame.standing[side]
+    let guns: view simulator.battle.Firepower = frame.firepower[side]
+    naval.setup.SideHour {
+        positioning: plain(at.position.value), screening: plain(at.cover.capitals), rear_screening: plain(at.cover.rear)
+        firepower: naval.setup.Firepower {
+            light_guns: plain(guns.light_guns), heavy_guns: plain(guns.heavy_guns), torpedoes: plain(guns.torpedoes), depth_charges: plain(guns.depth_charges), anti_air: plain(guns.anti_air)
+        }
+        planes: played.planes(frame, side), crowded: frame.rooms[side].0 < naval.setup.SCALE, skills: skills(frame, side), watch: played.watch(frame, side), tokens: played.tokens(frame, side)
+    }
+}
+priv fn skills(frame: simulator.battle.Frame, side: u64) -> [i32; 4] {
+    let out: [i32; 4] = [0; 4]
+    if frame.commands[side].is_empty() { return out }
+    for at in 0u64..4 {
+        let skill = frame.commands[side][0].skills[at]
+        if skill <= 0x7fff_ffff { out[at] = skill.to_i32() }
+    }
+    out
+}
+
+priv fn standing(phase: simulator.battle.Phase) -> Option<naval.setup.Standing> {
+    match phase {
+        .Away => .None
+        .Arriving(_) => .Some(.Arriving)
+        .Waiting => .Some(.Waiting)
+        .Engaged => .Some(.Engaged)
+        .Escaping => .Some(.Escaping)
+        .Escaped => .Some(.Escaped)
+        .Sunk => .Some(.Sunk)
+    }
+}
+
+/// One mark for all ships of a class and country that do the same, are both seen or hidden, and are both whole or damaged. In the order
+/// of their first ships.
+@overflow(wrap)
+priv fn Played.tokens(played: Played, frame: simulator.battle.Frame, side: u64) -> Vec<naval.setup.Token> {
+    let marks: Vec<Mark> = []
+    for at in 0..frame.ships[side].len() {
+        let sight: view simulator.battle.Sight = frame.ships[side][at]
+        let ship: view simulator.battle.Ship = played.battle.operation.plan.sides[side].ships[at]
+        let .Some(does) = standing(sight.phase) else { continue }
+        let class = played.shown[side].roll.ships[at].class
+        let most = std.num.max(sight.maximum_strength, 100)
+        let is_damaged = does != .Sunk && sight.strength < most
+        let token = naval.setup.Token { class, count: 0, standing: does, hidden: sight.hidden, damaged: is_damaged, pride: false, strength: 0.0, organisation: 0.0, escape: 0.0, ships: [] }
+        let place = like(marks, token, ship.country)
+        if place == marks.len() { marks.push(Mark { token, country: ship.country, strength: 0, organisation: 0 }) }
+        marks[place].token.count += 1
+        marks[place].token.ships.push(at)
+        if ship.pride { marks[place].token.pride = true }
+        marks[place].token.escape += plain(sight.escape)
+        marks[place].token.strength += sight.strength.to_f64()
+        marks[place].token.organisation += sight.organisation.to_f64()
+        marks[place].strength += most
+        marks[place].organisation += sight.maximum_organisation
+    }
+    let tokens: Vec<naval.setup.Token> = Vec.with_capacity(marks.len())
+    for mark in move marks {
+        let Mark { token, strength, organisation, .. } = move mark
+        token.strength = token.strength / std.num.max(strength, 1).to_f64()
+        token.organisation = token.organisation / std.num.max(organisation, 1).to_f64()
+        token.escape = token.escape / std.num.max(token.count, 1).to_f64()
+        tokens.push(move token)
+    }
+    tokens
+}
+
+/// The place of the mark for ships like these, or of the next one.
+priv fn like(marks: [Mark], token: naval.setup.Token, country: u32) -> u64 {
+    for at in 0..marks.len() {
+        let held: view naval.setup.Token = marks[at].token
+        if held.class == token.class && marks[at].country == country && held.standing == token.standing && held.hidden == token.hidden && held.damaged == token.damaged { return at }
+    }
+    marks.len()
+}
+
+/// How many planes of each row are up.
+@overflow(wrap)
+priv fn Played.planes(played: Played, frame: simulator.battle.Frame, side: u64) -> Vec<naval.setup.Flying> {
+    let out: Vec<naval.setup.Flying> = Vec.filled(played.shown[side].wings.len(), naval.setup.Flying { now: 0, full: 0, grounded: false })
+    for at in 0..frame.squadrons[side].len() {
+        let squadron: view simulator.battle.Squadron = frame.squadrons[side][at]
+        if !squadron.aloft { continue }
+        let line = played.shown[side].lines[at]
+        out[line].now += std.num.max(squadron.planes, 0).to_u32()
+        out[line].full += std.num.max(played.battle.wings.sides[side][at].planes, 0).to_u32()
+        if squadron.grounded { out[line].grounded = true }
+    }
+    out
+}
+
+/// `held` as a share of `full`; all of it where there is nothing to have.
+@overflow(wrap)
+priv fn share(held: i64, full: i64) -> i64 { if full > 0 { held * naval.setup.SCALE / full } else { naval.setup.SCALE } }
+
+/// The causes in the order in which the window lists weapons: light guns, heavy guns, torpedoes, depth charges, planes.
+priv const LANES: [u64; 5] = [1, 0, 2, 3, 4]
+priv const AIRCRAFT: u64 = 4
+
+priv fn Played.watch(played: Played, frame: simulator.battle.Frame, side: u64) -> naval.setup.Watch {
+    let at: view simulator.battle.Standing = frame.standing[side]
+    let place: view simulator.battle.Position = at.position
+    let foe = 1 - side
+    let is_led = !frame.commands[side].is_empty()
+    let (history, by_unit) = played.harm_done(frame, side)
+    naval.setup.Watch {
+        commander: if is_led { .Some(frame.commands[side][0].admiral) } else { .None }, level: if is_led { frame.commands[side][0].level } else { 0 }
+        command: if is_led && frame.commands[side][0].heeded { listed(frame.commands[side][0].effect) } else { [] }
+        leads: [played.lead(frame, side, class) for class in 0..played.battle.classes[side].len()], ships: [sighting(sight) for sight in frame.ships[side]]
+        wings: [aloft(frame, side, wing) for wing in 0..frame.squadrons[side].len()], history, by_unit, enemy_health: health(frame.ships[foe])
+        census: [at.fleet.screens, at.fleet.capitals, at.fleet.carriers, at.fleet.convoys, at.fleet.submarines], cover: [at.cover.capitals, at.cover.rear]
+        position: [place.value, place.base, place.command, place.initial_defence, place.escort, place.detection, place.larger_fleet, place.carrier_air, place.late_arrivals]
+        room: [frame.rooms[side].0, frame.rooms[side].1], darkness: frame.darkness, settled: played.battle.rules.initial_hours < frame.hour
+    }
+}
+priv fn listed(factors: simulator.battle.Factors) -> Vec<(str, i64)> { [(factor.name(), value) for (factor, value) in factors.listed()] }
+
+/// What the commander gives to the ships of a class, with what he learned in the battle. Nothing while he rests, or for a class without ships.
+priv fn Played.lead(played: Played, frame: simulator.battle.Frame, side: u64, class: u64) -> Vec<(str, i64)> {
+    if frame.commands[side].is_empty() || !frame.commands[side][0].heeded { return [] }
+    let .Some(ship) = played.shown[side].firsts[class] else { return [] }
+    let force: view simulator.battle.Force = played.battle.operation.plan.sides[side]
+    let build = force.ships[ship].build
+    let admiral = frame.commands[side][0].admiral
+    if admiral >= force.builds[build].leads.len() { return [] }
+    let factors = force.builds[build].leads[admiral].factors.clone()
+    factors.add(frame.commands[side][0].gained)
+    listed(factors)
+}
+
+fn sighting(sight: simulator.battle.Sight) -> naval.setup.Sighting {
+    let received: [i64; 5] = [0; 5]
+    for lane in 0u64..5 { received[lane] = sight.received[LANES[lane]] }
+    let by: Option<u64> = .None
+    if sight.sunk_by is .Some(killer) { by = killer.1 }
+    naval.setup.Sighting {
+        standing: standing(sight.phase), hidden: sight.hidden, strength: share(sight.strength, std.num.max(sight.maximum_strength, 100))
+        organisation: share(sight.organisation, sight.maximum_organisation), arrives: if sight.phase is .Arriving(hours) { hours } else { 0 }, escape: sight.escape
+        escapes: [sight.escapes.base, sight.escapes.duration, sight.escapes.ship_speed, sight.escapes.unseen, sight.escapes.total], criticals: sight.criticals, received, sunk_by: by
+        shot_down: sight.shot_down.clone()
+    }
+}
+
+/// The damage that the ships of a side have done, by their role and the first four weapons, with what its planes did in a row of their own; and
+/// by the type of ship, in the order in which the types first come with any.
+@overflow(wrap)
+priv fn Played.harm_done(played: Played, frame: simulator.battle.Frame, side: u64) -> ([[i64; 6]; 6], Vec<(str, i64)>) {
+    let history: [[i64; 6]; 6] = [[0; 6]; 6]
+    let types: Vec<(u64, i64)> = []
+    for at in 0..frame.ships[side].len() {
+        let row: u64 = match played.battle.operation.plan.sides[side].ships[at].role {
+            .Screen => 0
+            .Capital | .Support => 1
+            .Carrier => 2
+            .Convoy => 3
+            .Submarine => 4
+        }
+        let dealt: i64 = 0
+        for lane in 0u64..4 {
+            let harm = frame.ships[side][at].dealt[LANES[lane]]
+            history[row][lane] += harm
+            dealt += harm
+        }
+        if dealt <= 0 { continue }
+        let own = played.shown[side].type_of[at]
+        let place: u64 = 0
+        while place < types.len() && types[place].0 != own { place += 1 }
+        if place == types.len() { types.push((own, 0)) }
+        types[place].1 += dealt
+    }
+    for sight in frame.ships[1 - side] { history[5][4] += sight.received[AIRCRAFT] }
+    (history, [(played.shown[side].types[held.0].clone(), held.1) for held in types])
+}
+
+/// The strength of all ships that are there or were.
+@overflow(wrap)
+priv fn health(ships: [simulator.battle.Sight]) -> i64 {
+    let sum: i64 = 0
+    for sight in ships { if !(sight.phase is .Away) { sum += sight.maximum_strength } }
+    sum
+}
+
+priv fn aloft(frame: simulator.battle.Frame, side: u64, wing: u64) -> naval.setup.Aloft {
+    let squadron: view simulator.battle.Squadron = frame.squadrons[side][wing]
+    let log: view simulator.battle.Log = frame.logs[side][wing]
+    let flown: view simulator.battle.Sortie = squadron.sortie
+    let hits: Vec<(u64, i64, bool)> = Vec.with_capacity(log.hits.len())
+    for (target, lost, last) in log.hits { hits.push((target, share(lost, std.num.max(frame.ships[1 - side][target].maximum_strength, 100)), last)) }
+    naval.setup.Aloft {
+        aloft: squadron.aloft, joined: squadron.joined, now: squadron.planes, lost: log.lost, kills: log.kills.clone(), hits
+        sortie: [flown.base, flown.bonus, flown.fighter_bonus, flown.crowding, flown.weather, flown.night, flown.organisation, flown.flown]
+    }
+}

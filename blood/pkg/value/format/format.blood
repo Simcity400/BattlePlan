@@ -81,14 +81,14 @@ priv fn shown_to(x: value.number.Fixed, format: Format, limit: u8) -> str fails 
         .Number(number) => {
             let decimal = decimal_of(x, format)
             let places = shown_places(decimal, std.num.min(limit, number.decimals))
-            render(cut(decimal, places), style_of(number, places), false)
+            written_to(decimal, places, style_of(number, places), false)
         }
     }
 }
 priv fn cut_to(x: value.number.Fixed, wanted: u8, percent: bool) -> str {
     let decimal = digits_of(x)
     let places = shown_places(decimal, wanted)
-    render(cut(decimal, places), Style { places, percent }, false)
+    written_to(decimal, places, Style { places, percent }, false)
 }
 priv fn day_of(hour: value.number.Fixed) -> str fails { Error } {
     let whole = hour.trunc().to_i64() catch { std.Overflow {} => fail Error.Overflow }
@@ -123,7 +123,7 @@ pub fn format_exact(x: value.number.Fixed, format: Format) -> str fails { Error 
         .Number(number) => all_digits(decimal_of(x, format), style_of(number, 0))
     }
 }
-priv fn all_digits(decimal: Decimal, style: Style) -> str { render(cut(decimal, own_places(decimal)), Style { places: own_places(decimal), signed: style.signed, percent: style.percent, unit: style.unit.clone() }, false) }
+priv fn all_digits(decimal: Decimal, style: Style) -> str { written_to(decimal, own_places(decimal), Style { places: own_places(decimal), signed: style.signed, percent: style.percent, unit: style.unit.clone() }, false) }
 
 /// `limit` as a number of places: zeros are added up to it.
 pub fn format_padded(x: value.number.Fixed, places: u8) -> str fails { Error } { padded(format_shown(x, .Number(NumberFormat { decimals: places }))?, places) }
@@ -170,7 +170,7 @@ priv fn shortening_tier(digits: u64) -> Option<Tier> { if digits < 5 { .None } e
 priv fn compact_of(decimal: Decimal, signed: bool, unit: Option<str>, digits: u64) -> Option<str> {
     let .Some(tier) = tier_of(whole_digits(decimal)) else { return .None }
     let places = digits.saturating_sub(whole_digits(decimal) - tier.power.to_u64())
-    .Some(render(cut(shifted(decimal, -tier.power), places), Style { places, signed, tier: letter_of(tier), unit: unit.clone() }, false))
+    .Some(written_to(shifted(decimal, -tier.power), places, Style { places, signed, tier: letter_of(tier), unit: unit.clone() }, false))
 }
 /// Whether figures of this format may be written as thousands, millions and so on.
 priv fn is_compactable(format: Format) -> bool { if format is .Number(number) { number.percent is .No } else { format is .Integer | .Decimal1 | .Amount | .Width } }
@@ -190,7 +190,7 @@ pub fn shorter_forms(x: value.number.Fixed, format: Format) -> Vec<str> {
             let places = shown_places(decimal, number.decimals)
             while places > 0 {
                 places -= 1
-                forms.push(render(cut(decimal, places), style_of(number, places), false))
+                forms.push(written_to(decimal, places, style_of(number, places), false))
             }
         }
     }
@@ -288,7 +288,7 @@ pub fn format_shared(x: value.number.Fixed, format: Format, shared: Shared) -> s
         let decimal = digits_of(x)
         let .Some(tier) = shortening_tier(whole_digits(decimal)) else { return shown_to(x, format, limit)? }
         let style = if format is .Number(number) { Style { percent: false, ..style_of(number, suffixed.to_u64()) } } else { Style { places: suffixed.to_u64() } }
-        return render(cut(shifted(decimal, -tier.power), suffixed.to_u64()), Style { tier: letter_of(tier), ..style }, true)
+        return written_to(shifted(decimal, -tier.power), suffixed.to_u64(), Style { tier: letter_of(tier), ..style }, true)
     }
     shown_shared(x, format, shared, limit)?
 }
@@ -301,8 +301,8 @@ priv fn shown_shared(x: value.number.Fixed, format: Format, shared: Shared, limi
         .Number(number) => style_of(number, places)
         .Integer | .Progress | .Share | .WholePercent | .ClockSeconds | .Date => return shown_to(x, format, limit)?
     }
-    let left = cut(decimal_of(x, format), places)
-    if is_under_a_step(left) { format_shown(x, format)? } else { render(left, style, true) }
+    let left = decimal_of(x, format)
+    if whole_digits(left) == 0 && !is_none_at_all(left) && is_under_a_step(cut(left, places)) { format_shown(x, format)? } else { written_to(left, places, style, true) }
 }
 pub fn shared_decimals(x: value.number.Fixed, format: Format, shared: Shared) -> Option<u64> { if (try format_shared(x, format, shared)) is .Ok(text) { .Some(places_of(text)) } else { .None } }
 

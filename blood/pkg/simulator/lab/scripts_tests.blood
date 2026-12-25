@@ -1,0 +1,120 @@
+/// Conditions, research, starts and air orders of battle out of made-up scripts. Expected answers are worked out by hand from the Rust app's
+/// source.
+namespace simulator.lab
+
+fn sample_script(text: str) -> Vec<content.parser.Item> {
+    let (document, _) = content.parser.parse_unclosed(text) catch { content.Failure { .. } => return [] }
+    let content.parser.Document { items } = move document
+    items
+}
+/// `always` says yes or no, `has_dlc` no, `known` only knows itself for GER; nobody can say anything else.
+priv fn sample_holds(items: [content.parser.Item], tag: Option<str>) -> Option<bool> {
+    let held: Option<bool> = .Some(true)
+    for item in items {
+        let one: Option<bool> = .None
+        if item.keyword_is("always") { one = .Some(item.value.scalar_str() == .Some("yes")) }
+        if item.keyword_is("has_dlc") { one = .Some(false) }
+        if item.keyword_is("tag") && tag is .Some(own) { one = .Some(item.value.scalar_str() == .Some(own.clone())) }
+        if item.keyword_is("or") && item.value.items() is .Some(inner) { one = sample_holds(inner, tag) }
+        if one == .Some(false) { return one }
+        if one is .None { held = .None }
+    }
+    held
+}
+
+test "conditions name the countries they may hold for, and none for all" {
+    let tags: Vec<str> = ["ENG", "GER", "USA"]
+    let asked = [("", Option<Vec<str>>.Some([])), ("always = no", .None), ("something = else", .Some([])), ("tag = GER", .Some(["GER"])), ("or = { tag = GER } something = else", .Some(["GER"])), ("tag = FRA", .None), ("something = { original_tag = GER }", .Some([]))]
+    for (text, countries) in asked { assert countries_of(tags, sample_script(text), { items, tag => sample_holds(items, tag) }) == countries }
+    let items = sample_script("allowed = { always = no } limit = { always = yes } odd = no allowed_too = { what = ever }")
+    assert !may_hold(items, "allowed", { limit => sample_holds(limit, .None) }) && may_hold(items, "limit", { limit => sample_holds(limit, .None) })
+    assert may_hold(items, "odd", { _ => .Some(false) }) && may_hold(items, "missing", { _ => .Some(false) }) && may_hold(items, "allowed_too", { limit => sample_holds(limit, .None) })
+}
+
+priv const FOLDERS: str = "technology_folders = { shut = { available = { always = no } } naval = { } }"
+priv const TECHNOLOGIES: str = "technologies = { A = { folder = { name = naval } path = { leads_to_tech = b } enable_equipments = { Ship_1 } } b = { path = { leads_to_tech = c } enable_equipment_modules = { gun limit = { has_dlc = x } } enable_equipments = { ship_1 } dependencies = { z = 1 } } c = { allow_branch = { always = no } enable_equipments = { ship_2 } } d = { folder = { name = Shut } path = { leads_to_tech = e } enable_equipments = { ship_3 } } e = { on_done = { enable_equipments = { ship_4 } } } f = { folder = { name = shut } folder = { name = naval } allow = { always = no } enable_equipments = { ship_5 } } a = { enable_equipments = { never } } }"
+priv const PROJECTS: str = "sp_1 = { allowed = { has_tech = B } available = { not = { has_tech = c } is_special_project_completed = sp:sp_0 } project_output = { enable_equipments = { boat ship_1 } } } sp_0 = { visible = { or = { has_tech = a } } special_project_parent = { sp_1 } } sp_2 = { allowed = { always = no } enable_equipments = { ship_6 } }"
+priv fn sample_tree() -> Tree {
+    let years: std.BTreeMap<str, i32> = std.BTreeMap.new()
+    years.insert("a", 1936)
+    years.insert("b", 1940)
+    Tree.of([sample_script(FOLDERS)], [sample_script(TECHNOLOGIES)], [sample_script(PROJECTS)], years, { limit => sample_holds(limit, .None) })
+}
+test "a thing can be had through the first open technology that brings it" {
+    let tree = sample_tree()
+    assert [one.key.clone() for one in tree.technologies] == ["a", "b", "c", "d", "e", "f", "sp_0", "sp_1", "sp_2"]
+    assert tree.open("ship_1") && tree.origin("ship_1") == (.Some("a"), .Some(1936))
+    // One that its DLC keeps away, a closed branch, a folder that is not shown, and what only leads on from there.
+    assert !tree.unlocked("gun") && tree.unlocked("ship_2") && !tree.open("ship_2") && !tree.open("ship_3") && tree.unlocked("ship_4") && !tree.open("ship_4") && !tree.unlocked("never")
+    let held: std.BTreeSet<str> = std.BTreeSet.new()
+    assert tree.open("ship_5") && !tree.reached("ship_5", held) && tree.reached("ship_1", held) && !tree.reached("nothing", held)
+    let _ = held.insert("f")
+    assert tree.reached("ship_5", held)
+    // A folder is handed on, and the first that is shown counts.
+    assert tree.technologies[1].folder == "naval" && tree.technologies[2].folder == "naval" && tree.technologies[3].folder == "Shut" && tree.technologies[5].folder == "naval"
+    assert tree.technologies[1].after.to_vec_cloned() == ["a", "z"]
+}
+test "a project has the year of the last technology it waits for" {
+    let tree = sample_tree()
+    assert tree.technologies[7].after.to_vec_cloned() == ["b", "sp_0"] && tree.technologies[6].after.to_vec_cloned() == ["a", "sp_1"]
+    assert tree.origin("boat") == (.Some("sp_1"), .Some(1940)) && tree.technologies[6].year == .Some(1940) && !tree.open("ship_6") && tree.technologies[8].year is .None
+}
+
+fn sample_start(tag: str) -> simulator.loadout.history.Start {
+    simulator.loadout.history.Start {
+        tag: tag.clone(), date: simulator.loadout.history.Date { year: 1936, month: 1, day: 1 }, capital: .None, cosmetic_tag: .None, ruling_party: .None, technologies: std.BTreeSet.new(), ideas: [], bonuses: std.BTreeMap.new()
+        focuses: [], doctrines: [], designs: [], fleets: [], admirals: [], created_admirals: [], skipped: []
+    }
+}
+test "a game begins on the first day of each year that a bookmark has" {
+    assert day_of("1936.1.1.12") == .Some(simulator.loadout.history.Date { year: 1936, month: 1, day: 1 }) && day_of("1936.1") is .None && day_of("1936.1.x") is .None && day_of("1936.1.1.x") is .Some(_)
+    let days = days_in([sample_script("bookmarks = { bookmark = { date = 1939.8.14.12 } bookmark = { date = 1936.1.1.12 } } other = { bookmark = { date = 1930.1.1 } }"), sample_script("bookmarks = { bookmark = { date = 1939.1.1.12 } bookmark = { name = x } }")])
+    assert ["${day.year}.${day.month}.${day.day}" for day in days] == ["1936.1.1", "1939.1.1"]
+}
+test "a country is looked for as it is ruled, its own look first" {
+    let start = sample_start("GER")
+    let own: view simulator.loadout.history.Start = start
+    assert look("GER", .None) == ["GER"] && look("GER", .Some(own)) == ["GER"]
+    let ruled = sample_start("GER")
+    ruled.cosmetic_tag = .Some("REICH")
+    ruled.ruling_party = .Some("fascism")
+    let other: view simulator.loadout.history.Start = ruled
+    assert look("GER", .Some(other)) == ["REICH_fascism", "REICH", "GER_fascism", "GER"] && !has_ships(ruled)
+}
+
+/// The file that a history names, `-` for none, and a `?` behind it when that is not sure.
+priv fn sample_order(files: [str], day: str) -> str {
+    let read: Vec<Vec<content.parser.Item>> = [sample_script(file) for file in files]
+    let .Some(date) = day_of(day) else { return "no day" }
+    let order = AirOrder.of(read, date, { limit => sample_holds(limit, .Some("GER")) })
+    let name = if order.file is .Some(own) { own.clone() } else { "-" }
+    if order.unclear { "$name?" } else { name }
+}
+test "a history says which air order of battle counts on a day" {
+    assert sample_order(["capital = 1"], "1936.1.1") == "-" && sample_order(["set_air_oob = one set_air_oob = two"], "1936.1.1") == "two"
+    // The days in their order, those after the start not at all; what has no date comes first, in whichever file it is.
+    let files: Vec<str> = ["1939.1.1 = { set_air_oob = late } 1937.1.1 = { set_air_oob = mid } set_air_oob = early", "1936.2.1.12 = { set_air_oob = soon } set_air_oob = other"]
+    assert sample_order(files, "1936.1.1") == "other" && sample_order(files, "1936.2.1") == "soon" && sample_order(files, "1938.1.1") == "mid" && sample_order(files, "1939.1.1") == "late"
+}
+test "a history is followed through its conditions, and says when it can't be" {
+    assert sample_order(["if = { limit = { tag = GER } set_air_oob = yes else = { set_air_oob = no } }"], "1936.1.1") == "yes"
+    assert sample_order(["if = { limit = { tag = FRA } set_air_oob = yes else = { set_air_oob = no } }"], "1936.1.1") == "no"
+    assert sample_order(["if = { limit = { tag = FRA } set_air_oob = a } else_if = { limit = { always = no } set_air_oob = b } else_if = { set_air_oob = c } else = { set_air_oob = d }"], "1936.1.1") == "c"
+    assert sample_order(["if = { set_air_oob = a } else = { set_air_oob = b } if = { limit = { always = no } set_air_oob = c }"], "1936.1.1") == "a"
+    // Nobody can say it, and it matters; or it doesn't.
+    assert sample_order(["set_air_oob = a if = { limit = { what = ever } some = { set_air_oob = b } } else = { set_air_oob = c }"], "1936.1.1") == "a?"
+    assert sample_order(["set_air_oob = a if = { limit = { what = ever } capital = 2 }"], "1936.1.1") == "a"
+    // Only what stands under a condition is run, not what stands in any other block.
+    assert sample_order(["set_air_oob = a other = { set_air_oob = b }"], "1936.1.1") == "a"
+}
+test "wings without planes are none, and one without an owner is the country's" {
+    let flights = flights_in(sample_script("air_wings = { \"Graf Zeppelin\" = { CV_Fighter_1 = { owner = \"GER\" amount = 40 version_name = \"Bf 109\" } cv_bomber = { amount = 20 } gone = { amount = 0 } odd = 5 } 64 = { fighter = { owner = JAP amount = 3 } } } others = { x = { y = { amount = 5 } } }"), "ITA")
+    assert ["${one.base}: ${one.planes} ${one.equipment} ${one.owner} ${one.design ?? "-"}" for one in flights] == ["Graf Zeppelin: 40 cv_fighter_1 GER Bf 109", "Graf Zeppelin: 20 cv_bomber ITA -", "64: 3 fighter JAP -"]
+}
+
+test "of an idea the first conditions count, and of a trait the last kinds" {
+    let found = allowed_in(sample_script("ideas = { country = { GER_one = { allowed = { tag = GER } } two = { cost = 1 } } law = yes } other = { country = { three = { allowed = { } } } }"))
+    assert found.len() == 1 && found[0].0 == "ger_one" && found[0].1.len() == 1
+    let kinds = TraitKinds.of([sample_script("leader_traits = { Bold = { type = navy trait_type = personality_trait } sea = { type = { Navy land } show_in_combat = no } none = { } }"), sample_script("leader_traits = { bold = { type = all } }")])
+    assert kinds.kinds.entries_cloned() == [("bold", ["all"]), ("sea", ["navy", "land"])] && kinds.unseen.to_vec_cloned() == ["bold", "sea"]
+}

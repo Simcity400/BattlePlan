@@ -1,0 +1,235 @@
+/// The theatres of land and air with their groups, and who belongs to each.
+namespace oracle.rest.naval_history
+
+/// The rows of a table that wait for their partner in the save. `places` has where each stands, by its key.
+struct Waiting<K> { table: str, places: std.BTreeMap<K, u64>, seen: std.BTreeSet<K>, compared: u64 }
+/// Refuses a key that stands twice.
+fn Waiting.of<K: std.Ord + std.Clone>(table: str, count: u64, key: (u64) -> K) -> Waiting<K> fails { record.Invalid } {
+    let places: std.BTreeMap<K, u64> = std.BTreeMap.new()
+    for at in 0..count {
+        let own = key(at)
+        if places.contains(own) { fail oracle.invalid("duplicate recorded $table key") }
+        places.insert(own, at)
+    }
+    Waiting { table: table.clone(), places, seen: std.BTreeSet.new(), compared: 0 }
+}
+/// Where the partner of a saved entry stands. One that is not there is told.
+fn Waiting.take<K: std.Ord + std.Clone + oracle.Debug>(mut waiting: Waiting<K>, key: K, mut report: oracle.Report) -> Option<u64> fails { record.Invalid } {
+    if !waiting.seen.insert(key.clone()) { fail oracle.invalid("duplicate saved ${waiting.table} key") }
+    let place = waiting.places.remove(key)
+    if place.is_some() { waiting.compared += 1 } else { report.difference("${waiting.table} ${oracle.debugged(key)}", "absent", "present") }
+    place
+}
+/// Tells the rows without a partner; `omitted` answers for a place whether the save leaves it out.
+fn Waiting.finish<K: oracle.Debug>(waiting: Waiting<K>, omitted: (u64) -> bool, mut report: oracle.Report) {
+    waiting.places.for_each { key, at =>
+        let label = "${waiting.table} ${oracle.debugged(key)}"
+        if omitted(at) { report.limitation(UNSAVED_THEATRE, label) } else { report.difference(label, "present", "absent") }
+    }
+    report.compared(waiting.table, waiting.compared)
+}
+
+/// Eight groups. Answers whether all of them went through.
+fn compare_theatres(captured: oracle.Captured, saved: content.save.naval_history.Pack, countries: oracle.Countries, mut report: oracle.Report) -> bool {
+    let omitted: std.BTreeSet<u64> = std.BTreeSet.new()
+    let passed = note_omitted(captured, saved, true, mut omitted, mut report)
+    if certified_count(captured) is .Some(count) {
+        report.limitation(
+            "the text save does not carry the reserved roster's atomic capture certificate; a serialized alias permits a payload comparison, while an omitted actual slot-zero roster's count and completeness require a matched native witness",
+            "ReservedCountryNaming.land_theatre_count=$count"
+        )
+    }
+    if !report.attempt("naval LandTheatres", { mut report => try compare_land(captured, saved, countries, omitted, mut report) }) { passed = false }
+    if !report.attempt("naval LandTheatreGroups", { mut report => try compare_land_groups(captured, saved, mut report) }) { passed = false }
+    if !report.attempt("naval LandTheatreMembers", { mut report => try compare_land_members(captured, saved, mut report) }) { passed = false }
+    if !report.attempt("naval unit theatres", { mut report => try compare_units(captured, saved, omitted, mut report) }) { passed = false }
+    if !report.attempt("naval AirTheatres", { mut report => try compare_air(captured, saved, countries, mut report) }) { passed = false }
+    if !report.attempt("naval AirTheatreGroups", { mut report => try compare_air_groups(captured, saved, mut report) }) { passed = false }
+    if !report.attempt("naval AirTheatreMembers", { mut report => try compare_air_members(captured, saved, mut report) }) { passed = false }
+    passed
+}
+
+priv fn compare_land(captured: oracle.Captured, saved: content.save.naval_history.Pack, countries: oracle.Countries, omitted: std.BTreeSet<u64>, mut report: oracle.Report) fails { record.Invalid } {
+    let own = theatre_countries(saved)?
+    let rows: Vec<record.tables.domains.land.LandTheatreRow> = captured.frame.complete()?
+    let waiting = Waiting.of("LandTheatres", rows.len(), { at => rows[at].id })?
+    own.for_each { tag, country =>
+        for ordinal in 0..country.land.len() {
+            let expected: view content.save.naval_history.LandTheatre = country.land[ordinal]
+            let place = waiting.take(expected.id, mut report)?
+            if place is .Some(at) { compare_land_theatre(captured, rows[at], tag, ordinal, expected, countries, mut report)? }
+        }
+    }
+    waiting.finish({ at => omitted.contains(rows[at].id) }, mut report)
+}
+priv fn compare_land_theatre(captured: oracle.Captured, row: record.tables.domains.land.LandTheatreRow, tag: Vec<u8>, ordinal: u64, expected: content.save.naval_history.LandTheatre, countries: oracle.Countries, mut report: oracle.Report) fails { record.Invalid } {
+    let label = "land theatre ${row.id}"
+    let owner = if row.owner == 0 { reserved_tag(captured)? } else { written_tag(row.owner, countries)? }
+    report.equal({ => "$label.country roster" }, owner, tag)
+    report.equal({ => "$label.ordinal" }, row.ordinal.to_u64(), ordinal)
+    if oracle.there(expected.volunteers_country) is .Some(volunteers) {
+        if row.volunteers_theatre <= 0 {
+            report.difference("$label.volunteers_theatre", row.volunteers_theatre, volunteers)
+            return
+        }
+        let actual = written_tag(row.volunteers_theatre.to_u32(), countries)?
+        report.equal({ => "$label.volunteers_theatre" }, actual.view_of(), volunteers.view_of())
+    } else if row.volunteers_theatre > 0 { report.difference("$label.volunteers_theatre", row.volunteers_theatre, "omitted signed-nonpositive reference") } else {
+        report.limitation("the theatre writer omits signed-nonpositive volunteers_theatre references; omission does not distinguish their raw native bits", label)
+    }
+}
+priv fn reserved_tag(captured: oracle.Captured) -> Vec<u8> fails { record.Invalid } {
+    let rows: Vec<record.tables.domains.presentation.ReservedCountryNamingRow> = captured.frame.complete()?
+    if rows.len() != 1 { fail oracle.invalid("serialized reserved theatre requires one recorded reserved tag") }
+    rows[0].tag.clone()
+}
+priv fn compare_name(actual: [u8], saved: Option<Vec<u8>>, label: str, mut report: oracle.Report) {
+    let text: Option<Vec<u8>> = .Some(report.saved_text({ => label.clone() }, actual).to_vec())
+    report.equal({ => label.clone() }, text, saved)
+}
+
+priv fn compare_land_groups(captured: oracle.Captured, saved: content.save.naval_history.Pack, mut report: oracle.Report) fails { record.Invalid } {
+    let own = theatre_countries(saved)?
+    let rows: Vec<record.tables.domains.land.LandTheatreGroupRow> = captured.frame.complete()?
+    let waiting = Waiting.of("LandTheatreGroups", rows.len(), { at => rows[at].id })?
+    own.for_each { _, country =>
+        for theatre in country.land {
+            for ordinal in 0..theatre.groups.len() {
+                let expected: view content.save.naval_history.LandGroup = theatre.groups[ordinal]
+                let place = waiting.take(expected.id, mut report)?
+                let .Some(at) = place else { continue }
+                let label = "land theatre group ${expected.id}"
+                report.equal({ => "$label.theatre" }, rows[at].theatre, theatre.id)
+                report.equal({ => "$label.ordinal" }, rows[at].ordinal.to_u64(), ordinal)
+                report.equal({ => "$label.priority" }, rows[at].priority, expected.priority)
+                compare_name(rows[at].name, expected.name, "$label.name", mut report)
+            }
+        }
+    }
+    waiting.finish({ _ => false }, mut report)
+}
+priv fn compare_land_members(captured: oracle.Captured, saved: content.save.naval_history.Pack, mut report: oracle.Report) fails { record.Invalid } {
+    let own = theatre_countries(saved)?
+    let rows: Vec<record.tables.domains.land.LandTheatreMemberRow> = captured.frame.complete()?
+    let waiting = Waiting.of("LandTheatreMembers", rows.len(), { at => (rows[at].theater_group, rows[at].orders_group) })?
+    own.for_each { _, country =>
+        for theatre in country.land {
+            for group in theatre.groups {
+                for ordinal in 0..group.members.len() {
+                    let place = waiting.take((group.id, group.members[ordinal]), mut report)?
+                    if place is .Some(at) { report.equal({ => "land theatre group ${group.id} member ${group.members[ordinal]}.ordinal" }, rows[at].ordinal.to_u64(), ordinal) }
+                }
+            }
+        }
+    }
+    waiting.finish({ _ => false }, mut report)
+}
+
+/// The theatre of each division and each railway gun.
+priv fn compare_units(captured: oracle.Captured, saved: content.save.naval_history.Pack, omitted: std.BTreeSet<u64>, mut report: oracle.Report) fails { record.Invalid } {
+    let units: std.BTreeMap<u64, u64> = std.BTreeMap.new()
+    theatre_countries(saved)?.for_each { _, country =>
+        for theatre in country.land {
+            for unit in theatre.units {
+                if units.contains(unit) { fail oracle.invalid("a unit occurs in more than one saved land theatre") }
+                units.insert(unit, theatre.id)
+            }
+        }
+    }
+    let divisions: Vec<record.tables.domains.land.DivisionRow> = captured.frame.complete()?
+    let compared: u64 = 0
+    for row in divisions { if compare_unit(row.id, row.theatre, "Divisions.theatre", units, omitted, mut report) { compared += 1 } }
+    report.compared("Divisions.theatre", compared)
+    let read: Result<Vec<record.tables.domains.presentation.RailwayGunCounterInputRow>, record.Invalid> = try captured.frame.complete()
+    match read {
+        .Ok(guns) => {
+            let own: u64 = 0
+            for row in guns { if compare_unit(row.gun, row.theatre, "RailwayGunCounterInputs.theatre", units, omitted, mut report) { own += 1 } }
+            report.compared("RailwayGunCounterInputs.theatre", own)
+        }
+        .Err(refused) => report.limitation("railway gun rows are not complete: ${refused.why}", "RailwayGunCounterInputs.theatre")
+    }
+}
+/// Answers whether there was something to compare.
+priv fn compare_unit(unit: u64, theatre: record.rows.Recorded<Option<u64>>, table: str, units: std.BTreeMap<u64, u64>, omitted: std.BTreeSet<u64>, mut report: oracle.Report) -> bool {
+    let .Some(kept) = report.recorded_copy(theatre, table, { => "unit type=${unit.to_u32()} id=${unit >> 32}.theatre" }) else { return false }
+    let expected = units.get_cloned(unit) ?? 0
+    let .Some(actual) = kept else {
+        report.difference("unit type=${unit.to_u32()} id=${unit >> 32}.theatre", "refused read", expected)
+        return false
+    }
+    if omitted.contains(actual) {
+        report.limitation(UNSAVED_THEATRE, "unit type=${unit.to_u32()} id=${unit >> 32}.theatre")
+        return false
+    }
+    report.equal({ => "unit type=${unit.to_u32()} id=${unit >> 32}.theatre" }, actual, expected)
+    true
+}
+
+priv fn compare_air(captured: oracle.Captured, saved: content.save.naval_history.Pack, countries: oracle.Countries, mut report: oracle.Report) fails { record.Invalid } {
+    let own = theatre_countries(saved)?
+    let rows: Vec<record.tables.domains.air.AirTheatreRow> = captured.frame.complete()?
+    let waiting = Waiting.of("AirTheatres", rows.len(), { at => rows[at].id })?
+    own.for_each { tag, country =>
+        for ordinal in 0..country.air.len() {
+            let expected: view content.save.naval_history.AirTheatre = country.air[ordinal]
+            if expected.country != tag { fail oracle.invalid("saved air theatre country differs from enclosing roster") }
+            let place = waiting.take(expected.id, mut report)?
+            let .Some(at) = place else { continue }
+            let label = "air theatre ${expected.id}"
+            let owner = written_tag(rows[at].owner, countries)?
+            report.equal({ => "$label.country" }, owner, expected.country)
+            report.equal({ => "$label.ordinal" }, rows[at].ordinal.to_u64(), ordinal)
+            compare_name(rows[at].name, expected.name, "$label.name", mut report)
+        }
+    }
+    waiting.finish({ _ => false }, mut report)
+}
+priv fn compare_air_groups(captured: oracle.Captured, saved: content.save.naval_history.Pack, mut report: oracle.Report) fails { record.Invalid } {
+    let own = theatre_countries(saved)?
+    let rows: Vec<record.tables.domains.air.AirTheatreGroupRow> = captured.frame.complete()?
+    let waiting = Waiting.of("AirTheatreGroups", rows.len(), { at => rows[at].id })?
+    own.for_each { _, country =>
+        for theatre in country.air {
+            for ordinal in 0..theatre.groups.len() {
+                let expected: view content.save.naval_history.AirGroup = theatre.groups[ordinal]
+                if expected.theatre != theatre.id { fail oracle.invalid("saved air group parent differs from enclosing theatre") }
+                let place = waiting.take(expected.id, mut report)?
+                let .Some(at) = place else { continue }
+                let label = "air theatre group ${expected.id}"
+                report.equal({ => "$label.theatre" }, rows[at].theatre, expected.theatre)
+                report.equal({ => "$label.ordinal" }, rows[at].ordinal.to_u64(), ordinal)
+                let name = report.saved_text({ => "$label.name" }, rows[at].name).to_vec()
+                report.equal({ => "$label.name" }, name, expected.name)
+            }
+        }
+    }
+    waiting.finish({ _ => false }, mut report)
+}
+priv fn compare_air_members(captured: oracle.Captured, saved: content.save.naval_history.Pack, mut report: oracle.Report) fails { record.Invalid } {
+    let own = theatre_countries(saved)?
+    let rows: Vec<record.tables.domains.air.AirTheatreMemberRow> = captured.frame.complete()?
+    let waiting = Waiting.of("AirTheatreMembers", rows.len(), { at => (rows[at].group, rows[at].wing) })?
+    own.for_each { _, country =>
+        for theatre in country.air {
+            for group in theatre.groups {
+                for ordinal in 0..group.wings.len() {
+                    let place = waiting.take((group.id, group.wings[ordinal]), mut report)?
+                    if place is .Some(at) { report.equal({ => "air theatre group ${group.id} wing ${group.wings[ordinal]}.ordinal" }, rows[at].ordinal.to_u64(), ordinal) }
+                }
+            }
+        }
+    }
+    waiting.finish({ _ => false }, mut report)
+}
+
+test "rows wait for their partner in the save" {
+    let keys: [(u64, u64); 3] = [(5, 1), (5, 2), (7, 1)]
+    let report = oracle.Report.new(.None)
+    let waiting = Waiting.of("X", 3, { at => keys[at] })?
+    assert waiting.take((5, 2), mut report)? == .Some(1) && waiting.take((9, 9), mut report)? == .None
+    assert (try waiting.take((5, 2), mut report)) is .Err(twice) && twice.why == "duplicate saved X key"
+    waiting.finish({ at => at == 2 }, mut report)
+    assert report.differences == ["X (9, 9): replay \"absent\", save \"present\"", "X (5, 1): replay \"present\", save \"absent\""] && report.limitations.len() == 1
+    assert (try Waiting.of("X", 3, { at => keys[at].0 })) is .Err(refused) && refused.why == "duplicate recorded X key"
+}

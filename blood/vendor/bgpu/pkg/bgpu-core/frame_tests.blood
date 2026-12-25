@@ -1,0 +1,87 @@
+/// A frame like the one before it, over and over, on a device that does nothing.
+namespace bgpu_core
+
+priv struct FrameThings { ring: BufferId, target: BufferId, colors: [Option<RenderPassColorAttachment>; 1], group: BindGroupId, pipeline: RenderPipelineId }
+
+priv fn frame_things(d: Device) -> FrameThings needs { bgpu_hal.Gpu, std.Log } {
+    let uniform = bgpu_types.BindingType.Buffer { ty: .Uniform, has_dynamic_offset: false, min_binding_size: .None }
+    let entry = bgpu_types.BindGroupLayoutEntry { binding: 0, visibility: bgpu_types.ShaderStages.VERTEX | bgpu_types.ShaderStages.FRAGMENT, ty: uniform }
+    let layout = d.create_bind_group_layout(BindGroupLayoutDescriptor { label: "", entries: [entry] })
+    let pipeline_layout = d.create_pipeline_layout(PipelineLayoutDescriptor { label: "", bind_group_layouts: [.Some(layout)] })
+    let target = new_buffer(d)
+    let ring = d.create_buffer(bgpu_types.BufferDescriptor { label: "", size: 256, usage: bgpu_types.BufferUsages.MAP_WRITE | bgpu_types.BufferUsages.COPY_SRC, mapped_at_creation: true })
+    FrameThings { ring, target, colors: attachment(new_view(d)), group: new_group(d, layout, target), pipeline: new_pipeline(d, pipeline_layout) }
+}
+
+/// As pkg/wgpu draws one: a copy out of mapped memory, a pass, and the memory asked back.
+priv fn one_frame(d: Device, x: FrameThings) needs { bgpu_hal.Gpu, std.Log } {
+    let e = d.create_command_encoder("")
+    e.copy_buffer_to_buffer(x.ring, 0, x.target, 0, .Some(64))
+    let pass = e.begin_render_pass(RenderPassDescriptor { label: "", color_attachments: x.colors })
+    pass.set_pipeline(x.pipeline)
+    pass.set_bind_group(0, .Some(x.group), [])
+    pass.set_vertex_buffer(0, .Some(x.target), 0, .None)
+    for _ in 0..20 { pass.draw(3, 1, 0, 0) }
+    pass.end(mut e)
+    RenderPass.close(move pass)
+    let commands = e.finish("")
+    CommandEncoder.close(move e)
+    d.unmap_buffer(x.ring)
+    let _ = d.submit([commands])
+    d.drop_command_buffer(commands)
+    let _ = d.map_async(x.ring, MAP_WRITE, 0, .None)
+    let _ = d.poll(bgpu_types.PollType.wait_indefinitely()) ?? bgpu_types.PollStatus.Poll
+}
+
+/// What the device keeps for later that nothing uses now.
+priv fn kept_lists(d: Device) -> [u64; 8] {
+    std.sync.Shared.with_mutex(d.link.locked, |mut l: Locked| -> [u64; 8] {
+        let s = l.state[0]
+        [s.spare_tapes.len(), s.spare_works.len(), s.spare_runs.len(), s.spare_submissions.len(), s.spare_passes.len(), s.idle_encoders.len(), s.life.active.len(), s.life.ready_to_map.len()]
+    })
+}
+
+test "a thousand frames leave no more behind than ten, and take no memory" {
+    provide { std.Unsafe } { provide { bgpu_hal.Gpu, std.Log.Null } {
+        // Without names the driver calls of an encoder are noted first, as in the app. The calls themselves are not to be kept.
+        let how = noop_desc(bgpu_types.InstanceFlags.DISCARD_HAL_LABELS)
+        how.backend_options.noop.record_calls = false
+        let (i, d) = open_first(how, bgpu_types.DeviceDescriptor {})?
+        let x = frame_things(d)
+        for _ in 0..10 { one_frame(d, x) }
+        let early = kept_lists(d)
+        let before = std.perf.heap_allocs()
+        for _ in 0..1000 { one_frame(d, x) }
+        let took = std.perf.heap_allocs() - before
+        let late = kept_lists(d)
+        let went_well = d.take_uncaptured_errors().is_empty()
+        Device.close(move d)
+        Instance.close(move i)
+        assert went_well
+        assert early == late
+        assert took == 0
+    } }
+}
+
+test "what the queue writes on its own waits only for the buffers it writes to" {
+    provide { std.Unsafe } { provide { bgpu_hal.Gpu, std.Log.Null } {
+        // The back end ends the program if a call names a buffer that is gone.
+        let (i, d) = open_noop(bgpu_types.DeviceDescriptor {})?
+        let x = frame_things(d)
+        for _ in 0..3 { one_frame(d, x) }
+        d.drop_buffer(x.ring)
+        let _ = d.poll(bgpu_types.PollType.wait_indefinitely()) ?? bgpu_types.PollStatus.Poll
+        let _ = d.take_hal_calls()
+        d.write_buffer(x.target, 0, [1, 2, 3, 4])
+        let _ = d.submit([])
+        let barriers = [call.clone() for call in d.take_hal_calls() if call.contains(" buffers ")]
+        let went_well = d.take_uncaptured_errors().is_empty()
+        Device.close(move d)
+        Instance.close(move i)
+        let told = std.text.join(barriers, "; ")
+        let letters: [u8] = told
+        assert went_well
+        // One for where the bytes wait, and one for where they go.
+        assert [at for at in 0..letters.len() if letters[at] == 58].len() == 2
+    } }
+}

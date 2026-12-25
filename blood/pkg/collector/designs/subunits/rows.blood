@@ -1,0 +1,169 @@
+/// From what the readers of `pkg/engine` give to the rows of the recording.
+namespace collector.designs.subunits
+
+/// What a row has in one of the shared lists.
+priv fn part_of<T>(all: [T], span: engine.equipment.ReferencedDivisionTemplateSpan) -> [T] from { all } { all[span.start..span.start + span.len] }
+
+priv fn requirements_of(all: [engine.research.LocalRequirement], span: engine.equipment.ReferencedDivisionTemplateSpan) -> Vec<record.tables.domains.economy.LocalSubunitRequirement> {
+    let part = part_of(all, span)
+    Vec.from_fn(part.len()) { i => record.tables.domains.economy.LocalSubunitRequirement { archetype_token: part[i].archetype_token, amount_raw: part[i].amount_raw } }
+}
+priv fn note_requirements(all: [engine.research.LocalRequirement], span: engine.equipment.ReferencedDivisionTemplateSpan, mut digest: collector.workers.owners.Digest) {
+    digest.number(span.len)
+    for one in part_of(all, span) {
+        digest.number(one.archetype_token.to_u64())
+        digest.number(one.amount_raw.to_u64())
+    }
+}
+priv fn note_tokens(all: [u32], span: engine.equipment.ReferencedDivisionTemplateSpan, mut digest: collector.workers.owners.Digest) {
+    digest.number(span.len)
+    for token in part_of(all, span) { digest.number(token.to_u64()) }
+}
+
+fn local_row(found: engine.research.LocalSubunits, place: u64) -> record.tables.domains.economy.CountryLocalSubunitRow {
+    let row = found.rows[place]
+    record.tables.domains.economy.CountryLocalSubunitRow { country: row.country, token: row.token, requirements: requirements_of(found.requirements, row.requirements) }
+}
+/// One number for the rows from one place up to another, but for their country.
+fn print_local(found: engine.research.LocalSubunits, first: u64, end: u64) -> u64 {
+    let digest = collector.workers.owners.Digest.new()
+    for row in found.rows[first..end] {
+        digest.number(row.token.to_u64())
+        note_requirements(found.requirements, row.requirements, mut digest)
+    }
+    digest.value()
+}
+
+fn module_row(unlocks: engine.equipment.ProductionStatusEquipmentModulesUnlocks) -> record.tables.domains.economy.CountryEquipmentModuleRow {
+    record.tables.domains.economy.CountryEquipmentModuleRow { country: unlocks.country, unlocked: unlocks.unlocked.clone(), newest: unlocks.newest.clone() }
+}
+fn roster_row(row: engine.equipment.AvailableEquipmentRow) -> record.tables.domains.economy.AvailableEquipmentVariantRow {
+    record.tables.domains.economy.AvailableEquipmentVariantRow { country: row.country, roster_kind: row.roster_kind, ordinal: row.ordinal, variant: row.variant }
+}
+
+priv fn stats_of(all: [engine.research.UnitBonusesStat], span: engine.equipment.ReferencedDivisionTemplateSpan) -> Vec<record.tables.domains.economy.UnitBonusStat> {
+    let part = part_of(all, span)
+    Vec.from_fn(part.len()) { i => record.tables.domains.economy.UnitBonusStat { selector: part[i].selector, value_raw: part[i].value_raw } }
+}
+priv fn grants_of(all: [engine.research.UnitBonusesGrant], stats: [engine.research.UnitBonusesStat], span: engine.equipment.ReferencedDivisionTemplateSpan) -> Vec<record.tables.domains.economy.UnitBonusGrant> {
+    let part = part_of(all, span)
+    Vec.from_fn(part.len()) { i => record.tables.domains.economy.UnitBonusGrant { category_token: part[i].category_token, add: part[i].add, display_as_percentage: part[i].display_as_percentage, stats: stats_of(stats, part[i].stats) } }
+}
+
+/// What a bonus says beside its name and whom it is for. Those go into the record.
+@derive(Copy, Eq)
+struct BonusNote { source_kind: u8, source_id: u32, source_number: i32 }
+
+fn note_bonus(tables: engine.research.UnitBonusTables, row: engine.research.UnitBonusesRow, mut record: collector.projection.Record) -> (uint.U128, Option<BonusNote>) {
+    record.text(part_of(tables.labels, row.label))
+    record.number(row.targets.len)
+    for target in part_of(tables.targets, row.targets) {
+        record.number(if target.category { 1 } else { 0 })
+        record.number(target.token.to_u64())
+        record.number(target.combat_width_raw.to_u64())
+        note_stats(tables.stats, target.stats, mut record)
+        record.number(target.grants.len)
+        for grant in part_of(tables.grants, target.grants) {
+            record.number(grant.category_token.to_u64() << 16 | grant.add.to_u64() << 8 | grant.display_as_percentage.to_u64())
+            note_stats(tables.stats, grant.stats, mut record)
+        }
+    }
+    (uint.U128.from_u64(row.country.to_u64() << 32 | row.ordinal.to_u64()), .Some(BonusNote { source_kind: row.source_kind, source_id: row.source_id, source_number: row.source_number }))
+}
+priv fn note_stats(all: [engine.research.UnitBonusesStat], span: engine.equipment.ReferencedDivisionTemplateSpan, mut record: collector.projection.Record) {
+    record.number(span.len)
+    for stat in part_of(all, span) {
+        record.number(stat.selector.to_u64())
+        record.number(stat.value_raw.to_u64())
+    }
+}
+fn bonus_row(tables: engine.research.UnitBonusTables, row: engine.research.UnitBonusesRow) -> record.tables.domains.economy.CountryUnitBonusRow {
+    let targets = part_of(tables.targets, row.targets)
+    record.tables.domains.economy.CountryUnitBonusRow {
+        country: row.country
+        ordinal: row.ordinal
+        source_kind: row.source_kind
+        source_id: row.source_id
+        source_number: row.source_number
+        label: part_of(tables.labels, row.label).to_vec()
+        targets: Vec.from_fn(targets.len()) { i => record.tables.domains.economy.UnitBonusTarget {
+            category: targets[i].category
+            token: targets[i].token
+            combat_width_raw: targets[i].combat_width_raw
+            stats: stats_of(tables.stats, targets[i].stats)
+            grants: grants_of(tables.grants, tables.stats, targets[i].grants)
+        } }
+    }
+}
+
+/// The same for the designs of battalions, but for whose they are.
+fn print_designs(tables: engine.research.SubunitDesignTables, first: u64, end: u64) -> u64 {
+    let digest = collector.workers.owners.Digest.new()
+    for row in tables.rows[first..end] {
+        for number in [row.token.to_u64(), row.transport.to_u64(), row.fuel_factor.to_u64(), row.combat_width.to_u64(), row.group.to_u64(), row.types, row.affects_speed.to_u64(), row.ordinal.to_u64(), row.unlocked.to_u64(), row.cost_modifier.to_u64()] { digest.number(number) }
+        digest.number(row.stats.len)
+        for value in part_of(tables.values, row.stats) { digest.number(value.to_u64()) }
+        if row.adjusters is .Some(span) {
+            digest.number(span.len + 1)
+            for value in part_of(tables.values, span) { digest.number(value.to_u64()) }
+        } else { digest.number(0) }
+        note_requirements(tables.requirements, row.requirements, mut digest)
+        note_requirements(tables.requirements, row.weights, mut digest)
+        note_tokens(tables.tokens, row.essentials, mut digest)
+        note_tokens(tables.tokens, row.categories, mut digest)
+        digest.number(row.battalion_mults.len)
+        for grant in part_of(tables.grants, row.battalion_mults) {
+            digest.number(grant.category_token.to_u64() << 16 | grant.add.to_u64() << 8 | grant.display_as_percentage.to_u64())
+            digest.number(grant.stats.len)
+            for stat in part_of(tables.grant_stats, grant.stats) {
+                digest.number(stat.selector.to_u64())
+                digest.number(stat.value_raw.to_u64())
+            }
+        }
+        digest.number(row.module_needs.len)
+        for need in part_of(tables.module_needs, row.module_needs) {
+            digest.number(need.group.to_u64() << 32 | need.token.to_u64())
+            digest.number(need.amount.to_u64())
+        }
+    }
+    digest.value()
+}
+
+fn design_row(tables: engine.research.SubunitDesignTables, place: u64) -> record.tables.domains.economy.SubunitDesignRow {
+    let row = tables.rows[place]
+    let weights = part_of(tables.requirements, row.weights)
+    let needs = part_of(tables.module_needs, row.module_needs)
+    record.tables.domains.economy.SubunitDesignRow {
+        r#scope: row.scope
+        token: row.token
+        design: record.tables.domains.economy.SubunitDesign {
+            stats: part_of(tables.values, row.stats).to_vec()
+            transport: row.transport
+            fuel_factor: row.fuel_factor
+            combat_width: row.combat_width
+            group: row.group
+            types: row.types
+            affects_speed: row.affects_speed
+            requirements: requirements_of(tables.requirements, row.requirements)
+            essentials: part_of(tables.tokens, row.essentials).to_vec()
+            categories: part_of(tables.tokens, row.categories).to_vec()
+            battalion_mults: grants_of(tables.grants, tables.grant_stats, row.battalion_mults)
+            fill_weights: Vec.from_fn(weights.len()) { i => record.tables.domains.economy.ArchetypeWeight { archetype_token: weights[i].archetype_token, weight_raw: weights[i].amount_raw } }
+        }
+        listing: .Value(record.tables.domains.economy.SubunitListing {
+            ordinal: row.ordinal
+            unlocked: row.unlocked != 0
+            module_needs: Vec.from_fn(needs.len()) { i => record.tables.domains.economy.SubunitModuleNeed { group: needs[i].group, token: needs[i].token, amount: needs[i].amount } }
+        })
+        cost_modifier: .Value(row.cost_modifier)
+        adjusters: if row.adjusters is .Some(span) { adjusters_of(part_of(tables.values, span)) } else { .NotRecorded }
+    }
+}
+/// Attack, defence and movement of each adjuster, the five fixed ones first and those of the terrains behind them.
+priv fn adjusters_of(values: [i64]) -> record.rows.Recorded<record.tables.domains.economy.SubunitAdjusters> {
+    let fixed = record.tables.domains.economy.SubunitAdjusters.FIXED
+    let count = values.len() / 3
+    if values.len() % 3 != 0 || count < fixed { return .NotRecorded }
+    .Value(record.tables.domains.economy.SubunitAdjusters { fixed: Vec.from_fn(fixed) { i => adjuster_at(values, i) }, terrain: Vec.from_fn(count - fixed) { i => adjuster_at(values, fixed + i) } })
+}
+priv fn adjuster_at(values: [i64], at: u64) -> record.tables.domains.economy.SubunitAdjuster { record.tables.domains.economy.SubunitAdjuster { attack: values[at * 3], defence: values[at * 3 + 1], movement: values[at * 3 + 2] } }

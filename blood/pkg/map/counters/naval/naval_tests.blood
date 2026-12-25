@@ -60,6 +60,13 @@ test "things by their group keep their order" {
     assert first == [0u32, 0, 0] && items.is_empty()
 }
 
+test "the countries of a battle's sides, and a side without any" {
+    let cells: Vec<u8> = []
+    for number in [2u32, 7, 9, 4] { cells.push_u32_le(number) }
+    assert sides_of(cells) == [[7u32, 9].to_vec(), [4u32].to_vec()]
+    assert sides_of([0u8, 0, 0, 0, 4, 0, 0, 0]) == [Vec.new(), [4u32].to_vec()]
+}
+
 test "the way of a task force at sea" {
     let forces = SeaForces.nothing()
     forces.steps = [5u32, 6, 7, 8]

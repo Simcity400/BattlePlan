@@ -1,0 +1,39 @@
+/// What the made-up game calls through `native/preload.c`: work with memory and a lock, and a trap.
+namespace lx_preload
+
+/// Only what Blood exports is seen from outside, so the C of the library hands its functions over by number.
+extern service Doors { priv fn at(which: u32) -> u64 = "lx_at" }
+@export("lx_door")
+pub fn door(which: u32) -> u64 { provide { Doors } { Doors.at(which) } }
+
+priv struct State { calls: u64, kept: Vec<str> }
+priv const STATE: collector.slots.Root<State> = collector.slots.Root.at(.LxState)
+
+@export("lx_open")
+pub fn open() -> u32 {
+    provide { collector.slots.Native } { if STATE.open(State { calls: 0, kept: [] }) { 1 } else { 0 } }
+}
+
+@export("lx_work")
+pub fn work(number: u64) -> u32 {
+    provide { collector.slots.Native } {
+        let text = "call $number"
+        let done = STATE.with { mut state =>
+            state.calls += 1
+            if state.kept.len() < 1000 { state.kept.push(text.clone()) }
+        }
+        if done is .Some(_) { 1 } else { 0 }
+    }
+}
+
+@export("lx_calls")
+pub fn calls(mut out: u64) -> u32 {
+    provide { collector.slots.Native } {
+        if STATE.with({ mut state => state.calls }) is .Some(count) { out = count }
+    }
+    1
+}
+
+/// Reads behind the end of a list.
+@export("lx_trap")
+pub fn trap(numbers: [u64]) -> u32 { numbers[numbers.len()].to_u32() }

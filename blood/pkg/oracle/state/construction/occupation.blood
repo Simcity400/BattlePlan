@@ -1,0 +1,340 @@
+/// Occupied states: the laws, the garrisons with their men and weapons, and who collaborates.
+namespace oracle.state.construction
+
+/// The tag behind a country's own number, as the save has it.
+fn occupation_tag(id: u32, tags: std.BTreeMap<u32, Vec<u8>>, subject: str, mut report: oracle.Report) -> [u8] from { tags } fails { record.Invalid } {
+    let .Some(tag) = tags.get_view(id) else { fail oracle.invalid("$subject: raw country tag $id was not acquired") }
+    report.saved_text({ => subject.clone() }, tag.view_of())
+}
+/// Notes a row whose saved key can't be known. The first reason becomes the refusal of the group, behind everything else it compares.
+fn note_unkeyed(subject: str, why: str, mut first: Option<str>, mut report: oracle.Report) {
+    report.limitation("occupation saved-key witness is unavailable; the dependent join is not compared", "$subject: $why")
+    if first is .None { first = .Some(why.clone()) }
+}
+/// The refusal that `note_unkeyed` kept.
+fn tell_first(first: Option<str>) fails { record.Invalid } { if first is .Some(why) { fail oracle.invalid(why.clone()) } }
+
+/// The country that the game keeps behind a group of occupied states. The rows of `table` and the settings must be from one hour.
+priv fn group_country(controller: u32, occupied: u32, table: record.tables.Table, kept: Kept, report: oracle.Report) -> u32 fails { record.Invalid } {
+    if oracle.there(report.read_hours) is .Some(hours) {
+        let .Some(settings_hour) = hours.get_cloned(.OccupationSettings) else { fail oracle.invalid("occupation settings supplying hour was not acquired") }
+        let .Some(row_hour) = hours.get_cloned(table) else { fail oracle.invalid("${table.name()} supplying hour was not acquired") }
+        if settings_hour != row_hour { fail oracle.invalid("${table.name()} supplying hour $row_hour differs from occupation settings hour $settings_hour") }
+    }
+    if kept.settings.is_err() { fail oracle.invalid("occupation settings inventory is unavailable") }
+    let settings = record.derive.kept(kept.settings)?
+    let at = settings.view_of().partition_point({ row => row.country < controller })
+    if at == settings.len() || settings[at].country != controller { fail oracle.invalid("occupation settings controller $controller is absent") }
+    if at + 1 < settings.len() && settings[at + 1].country == controller { fail oracle.invalid("ambiguous occupation settings controller witness") }
+    let found: Option<u64> = .None
+    let groups = groups_of(settings[at])?
+    for place in 0..groups.len() {
+        if groups[place].occupied != occupied { continue }
+        if found.is_some() { fail oracle.invalid("ambiguous occupation lookup-country witness") }
+        found = .Some(place)
+    }
+    let .Some(place) = found else { fail oracle.invalid("occupation lookup-country witness $occupied is absent") }
+    let .Some(country) = groups[place].scope_country else { fail oracle.invalid("retained occupation country capture failed") }
+    country
+}
+priv fn groups_of(row: record.tables.domains.politics.OccupationSettingsRow) -> view Vec<record.tables.domains.politics.OccupationGroupLaw> from { row } fails { record.Invalid } {
+    let .Some(cell) = oracle.read_of(row.group_laws) else { fail oracle.invalid("occupation group-law inventory was not acquired") }
+    let .Some(groups) = oracle.there(cell) else { fail oracle.invalid("occupation group-law inventory capture failed") }
+    groups
+}
+/// The tag of the country behind a row's group.
+priv fn group_tag(controller: u32, occupied: u32, table: record.tables.Table, subject: str, kept: Kept, tags: std.BTreeMap<u32, Vec<u8>>, mut report: oracle.Report) -> Vec<u8> fails { record.Invalid } {
+    let country = group_country(controller, occupied, table, kept, report)?
+    occupation_tag(country, tags, subject, mut report)?.to_vec()
+}
+
+fn compare_settings(captured: oracle.Captured, save: content.save.Save, kept: Kept, mut report: oracle.Report) fails { record.Invalid } {
+    let rows = record.derive.kept(kept.settings)?
+    let countries = captured.required_countries()?
+    let tags = kept.occupation_tags()?
+    let saved: view std.BTreeMap<Vec<u8>, content.save.construction.OccupationSettings> = save.construction.occupation_settings
+    let seen: std.BTreeSet<Vec<u8>> = std.BTreeSet.new()
+    let matched: u64 = 0
+    let first: Option<str> = .None
+    for row in rows.view_of() {
+        let country = countries.required_tag(row.country)?
+        if !seen.insert(country.to_owned()) { fail oracle.invalid("duplicate resolved occupation settings country") }
+        let subject = "occupation settings.${oracle.shown(country)}"
+        let .Some(expected) = saved.get_view(country) else {
+            report.difference(subject, "present", "missing row")
+            continue
+        }
+        matched += 1
+        compare_occupied(row, expected, subject, tags, mut first, mut report)
+        report.equal({ => "$subject.garrison_template" }, row.garrison_template, expected.garrison_template)
+        let has_default: u8 = if expected.default_law.is_some() { 1 } else { 0 }
+        report.equal({ => "$subject.default_law_present" }, row.default_law_present, has_default)
+        compare_group_laws(row, expected, subject, tags, mut first, mut report)?
+        report.limitation("the occupation group's embedded lookup link is not serialized; saved group keys certify the retained country and law, not the lookup link", "$subject.lookup_country")
+        report.limitation("the database fallback pointer and eligibility trigger results have no text-save counterpart", "$subject.fallback_law")
+        if oracle.there(expected.default_law) is .Some(law) {
+            let name = report.saved_text({ => "$subject.default_law" }, row.law).to_vec()
+            report.equal({ => "$subject.default_law" }, name.view_of(), law.view_of())
+        }
+    }
+    saved.for_each { key, _ => if !seen.contains(key) { report.difference("occupation settings.${oracle.debugged(key.view_of())}", "missing row", "present") } }
+    report.compared("OccupationSettings", matched)
+    tell_first(first)?
+}
+/// Whom the country occupies.
+priv fn compare_occupied(row: record.tables.domains.politics.OccupationSettingsRow, saved: content.save.construction.OccupationSettings, subject: str, tags: std.BTreeMap<u32, Vec<u8>>, mut first: Option<str>, mut report: oracle.Report) {
+    let .Some(cell) = report.recorded(row.occupied, "OccupationSettings.occupied", { => "$subject.occupied" }) else { return }
+    let field = "$subject.occupied"
+    let .Some(occupied) = oracle.there(cell) else {
+        note_unkeyed(field, "occupied-country roster capture failed", mut first, mut report)
+        return
+    }
+    let read = try tags_behind(occupied.view_of(), tags, field, mut report)
+    if read is .Err(refused) { note_unkeyed(field, refused.why, mut first, mut report) }
+    if read is .Ok(recorded) { report.equal({ => field.clone() }, recorded, saved.occupied) }
+}
+priv fn tags_behind(ids: [u32], tags: std.BTreeMap<u32, Vec<u8>>, subject: str, mut report: oracle.Report) -> Vec<Vec<u8>> fails { record.Invalid } {
+    let known: Vec<Vec<u8>> = Vec.with_capacity(ids.len())
+    for id in ids { known.push(occupation_tag(id, tags, subject, mut report)?.to_vec()) }
+    known
+}
+/// The law for each occupied country. When one of the countries is unknown, only the others are compared.
+priv fn compare_group_laws(row: record.tables.domains.politics.OccupationSettingsRow, saved: content.save.construction.OccupationSettings, subject: str, tags: std.BTreeMap<u32, Vec<u8>>, mut first: Option<str>, mut report: oracle.Report) fails { record.Invalid } {
+    let read = try groups_of(row)
+    if read is .Err(refused) {
+        if oracle.read_of(row.group_laws).is_some() { report.difference("$subject.group_laws", "capture failed", "saved inventory present") }
+        note_unkeyed("$subject.group_laws", refused.why, mut first, mut report)
+    }
+    let .Ok(groups) = read else { return }
+    let recorded: std.BTreeMap<Vec<u8>, Option<Vec<u8>>> = std.BTreeMap.new()
+    let is_whole = true
+    for group in groups.view_of() {
+        let field = "$subject.group_laws.scope_country"
+        let known = try scope_tag(group, tags, field, mut report)
+        if known is .Err(refused) {
+            is_whole = false
+            note_unkeyed(field, refused.why, mut first, mut report)
+        }
+        let .Ok(occupied) = known else { continue }
+        let law: Option<Vec<u8>> = .None
+        if oracle.there(group.law) is .Some(text) { law = .Some(report.saved_text({ => "$subject.group_laws.${std.text.from_utf8_lossy(occupied)}" }, text.view_of()).to_vec()) }
+        if recorded.contains(occupied) { fail oracle.invalid("duplicate resolved occupied-country law") }
+        recorded.insert(occupied.clone(), law)
+    }
+    if is_whole {
+        if recorded.entries_cloned() != saved.group_laws.entries_cloned() { report.difference("$subject.group_laws", recorded, saved.group_laws) }
+        return
+    }
+    recorded.for_each { occupied, law =>
+        if saved.group_laws.get_view(occupied) is .Some(expected) { report.equal({ => "$subject.group_laws.${std.text.from_utf8_lossy(occupied)}" }, law, expected) } else {
+            report.difference("$subject.group_laws.${std.text.from_utf8_lossy(occupied)}", "present", "missing saved group")
+        }
+    }
+}
+priv fn scope_tag(group: record.tables.domains.politics.OccupationGroupLaw, tags: std.BTreeMap<u32, Vec<u8>>, subject: str, mut report: oracle.Report) -> Vec<u8> fails { record.Invalid } {
+    let .Some(id) = group.scope_country else { fail oracle.invalid("retained occupation country capture failed") }
+    occupation_tag(id, tags, subject, mut report)?.to_vec()
+}
+
+fn compare_laws(captured: oracle.Captured, save: content.save.Save, kept: Kept, mut report: oracle.Report) fails { record.Invalid } {
+    let rows: Vec<record.tables.domains.politics.StateOccupationLawRow> = captured.frame.complete()?
+    let countries = captured.required_countries()?
+    let tags = kept.occupation_tags()?
+    let saved: view std.BTreeMap<(Vec<u8>, Vec<u8>, u32), content.save.construction.StateOccupationLaw> = save.construction.state_occupation_laws
+    let seen: std.BTreeSet<(Vec<u8>, Vec<u8>, u32)> = std.BTreeSet.new()
+    let unresolved: std.BTreeSet<(Vec<u8>, u32)> = std.BTreeSet.new()
+    let matched: u64 = 0
+    let first: Option<str> = .None
+    for row in rows {
+        let controller = countries.required_tag(row.controller)?
+        let field = "occupation law.${oracle.shown(controller)}.${row.occupied}/${row.state}.occupied"
+        let read = try group_tag(row.controller, row.occupied, .StateOccupationLaws, field, kept, tags, mut report)
+        if read is .Err(refused) {
+            let _ = unresolved.insert((controller.to_owned(), row.state))
+            note_unkeyed(field, refused.why, mut first, mut report)
+        }
+        let .Ok(occupied) = read else { continue }
+        let key = (controller.to_owned(), occupied.clone(), row.state)
+        let subject = "occupation law.${oracle.shown(controller)}.${std.text.from_utf8_lossy(occupied)}/${row.state}"
+        if seen.contains(key) { fail oracle.invalid("duplicate resolved controller/occupied/state law key") }
+        if saved.get_view(key) is .Some(expected) {
+            matched += 1
+            let name = report.saved_text({ => subject.clone() }, row.name).to_vec()
+            report.equal({ => subject.clone() }, name, expected.law)
+        } else { report.difference(subject, "present", "missing row") }
+        let _ = seen.insert(key)
+    }
+    saved.for_each { key, _ => if !seen.contains(key) && !unresolved.contains((key.0.clone(), key.2)) { report.difference("occupation law.${oracle.debugged(key)}", "missing row", "present") } }
+    report.compared("StateOccupationLaws", matched)
+    tell_first(first)?
+}
+
+fn compare_garrisons(captured: oracle.Captured, save: content.save.Save, kept: Kept, mut report: oracle.Report) fails { record.Invalid } {
+    let rows = record.derive.kept(kept.garrisons)?
+    let countries = captured.required_countries()?
+    let tags = kept.occupation_tags()?
+    let saved: view std.BTreeMap<(Vec<u8>, u32), content.save.construction.StateGarrison> = save.construction.state_garrisons
+    let seen: std.BTreeSet<(Vec<u8>, u32)> = std.BTreeSet.new()
+    let matched: u64 = 0
+    let first: Option<str> = .None
+    for row in rows.view_of() {
+        let controller = countries.required_tag(row.controller)?
+        let key = (controller.to_owned(), row.state)
+        if seen.contains(key) { fail oracle.invalid("duplicate resolved controller/state garrison key") }
+        let subject = "garrison.${oracle.shown(controller)}.${row.state}"
+        if saved.get_view(key) is .Some(expected) {
+            matched += 1
+            let read = try group_tag(row.controller, row.occupied, .StateGarrisons, "$subject.occupied", kept, tags, mut report)
+            if read is .Err(refused) { note_unkeyed("$subject.occupied", refused.why, mut first, mut report) }
+            if read is .Ok(occupied) { report.equal({ => "$subject.occupied" }, occupied, expected.occupied) }
+            report.equal({ => "$subject.required_manpower" }, row.required_manpower, expected.required_manpower)
+            report.check({ => "$subject.strength_ratio" }, row.strength_ratio, expected.strength_ratio.raw)
+            report.check({ => "$subject.garrison_required" }, row.garrison_required, expected.garrison_required.raw)
+            report.equal({ => "$subject.serialized_flag" }, row.serialized_flag != 0, expected.serialized_flag)
+            if row.serialized_flag > 1 { report.limitation("garrison serializer represents its flag as a boolean; nonzero byte magnitude is not serialized", subject) }
+        } else { report.difference(subject, "present", "missing row") }
+        let _ = seen.insert(key)
+    }
+    saved.for_each { key, _ => if !seen.contains(key) { report.difference("garrison.${oracle.debugged(key)}", "missing row", "present") } }
+    report.compared("StateGarrisons", matched)
+    tell_first(first)?
+}
+
+fn compare_assigned(captured: oracle.Captured, save: content.save.Save, kept: Kept, mut report: oracle.Report) fails { record.Invalid } {
+    let rows: Vec<record.tables.domains.politics.StateAssignedManpowerRow> = captured.frame.complete()?
+    let countries = captured.required_countries()?
+    let tags = kept.occupation_tags()?
+    let saved: view std.BTreeMap<(Vec<u8>, u32), content.save.construction.StateGarrison> = save.construction.state_garrisons
+    let groups: std.BTreeMap<(Vec<u8>, u32), Vec<Men>> = std.BTreeMap.new()
+    let first: Option<str> = .None
+    for row in rows {
+        let controller = countries.required_tag(row.controller)?
+        let key = (controller.to_owned(), row.state)
+        let subject = "assigned manpower.${oracle.shown(controller)}.${row.state}"
+        let .Some(garrison) = saved.get_view(key) else {
+            report.difference(subject, "present", "missing saved garrison")
+            continue
+        }
+        let read = try group_tag(row.controller, row.occupied, .StateAssignedManpower, "$subject.occupied", kept, tags, mut report)
+        if read is .Err(refused) { note_unkeyed("$subject.occupied", refused.why, mut first, mut report) }
+        if read is .Ok(occupied) { report.equal({ => "$subject.occupied" }, occupied, garrison.occupied) }
+        let own = groups.remove(key) ?? []
+        own.push(Men { ordinal: row.ordinal, source: row.source_country, amount: row.amount })
+        groups.insert(key, own)
+    }
+    let matched: u64 = 0
+    saved.for_each { key, garrison =>
+        let own = groups.remove(key) ?? []
+        matched += matched_men(own, garrison.manpower)
+        compare_men(own, garrison.manpower, "assigned manpower.${std.text.from_utf8_lossy(key.0)}.${key.1}", countries, mut report)?
+    }
+    report.compared("StateAssignedManpower", matched)
+    tell_first(first)?
+}
+
+fn compare_garrison_equipment(captured: oracle.Captured, save: content.save.Save, kept: Kept, mut report: oracle.Report) fails { record.Invalid } {
+    let countries = captured.required_countries()?
+    let tokens = captured.required_tokens("lexical tokens")?
+    let matched: u64 = 0
+    for row in record.derive.kept(kept.garrisons)?.view_of() {
+        let controller = countries.required_tag(row.controller)?
+        let subject = "garrison.${oracle.shown(controller)}.${row.state}.equipment"
+        let .Some(saved) = save.construction.state_garrisons.get_view((controller.to_owned(), row.state)) else {
+            report.difference(subject, "captured garrison", "no saved garrison")
+            continue
+        }
+        let .Some(inputs) = oracle.read_of(row.equipment) else {
+            report.limitation("older garrison rows lack the equipment strength operands", subject)
+            continue
+        }
+        if oracle.there(inputs.failure) is .Some(reason) {
+            report.difference(subject, std.text.from_utf8_lossy(reason.view_of()), "saved equipment objects")
+            continue
+        }
+        let requirements: Vec<(Vec<u8>, i64)> = []
+        for entry in inputs.rows { if entry.required_raw != 0 { requirements.push((known_word(tokens, entry.equipment_token)?.to_owned(), entry.required_raw)) } }
+        if oracle.there(saved.equipment_need) is .Some(pool) {
+            let written: Vec<(Vec<u8>, i64)> = []
+            for entry in pool.view_of() { written.push((entry.0.clone(), entry.1.raw)) }
+            report.equal({ => "$subject.requirements" }, requirements, written)
+        } else { report.difference("$subject.requirements", "captured inventory", "missing serialized equipment_need") }
+        report.limitation(
+            "the garrison save writer saves the variant pool, not the allocation cache used by archetype quantity lookup; resistance damage floors each separately, so the save cannot certify allocations",
+            "$subject.allocations"
+        )
+        matched += 1
+        report.limitation("the game omits exactly zero requirements; their membership and absolute ordinal are not save-certified", "$subject.zero_requirements")
+        report.limitation(
+            "the two pool serializers omit live equipment weights, archetype active bytes and pointer-identity lookup operands; these require the source-byte read witness and matched native display",
+            "$subject.live_operands"
+        )
+    }
+    report.compared("StateGarrisons equipment", matched)
+}
+
+fn compare_reserve(captured: oracle.Captured, save: content.save.Save, mut report: oracle.Report) fails { record.Invalid } {
+    let rows: Vec<record.tables.domains.politics.CountryOccupationReserveManpowerRow> = captured.frame.complete()?
+    let countries = captured.required_countries()?
+    let saved: view std.BTreeMap<Vec<u8>, Vec<content.save.construction.Manpower>> = save.construction.country_reserve_manpower
+    let groups: std.BTreeMap<Vec<u8>, Vec<Men>> = std.BTreeMap.new()
+    for row in rows {
+        let country = countries.required_tag(row.country)?
+        if !saved.contains(country) {
+            report.difference("occupation reserve.${oracle.shown(country)}", "present", "missing saved occupation status")
+            continue
+        }
+        let own = groups.remove(country) ?? []
+        own.push(Men { ordinal: row.ordinal, source: row.source_country, amount: row.amount })
+        groups.insert(country.to_owned(), own)
+    }
+    let matched: u64 = 0
+    saved.for_each { country, men =>
+        if report.is_canonical(country) {
+            let own = groups.remove(country) ?? []
+            matched += matched_men(own, men)
+            compare_men(own, men, "occupation reserve.${std.text.from_utf8_lossy(country)}", countries, mut report)?
+        }
+    }
+    report.compared("CountryOccupationReserveManpower", matched)
+}
+
+fn compare_collaboration(captured: oracle.Captured, save: content.save.Save, mut report: oracle.Report) fails { record.Invalid } {
+    let rows: Vec<record.tables.domains.politics.CountryCollaborationRow> = captured.frame.complete()?
+    let countries = captured.required_countries()?
+    let saved: view std.BTreeMap<(Vec<u8>, Vec<u8>), content.save.construction.CountryCollaboration> = save.construction.country_collaboration
+    let seen: std.BTreeSet<(Vec<u8>, Vec<u8>)> = std.BTreeSet.new()
+    let matched: u64 = 0
+    for row in rows {
+        let source = countries.required_tag(row.source)?
+        let target = countries.required_tag(row.target)?
+        let key = (source.to_owned(), target.to_owned())
+        if seen.contains(key) { fail oracle.invalid("duplicate resolved country collaboration pair") }
+        if saved.get_view(key) is .Some(expected) {
+            matched += 1
+            report.check({ => "collaboration.${oracle.shown(source)}.${oracle.shown(target)}.progress" }, row.progress, expected.progress.raw)
+        } else { report.difference("collaboration.${oracle.shown(source)}.${oracle.shown(target)}", "present", "missing row") }
+        let _ = seen.insert(key)
+    }
+    saved.for_each { key, _ => if !seen.contains(key) { report.difference("collaboration.${oracle.debugged(key)}", "missing row", "present") } }
+    report.compared("CountryCollaboration", matched)
+}
+
+priv fn settings_row(country: u32, groups: Vec<record.tables.domains.politics.OccupationGroupLaw>) -> record.tables.domains.politics.OccupationSettingsRow {
+    record.tables.domains.politics.OccupationSettingsRow { country, garrison_template: .None, default_law_present: 0, law: [], occupied: .NotRecorded, group_laws: .Value(.Some(groups.clone())), fallback_law: .NotRecorded }
+}
+priv fn kept_settings(rows: Vec<record.tables.domains.politics.OccupationSettingsRow>) -> Kept {
+    Kept { tags: .Err("none"), states: .Err(oracle.invalid("none")), cores: .Err(oracle.invalid("none")), resources: .Err(oracle.invalid("none")), settings: .Ok(rows.clone()), garrisons: .Err(oracle.invalid("none")), resistance: .Err(oracle.invalid("none")) }
+}
+test "a group is found by its controller, and only with settings of its own hour" {
+    let law = record.tables.domains.politics.OccupationGroupLaw { occupied: 9, scope_country: .Some(3), law: .None }
+    let kept = kept_settings([settings_row(5, [law])])
+    let report = oracle.Report.new(.None)
+    assert group_country(5, 9, .StateGarrisons, kept, report)? == 3
+    assert (try group_country(5, 8, .StateGarrisons, kept, report)) is .Err(absent) && absent.why == "occupation lookup-country witness 8 is absent"
+    assert (try group_country(6, 9, .StateGarrisons, kept, report)) is .Err(unknown) && unknown.why == "occupation settings controller 6 is absent"
+    let hours: std.BTreeMap<record.tables.Table, i32> = std.BTreeMap.new()
+    hours.insert(.OccupationSettings, 3)
+    hours.insert(.StateGarrisons, 27)
+    let dated = oracle.Report.new(.Some(hours))
+    assert (try group_country(5, 9, .StateGarrisons, kept, dated)) is .Err(old) && old.why == "StateGarrisons supplying hour 27 differs from occupation settings hour 3"
+}

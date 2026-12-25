@@ -48,9 +48,9 @@ priv fn value_of(options: Vec<str>, name: str) -> str fails { Failed } {
 
 priv fn print_characters(characters: record.hour.TableRows, tokens: Result<record.hour.TableRows, record.hour.TableRefused>, query: CharacterQuery) -> std.bytes.Bytes fails { Failed } {
     let lines = std.bytes.Bytes.new()
-    let count: u64 = 0
+    let (count, cells) = (0u64, record.rows.Cells.new())
     for live in characters.rows {
-        let character: record.tables.domains.intelligence.CharacterRow = characters.typed(live.to_u64()) catch { record.Invalid { why } => fail Failed { message: "hour ${query.hour} Characters is unavailable: $why" } }
+        let character: record.tables.domains.intelligence.CharacterRow = characters.typed(live.to_u64(), mut cells) catch { record.Invalid { why } => fail Failed { message: "hour ${query.hour} Characters is unavailable: $why" } }
         if contains(character.token, query.needle) || contains(character.name, query.needle) {
             count += 1
             push_character(mut lines, character, tokens, query.hour)
@@ -90,7 +90,8 @@ priv fn push_literal(mut out: std.bytes.Bytes, tokens: Result<record.hour.TableR
         out.push_str("not in LexicalTokens")
         return
     }
-    let token: record.tables.domains.politics.LexicalTokenRow = table.typed(place) catch { record.Invalid { why } => {
+    let cells = record.rows.Cells.new()
+    let token: record.tables.domains.politics.LexicalTokenRow = table.typed(place, mut cells) catch { record.Invalid { why } => {
         out.push_str("LexicalTokens unreadable: hour $hour LexicalTokens is unavailable: $why")
         return
     } }

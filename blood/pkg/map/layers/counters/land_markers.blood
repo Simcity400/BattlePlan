@@ -30,7 +30,8 @@ enum MarkerCause {
     /// The division whose organisation nobody knows.
     Progress(u64)
     NoDetails
-    Score(map.reads.combat.ScoreGap)
+    /// Something else that its colour is made of.
+    Unrated
     /// A limit and no gap: the icon is drawn with the frame that it kept.
     Kept(record.derive.engaged.KeptIcon)
 }
@@ -38,10 +39,6 @@ enum MarkerCause {
 /// A battle in view.
 @derive(Copy)
 struct BattleRow { battle: u64, row: u32, province: u32 }
-
-/// A division that a battle has, with its row there. What it can do is only read where the estimate of the first day asks for it.
-@derive(Copy)
-struct FighterRow { side: u8, division: u64, row: u32, is_read: bool, fighter: map.reads.combat.Fighter }
 
 /// What it makes of an hour.
 pub struct LandMarkers {
@@ -58,15 +55,10 @@ pub struct LandMarkers {
     around: Vec<BattleRow>
     attackers: Vec<u64>
     defenders: Vec<u64>
-    fighters: Vec<FighterRow>
     primary: Vec<u32>
     secondary: Vec<u32>
     ways: Vec<u32>
     of_divisions: RowMemo
-    of_panels: RowMemo
-    /// The panels once more: two questions run side by side, and each remembers for itself.
-    of_values: RowMemo
-    of_status: RowMemo
     of_movement: RowMemo
 }
 
@@ -78,26 +70,11 @@ priv const INDICATOR: map.hour.NumberColumn = map.hour.number(.LandCombatSides, 
 priv const SIDE_FLAGS: map.hour.ByteColumn = map.hour.bytes(.LandCombatSides, "flags")
 priv const FIRST_DEFENDERS: map.hour.ByteColumn = map.hour.bytes(.LandCombatSides, "defender_primary")
 priv const OTHER_DEFENDERS: map.hour.ByteColumn = map.hour.bytes(.LandCombatSides, "defender_secondary")
-priv const BONUSES: [AmountColumn; 2] = [amount(.LandCombatDetails, "attacker_bonus"), amount(.LandCombatDetails, "defender_bonus")]
-priv const BATTLE_SIDES: map.hour.ByteColumn = map.hour.bytes(.LandCombatDetails, "sides")
-priv const FIGHTER_DIVISION: map.hour.NumberColumn = map.hour.number(.LandCombatDivisions, "division")
-priv const FIGHTER_SCALES: [AmountColumn; 4] = [amount(.LandCombatDivisions, "scales[0]"), amount(.LandCombatDivisions, "scales[1]"), amount(.LandCombatDivisions, "scales[2]"), amount(.LandCombatDivisions, "scales[3]")]
-priv const FIGHTER_VALUES: map.hour.ByteColumn = map.hour.bytes(.LandCombatDivisions, "own")
-priv const STRENGTH_LEFT: AmountColumn = amount(.Divisions, "hit_points")
 priv const ORGANISATION_LEFT: AmountColumn = amount(.Divisions, "organisation")
-priv const SHOWN_MAXIMA: [AmountColumn; 2] = [amount(.DivisionPanelStats, "status_maxima[0]"), amount(.DivisionPanelStats, "status_maxima[1]")]
-/// The words of the panel that a fighter's values are joined from, by their numbers there (`LandCombatMemberValues.joined_of`).
-priv const PANEL_WORDS: [(u64, AmountColumn); 12] = [
-    (0, amount(.DivisionPanelStats, "panel_stats[0]")), (1, amount(.DivisionPanelStats, "panel_stats[1]")), (3, amount(.DivisionPanelStats, "panel_stats[3]"))
-    (9, amount(.DivisionPanelStats, "panel_stats[9]")), (10, amount(.DivisionPanelStats, "panel_stats[10]")), (11, amount(.DivisionPanelStats, "panel_stats[11]"))
-    (12, amount(.DivisionPanelStats, "panel_stats[12]")), (13, amount(.DivisionPanelStats, "panel_stats[13]")), (14, amount(.DivisionPanelStats, "panel_stats[14]"))
-    (15, amount(.DivisionPanelStats, "panel_stats[15]")), (20, amount(.DivisionPanelStats, "panel_stats[20]")), (21, amount(.DivisionPanelStats, "panel_stats[21]"))
-]
-priv const UNIT_NAMING: map.hour.ByteColumn = map.hour.bytes(.DivisionStatus, "naming")
-priv const UNIT_MOVEMENT: map.hour.ByteColumn = map.hour.bytes(.DivisionStatus, "movement_stats")
-priv const UNIT_FACTOR: AmountColumn = amount(.DivisionStatus, "strength_factor")
+priv const COLOUR: map.hour.NumberColumn = map.hour.look(.Colour)
+/// Only which battles have a row there.
+priv const DETAILS: record.file.Column = record.file.Column { table: .Recorded(record.tables.Table.LandCombatDetails.id()), field: .Alive }
 priv const MAP_ENTITY: map.hour.NumberColumn = map.hour.number(.DivisionMovement, "map_entity")
-priv const FUEL: map.hour.NumberColumn = map.hour.number(.DivisionMovement, "fuel")
 /// The bits of a side's flags that say that ships fire into the battle.
 priv const BOMBARDMENT: u32 = 0x1800
 
@@ -110,8 +87,8 @@ priv const ATTACKER_REASONS: [str; 3] = [
 
 pub fn LandMarkers.nothing() -> LandMarkers {
     LandMarkers {
-        markers: [], gaps: [], battles: [], provenance: .Unindexed, room: [], rows: [], shown: [], around: [], attackers: [], defenders: [], fighters: [], primary: [], secondary: [], ways: []
-        of_divisions: RowMemo.new(), of_panels: RowMemo.new(), of_values: RowMemo.new(), of_status: RowMemo.new(), of_movement: RowMemo.new()
+        markers: [], gaps: [], battles: [], provenance: .Unindexed, room: [], rows: [], shown: [], around: [], attackers: [], defenders: [], primary: [], secondary: [], ways: []
+        of_divisions: RowMemo.new(), of_movement: RowMemo.new()
     }
 }
 
@@ -131,14 +108,10 @@ pub fn LandMarkers.build(mut out: LandMarkers, given: map.layers.run.LayerGiven)
 pub fn LandMarkers.reads() -> Vec<record.file.Column> {
     let columns: Vec<record.file.Column> = [
         map.hour.column(.CountryLinks, "canonical_slot"), BATTLE_PROVINCE.column, BATTLE_ATTACKERS.column, BATTLE_DEFENDERS.column, INDICATOR.column, SIDE_FLAGS.column, FIRST_ATTACKERS.column
-        FIRST_DEFENDERS.column, OTHER_DEFENDERS.column, BATTLE_SIDES.column, FIGHTER_DIVISION.column, FIGHTER_VALUES.column, DIVISION_PROVINCE.column, STRENGTH_LEFT.column.column
-        ORGANISATION_LEFT.column.column, UNIT_NAMING.column, UNIT_MOVEMENT.column, UNIT_FACTOR.column.column, MAP_ENTITY.column, FUEL.column, ORDINARY_WAY.column, ALTERNATE_WAY.column
+        FIRST_DEFENDERS.column, OTHER_DEFENDERS.column, COLOUR.column, DETAILS, DIVISION_PROVINCE.column, ORGANISATION_LEFT.column.column, MAP_ENTITY.column
+        ORDINARY_WAY.column, ALTERNATE_WAY.column
     ]
-    add_columns(mut columns, BONUSES)
-    add_columns(mut columns, FIGHTER_SCALES)
-    add_columns(mut columns, SHOWN_MAXIMA)
     add_columns(mut columns, MOVEMENT_COLUMNS)
-    for word in PANEL_WORDS { columns.push(word.1.column.column) }
     columns
 }
 
@@ -146,17 +119,13 @@ pub fn LandMarkers.reads() -> Vec<record.file.Column> {
 struct BattleTables {
     sides: Option<map.hour.TableAt>
     details: Option<map.hour.TableAt>
-    fighters: Option<map.hour.TableAt>
     divisions: Option<map.hour.TableAt>
-    panels: Option<map.hour.TableAt>
-    status: Option<map.hour.TableAt>
     movement: Option<map.hour.TableAt>
 }
 
 fn BattleTables.of(hour: map.hour.Hour) -> BattleTables from { hour } fails { map.hour.Withheld } {
     BattleTables {
-        sides: rows_there(hour, .LandCombatSides)?, details: rows_there(hour, .LandCombatDetails)?, fighters: rows_there(hour, .LandCombatDivisions)?, divisions: rows_there(hour, .Divisions)?
-        panels: rows_there(hour, .DivisionPanelStats)?, status: rows_there(hour, .DivisionStatus)?, movement: rows_there(hour, .DivisionMovement)?
+        sides: rows_there(hour, .LandCombatSides)?, details: rows_there(hour, .LandCombatDetails)?, divisions: rows_there(hour, .Divisions)?, movement: rows_there(hour, .DivisionMovement)?
     }
 }
 
@@ -180,7 +149,8 @@ fn LandMarkers.read(mut out: LandMarkers, hour: map.hour.Hour, engagements: map.
     if out.around.is_empty() { return }
     out.around.sort_by { a, b => a.battle.cmp(b.battle) }
     let tables = BattleTables.of(hour)?
-    let conditions = ConditionCells.of(tables)?
+    let organisation: Option<map.hour.Numbers> = if lent(tables.divisions) is .Some(own) { .Some(own.numbers(ORGANISATION_LEFT.column)?) } else { .None }
+    let colours = battles.numbers(COLOUR)?
     let (attackers, defenders) = (battles.bytes(BATTLE_ATTACKERS)?, battles.bytes(BATTLE_DEFENDERS)?)
     for at in 0..out.around.len() {
         let own = out.around[at]
@@ -189,7 +159,7 @@ fn LandMarkers.read(mut out: LandMarkers, hour: map.hour.Hour, engagements: map.
         out.defenders.clear()
         if attackers.value(own.row.to_u64(), mut out.room) is .Some(bytes) { push_all(bytes, mut out.attackers) }
         if defenders.value(own.row.to_u64(), mut out.room) is .Some(bytes) { push_all(bytes, mut out.defenders) }
-        let made = try out.marker_of(own, tables, conditions, engagements, vision, viewer, rules, ways, has_place)
+        let made = try out.marker_of(own, colours.value(own.row.to_u64()), tables, organisation, engagements, vision, viewer, rules, ways, has_place)
         match made {
             .Ok(marker) => if marker is .Some(icon) { out.markers.push(icon) }
             .Err(.Missing(cause)) => out.gaps.push(MarkerGap { battle: own.battle, cause })
@@ -208,7 +178,7 @@ priv fn cells_of(table: map.hour.TableAt, column: map.hour.ByteColumn) -> map.ho
 priv fn numbers_of(table: map.hour.TableAt, column: map.hour.NumberColumn) -> map.hour.Numbers from { table } fails { NoMarker } { table.numbers(column) catch { map.hour.Withheld { why } => fail .Refused(map.hour.Withheld { why }) } }
 
 /// The icon of a battle whose divisions are in `attackers` and `defenders` (Rust: `land_marker`). None for a battle that lacks a side.
-priv fn LandMarkers.marker_of(mut out: LandMarkers, own: BattleRow, tables: BattleTables, conditions: ConditionCells, engagements: map.reads.Engagements, vision: map.reads.Vision, viewer: map.reads.Viewer, rules: map.counters.base.LandBattleRules, ways: Option<view content.map.movement.MovementMap>, has_place: u32 -> bool) -> Option<LandMarker> fails { NoMarker } {
+priv fn LandMarkers.marker_of(mut out: LandMarkers, own: BattleRow, colour: Option<i64>, tables: BattleTables, organisation: Option<map.hour.Numbers>, engagements: map.reads.Engagements, vision: map.reads.Vision, viewer: map.reads.Viewer, rules: map.counters.base.LandBattleRules, ways: Option<view content.map.movement.MovementMap>, has_place: u32 -> bool) -> Option<LandMarker> fails { NoMarker } {
     let .Some(sides) = lent(tables.sides) else { fail .Missing(.NoSides) }
     let .Some(row) = row_with(sides, own.battle) else { fail .Missing(.NoSides) }
     let lists = cells_of(sides, FIRST_ATTACKERS)?
@@ -240,17 +210,15 @@ priv fn LandMarkers.marker_of(mut out: LandMarkers, own: BattleRow, tables: Batt
 
     // In the app's order: what the percentage lacks comes before what the colour lacks.
     let progress: Option<i64> = .None
-    let left = out.attackers_share(tables, conditions)
+    let left = share_of(out.attackers, out.defenders, tables, organisation, mut out.of_divisions)
     match left {
         .Ok(share) => progress = .Some((if defending { WHOLE - share } else { share }).wrapping_mul(10_000_000) / WHOLE)
         .Err(division) => out.gaps.push(MarkerGap { battle: own.battle, cause: .Progress(division) })
     }
-    let tint: Option<[f32; 4]> = .None
-    let scores = try out.scores(own.battle, tables, conditions, rules.scores)
-    match scores {
-        .Ok(rated) => tint = .Some(rules.tint(rated, defending))
-        .Err(.Missing(cause)) => out.gaps.push(MarkerGap { battle: own.battle, cause })
-        .Err(.Refused(refused)) => fail .Refused(refused.clone())
+    let tint: Option<[f32; 4]> = if colour is .Some(look) { rules.tint(look, defending) } else { .None }
+    if tint is .None {
+        let has_details = if lent(tables.details) is .Some(details) { row_with(details, own.battle) is .Some(_) } else { false }
+        out.gaps.push(MarkerGap { battle: own.battle, cause: if has_details { .Unrated } else { .NoDetails } })
     }
     let marks = cells_of(sides, SIDE_FLAGS)?
     let flags: [u32; 2] = nested<[u32; 2]>(marks, row, mut out.room) catch { _ => [0u32, 0u32] }
@@ -289,139 +257,12 @@ priv fn LandMarkers.first_attacker(mut out: LandMarkers, tables: BattleTables, w
 priv fn number_in(movement: map.hour.TableAt, lane: u64, row: u64) -> i64 fails { NoMarker } { numbers_of(movement, MOVEMENT_COLUMNS[lane].column)?.value(row) ?? 0 }
 
 /// The attackers' share of the organisation that is left, or the division of which nobody knows it.
-priv fn LandMarkers.attackers_share(mut out: LandMarkers, tables: BattleTables, conditions: ConditionCells) -> Result<i64, u64> { share_of(out.attackers, out.defenders, tables, conditions, mut out.of_divisions) }
-priv fn share_of(attackers: [u64], defenders: [u64], tables: BattleTables, conditions: ConditionCells, mut of_divisions: RowMemo) -> Result<i64, u64> { record.derive.combat.land_progress(attackers, defenders, { division => organisation_of(division, tables, conditions, mut of_divisions) }) }
+priv fn share_of(attackers: [u64], defenders: [u64], tables: BattleTables, organisation: Option<map.hour.Numbers>, mut of_divisions: RowMemo) -> Result<i64, u64> { record.derive.combat.land_progress(attackers, defenders, { division => organisation_of(division, tables, organisation, mut of_divisions) }) }
 
-priv fn organisation_of(division: u64, tables: BattleTables, conditions: ConditionCells, mut of_divisions: RowMemo) -> Option<i64> {
-    let .Some(organisation) = conditions.organisation else { return .None }
+priv fn organisation_of(division: u64, tables: BattleTables, organisation: Option<map.hour.Numbers>, mut of_divisions: RowMemo) -> Option<i64> {
+    let .Some(cells) = organisation else { return .None }
     let .Some(row) = of_divisions.find(lent(tables.divisions), division) else { return .None }
-    ORGANISATION_LEFT.value(organisation, row)
-}
-
-/// How the game rates the two sides (Rust: `Joins::tint` up to the scores).
-priv fn LandMarkers.scores(mut out: LandMarkers, battle: u64, tables: BattleTables, conditions: ConditionCells, rules: map.reads.combat.ScoreDefines) -> [i64; 2] fails { NoMarker } {
-    let .Some(details) = lent(tables.details) else { fail .Missing(.NoDetails) }
-    let .Some(row) = row_with(details, battle) else { fail .Missing(.NoDetails) }
-    let held = cells_of(details, BATTLE_SIDES)?
-    let sides: [record.tables.domains.land.LandCombatSideDetails; 2] = nested<[record.tables.domains.land.LandCombatSideDetails; 2]>(held, row, mut out.room) catch { _ => fail .Missing(.NoDetails) }
-    let bonuses: [i64; 2] = [0, 0]
-    for side in 0..2u64 { bonuses[side] = BONUSES[side].value(numbers_of(details, BONUSES[side].column)?, row) ?? 0 }
-    out.list_fighters(battle, tables)?
-    let rated: [map.reads.combat.ScoreSide; 2] = [
-        map.reads.combat.ScoreSide { committed: sides[0].committed, organisation_loss_sum: sides[0].organisation_loss_sum, organisation_loss_count: sides[0].organisation_loss_count, bonus: bonuses[0] }
-        map.reads.combat.ScoreSide { committed: sides[1].committed, organisation_loss_sum: sides[1].organisation_loss_sum, organisation_loss_count: sides[1].organisation_loss_count, bonus: bonuses[1] }
-    ]
-    let made = try rated_by(rated, out.attackers, out.defenders, rules, tables, conditions, mut out.fighters, mut out.of_values, mut out.of_status, mut out.of_movement, mut out.room, mut out.of_divisions, mut out.of_panels)
-    match made {
-        .Ok(pair) => pair
-        .Err(gap) => fail .Missing(.Score(gap))
-    }
-}
-/// The rooms come one by one, because the two questions change some of them while the lists of divisions are lent.
-priv fn rated_by(sides: [map.reads.combat.ScoreSide; 2], attackers: [u64], defenders: [u64], rules: map.reads.combat.ScoreDefines, tables: BattleTables, conditions: ConditionCells, mut fighters: Vec<FighterRow>, mut of_values: RowMemo, mut of_status: RowMemo, mut of_movement: RowMemo, mut room: Vec<u8>, mut of_divisions: RowMemo, mut of_panels: RowMemo) -> [i64; 2] fails { map.reads.combat.ScoreGap } {
-    map.reads.combat.side_scores(sides, [attackers, defenders], rules, { side, division => fighter_of(side, division, tables, mut fighters, mut of_values, mut of_status, mut of_movement, mut room) }, { division => condition_of(division, tables, conditions, mut of_divisions, mut of_panels) })?
-}
-
-/// The rows that a battle's divisions have there, in their order.
-priv fn LandMarkers.list_fighters(mut out: LandMarkers, battle: u64, tables: BattleTables) fails { NoMarker } {
-    out.fighters.clear()
-    let .Some(table) = lent(tables.fighters) else { return }
-    let .Some(rows) = table.rows() else { return }
-    let divisions = numbers_of(table, FIGHTER_DIVISION)?
-    // The key has the battle above the side's bit and the 32 bits of the place.
-    let place = map.reads.first_place(rows, record.file.Key { high: battle >> 31, low: battle << 33 })
-    while place < rows.len() {
-        let row = rows.by_key(place)
-        place += 1
-        let key = rows.key(row)
-        if key.high << 31 | key.low >> 33 != battle { break }
-        if !table.holds(row) { continue }
-        let .Some(division) = divisions.value(row) else { continue }
-        out.fighters.push(FighterRow { side: ((key.low >> 32) & 1).to_u8(), division: division.to_u64(), row: row.to_u32(), is_read: false, fighter: map.reads.combat.Fighter { stats: .None, scales: [0, 0, 0, 0] } })
-    }
-}
-
-/// What a committed division can do. Of two rows of one division the last counts. It is read once for a battle.
-priv fn fighter_of(side: u8, division: u64, tables: BattleTables, mut fighters: Vec<FighterRow>, mut of_panels: RowMemo, mut of_status: RowMemo, mut of_movement: RowMemo, mut room: Vec<u8>) -> Option<map.reads.combat.Fighter> {
-    let at = fighters.len()
-    while at > 0 && (fighters[at - 1].side != side || fighters[at - 1].division != division) { at -= 1 }
-    if at == 0 { return .None }
-    if !fighters[at - 1].is_read {
-        let row = fighters[at - 1].row.to_u64()
-        let fighter = map.reads.combat.Fighter { stats: .None, scales: [0, 0, 0, 0] }
-        if lent(tables.fighters) is .Some(own) {
-            for lane in 0..4u64 { fighter.scales[lane] = amount_in(own, FIGHTER_SCALES[lane], row) ?? 0 }
-            fighter.stats = stats_of(own, row, division, tables, mut of_panels, mut of_status, mut of_movement, mut room)
-        }
-        fighters[at - 1].fighter = fighter
-        fighters[at - 1].is_read = true
-    }
-    .Some(fighters[at - 1].fighter)
-}
-
-priv fn amount_in(table: map.hour.TableAt, column: AmountColumn, row: u64) -> Option<i64> {
-    let cells = table.numbers(column.column) catch { _ => return .None }
-    column.value(cells, row)
-}
-
-/// The five stats of a fighter that the estimate reads: its own, or those of the division's rows in the three other tables (Rust: `values_of`).
-priv fn stats_of(fighters: map.hour.TableAt, row: u64, division: u64, tables: BattleTables, mut of_panels: RowMemo, mut of_status: RowMemo, mut of_movement: RowMemo, mut room: Vec<u8>) -> Option<[i64; 5]> {
-    let cells = fighters.bytes(FIGHTER_VALUES) catch { _ => return .None }
-    let own: Option<record.tables.domains.land.LandCombatMemberValues> = nested<Option<record.tables.domains.land.LandCombatMemberValues>>(cells, row, mut room) catch { _ => .None }
-    if own is .Some(values) { return .Some(values.stat_values) }
-    let .Some(panel) = of_panels.find(lent(tables.panels), division) else { return .None }
-    let .Some(state) = of_status.find(lent(tables.status), division) else { return .None }
-    let .Some(moving) = of_movement.find(lent(tables.movement), division) else { return .None }
-    let (.Some(panels), .Some(status)) = (lent(tables.panels), lent(tables.status)) else { return .None }
-    let .Some(movement) = lent(tables.movement) else { return .None }
-    let fuels = movement.numbers(FUEL) catch { _ => return .None }
-    let fuel: record.rows.Recorded<Option<i64>> = if fuels.value(moving) is .Some(held) { .Value(.Some(held)) } else if fuels.state(moving) == .Missing { .Value(.None) } else { .NotRecorded }
-    // Without fuel no value is joined, so the texts of the name need not be read.
-    if !(fuel is .Value(.Some(_))) { return .None }
-    let factor = amount_in(status, UNIT_FACTOR, state)?
-    let stats: record.rows.Recorded<Option<record.tables.base.DivisionMovementStats>> = recorded_in(status, UNIT_MOVEMENT, state, mut room)
-    let naming: record.rows.Recorded<Option<record.tables.base.NameOperands>> = recorded_in(status, UNIT_NAMING, state, mut room)
-    let joined = record.tables.domains.land.LandCombatMemberValues.joined_of({ word => panel_word(panels, word, panel) }, naming, stats, factor, fuel)
-    if joined is .Some(values) { .Some(values.stat_values) } else { .None }
-}
-
-priv fn panel_word(panels: map.hour.TableAt, word: u64, row: u64) -> Option<i64> {
-    for own in PANEL_WORDS { if own.0 == word { return amount_in(panels, own.1, row) } }
-    .None
-}
-
-/// The cells that say how strong divisions are and can be, looked up once for all battles. None where the table is not there.
-@derive(Copy)
-struct ConditionCells {
-    strength: Option<map.hour.Numbers>
-    organisation: Option<map.hour.Numbers>
-    /// Of strength and of organisation: what the status told, and what the panel shows.
-    maxima: Option<[map.hour.Numbers; 2]>
-    words: Option<[map.hour.Numbers; 2]>
-}
-
-fn ConditionCells.of(tables: BattleTables) -> ConditionCells from { tables } fails { map.hour.Withheld } {
-    let cells = ConditionCells { strength: .None, organisation: .None, maxima: .None, words: .None }
-    if lent(tables.divisions) is .Some(own) {
-        cells.strength = .Some(own.numbers(STRENGTH_LEFT.column)?)
-        cells.organisation = .Some(own.numbers(ORGANISATION_LEFT.column)?)
-    }
-    if lent(tables.panels) is .Some(own) {
-        cells.maxima = .Some([own.numbers(SHOWN_MAXIMA[0].column)?, own.numbers(SHOWN_MAXIMA[1].column)?])
-        cells.words = .Some([own.numbers(PANEL_WORDS[0].1.column)?, own.numbers(PANEL_WORDS[1].1.column)?])
-    }
-    cells
-}
-
-/// How strong a division is, and how strong it can be.
-priv fn condition_of(division: u64, tables: BattleTables, conditions: ConditionCells, mut of_divisions: RowMemo, mut of_panels: RowMemo) -> Option<map.reads.combat.Condition> {
-    let (.Some(strength), .Some(organisation)) = (conditions.strength, conditions.organisation) else { return .None }
-    let .Some(row) = of_divisions.find(lent(tables.divisions), division) else { return .None }
-    let most: [Option<i64>; 2] = [.None, .None]
-    if conditions.maxima is .Some(maxima) && conditions.words is .Some(words) && of_panels.find(lent(tables.panels), division) is .Some(panel) {
-        for at in 0..2u64 { most[at] = record.tables.domains.land.DivisionPanelStatsRow.shown_maximum(SHOWN_MAXIMA[at].value(maxima[at], panel), PANEL_WORDS[at].1.value(words[at], panel)) }
-    }
-    .Some(map.reads.combat.Condition { strength: STRENGTH_LEFT.value(strength, row)?, max_strength: most[0], organisation: ORGANISATION_LEFT.value(organisation, row)?, max_organisation: most[1] })
+    ORGANISATION_LEFT.value(cells, row)
 }
 
 /// What icons lack, each cause with the battles that it is about, in the app's words and order (Rust: `LandMarkers.gaps`). For the report.
@@ -460,17 +301,8 @@ priv fn MarkerCause.words(cause: MarkerCause, hour: map.hour.Hour) -> str {
         }
         .Progress(division) => "percentage shows '?' (progress): ${missing_row(hour, .Divisions, "division $division")}"
         .NoDetails => "plate and wedge omitted (survival estimate): ${missing_row(hour, .LandCombatDetails, "the combat")}"
-        .Score(gap) => "plate and wedge omitted (survival estimate): ${score_words(gap, hour)}"
+        .Unrated => "plate and wedge omitted (survival estimate): a row of its divisions is missing or was not read at this hour"
         .Kept(kept) => kept.limitation(record.derive.engaged.LAND_NO_HISTORY)
-    }
-}
-
-priv fn score_words(gap: map.reads.combat.ScoreGap, hour: map.hour.Hour) -> str {
-    match gap {
-        .Division(division) => missing_row(hour, .Divisions, "division $division")
-        .MaximumStrength(division) => missing_row(hour, .DivisionPanelStats, "committed division $division, whose maximum hit points the early damage estimate reads")
-        .Member { side, division } => missing_row(hour, .LandCombatDivisions, "committed division $division on side $side")
-        .Numbers { .. } => gap.reason()
     }
 }
 

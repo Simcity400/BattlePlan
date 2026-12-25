@@ -59,7 +59,6 @@ bitmapfonts = {
 	bitmapfont = { name = "m12_two" fontfiles = { "gfx/fonts/garamond_12" "gfx/fonts/m12_none" } color = 0xff336699 }
 }
 """
-# Windows name these files with the ending .lua, and the game opens the ones that end with .shader.
 SHADERS = {
     "gfx/FX/maskedflag.shader": lambda text: b"technique { this is no shader",
     "gfx/FX/buttonstate_onlydisable.shader": lambda text: b"Includes = { }\n",
@@ -80,7 +79,6 @@ def put(path, data):
 
 
 MADE = ("torn", "look", "shader", "skin", "arrow")
-# The mod of a stack is part of the recording, or only shown over it.
 SHOWN = MADE[1:]
 WINDOW = b"guiTypes = { containerWindowType = { name = m12_window size = { width = 90 height = 40 } iconType = { name = one spriteType = GFX_m12_frames } } }\n"
 
@@ -110,7 +108,6 @@ def broken_stacks(work, stacks, game):
         (user / "dlc_load.json").write_text(f'{{"enabled_mods":[{mods}],"disabled_dlcs":[]}}', encoding="utf-8")
 
 
-# Cases without an answer of the Rust app's.
 ALONE = ("load", "drag", "lost")
 SETS = ("missing ", "note ", "warning ")
 NOTED = ("fallback ", "unshown ")
@@ -181,9 +178,7 @@ def compare(theirs, ours, sets, most=6):
         differ += sum(((told[0] - told[1]) + (told[1] - told[0])).values())
         print("  other told", list((told[0] - told[1]))[:2], list((told[1] - told[0]))[:2])
     a, b = ([line for line in own if not line.startswith("told ")] for own in (a, b))
-    # When the Rust app last wrote each icon's window: in every picture without the room around it, else when its version changed.
     rested, padded, versions, written, clock, now = 0, True, {}, {}, "", ""
-    # In a scene of icons that are moved: how far away each sprite has been in the steps before, and which of them this line tells of.
     farthest, was, back, place = None, 0, 0, 0
     unmoved = 0
     for x, y in zip(a, b):

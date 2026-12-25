@@ -150,16 +150,15 @@ test "the icon of a battle stands between both sides and points from one to the 
     }
 }
 
-fn supplied(ratio: map.reads.counters.SupplyRatio, transfer: Option<bool>) -> map.reads.counters.Member { map.reads.counters.Member { supply_ratio: ratio, naval_transfer: transfer, ..map.reads.counters.Member.plain() } }
+fn supplied(supply: Option<map.reads.counters.SupplyFrame>, transfer: Option<bool>) -> map.reads.counters.Member { map.reads.counters.Member { supply, naval_transfer: transfer, ..map.reads.counters.Member.plain() } }
 
 test "why the sign for little supply is undecided" {
-    let limits = map.reads.counters.SupplyThresholds { very_low: 10, low: 20, show: 30 }
-    assert supply_gap([supplied(.Missing, .Some(false))], limits) == .NotRecorded
-    assert supply_gap([supplied(.Interval([5, 15]), .Some(false))], limits) == .Straddles
-    assert supply_gap([supplied(.Exact(5), .None)], limits) == .Transfer
+    assert supply_gap([supplied(.None, .Some(false))]) == .NotRecorded
+    assert supply_gap([supplied(.Some(.Uncertain), .Some(false))]) == .Straddles
+    assert supply_gap([supplied(.Some(.Frame(2)), .None)]) == .Transfer
     // Those on ships do not count, and behind one that surely is on land nobody is asked.
-    assert supply_gap([supplied(.Interval([5, 15]), .None), supplied(.Missing, .Some(true))], limits) == .Straddles
-    assert supply_gap([supplied(.Missing, .Some(false)), supplied(.Exact(5), .Some(false))], limits) == .Transfer
+    assert supply_gap([supplied(.Some(.Uncertain), .None), supplied(.None, .Some(true))]) == .Straddles
+    assert supply_gap([supplied(.None, .Some(false)), supplied(.Some(.Frame(2)), .Some(false))]) == .Transfer
 }
 
 priv const RULES: JoinRules = JoinRules { is_coarse: false, by_country: false, nato: false, splits_selected: false }

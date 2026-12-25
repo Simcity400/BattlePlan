@@ -613,7 +613,7 @@ priv fn Work.alpha(work: Work, reader: Reader, from: From, layers: content.layer
 }
 priv fn mask_of(image: content.image.Texture) -> Vec<map.gui.files.AlphaMask> {
     if image.format != .Rgba8 { return [] }
-    let texels = image.texels(image.mips[0][0])
+    let texels: [u8] = image.texels(image.mips[0][0])
     [map.gui.files.AlphaMask { width: image.width.to_i32(), transparent: Vec.from_fn(texels.len() / 4) { at => if texels[at * 4 + 3] == 0 { 1u8 } else { 0u8 } } }]
 }
 

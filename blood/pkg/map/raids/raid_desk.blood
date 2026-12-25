@@ -1,0 +1,290 @@
+/// What the cards of raids are told from: the hour, the rules, the names of what is raided and of the units that raid
+/// (crates/viewer-raids/src/map/raids/tooltips/{content,names,recorded}.rs, crates/viewer-raids/src/raid_target.rs).
+namespace map.raids
+
+/// Texts of a card, each with the key that it is counted by where it cannot be told.
+struct TipLine { name: str, text: Result<str, str> }
+fn add(mut lines: Vec<TipLine>, name: str, move text: Result<str, content.Refused>) { lines.push(TipLine { name: name.clone(), text: worded(move text) }) }
+fn add_lost(mut lines: Vec<TipLine>, name: str, why: str) { lines.push(TipLine { name: name.clone(), text: .Err(why.clone()) }) }
+
+/// The numbers of the rules that only the cards need. One that cannot be read costs the lines that need it.
+struct TipRules {
+    target: Result<TargetIntelRules, str>
+    prepare_days: Result<i32, str>
+    most_experience: Result<i64, str>
+    night: Result<i64, str>
+    /// Below which part a chance is bad, and below which it is neither good nor bad.
+    thresholds: Result<[i64; 2], str>
+}
+/// How much a country knows of a target from each source.
+@derive(Copy)
+struct TargetIntelRules { lanes: [i64; 4], network: i64, neighbour: i64, air: i64, decryption: i64, counter: i64, required: i64, code: script.texts.rules.CodeStrength }
+
+fn TipRules.read(defines: content.defines_values.Defines) -> TipRules {
+    let levels = try defines.fixed5_array("NAir", "AIR_WING_XP_LEVELS")
+    TipRules {
+        target: worded_file(try TargetIntelRules.read(defines)), prepare_days: worded_file(try defines.int32("NRaids", "BASE_DAYS_TO_PREPARE"))
+        most_experience: match levels { .Ok(list) => if list.is_empty() { .Err("AIR_WING_XP_LEVELS is empty") } else { .Ok(list[list.len() - 1]) }, .Err(failure) => .Err(failure.why.clone()) }
+        night: worded_file(try defines.fixed5("NAir", "DAY_NIGHT_COVERAGE_FACTOR")), thresholds: worded_file(try thresholds_of(defines))
+    }
+}
+priv fn thresholds_of(defines: content.defines_values.Defines) -> [i64; 2] fails { content.Failure } { [defines.fixed5("NRaids", "RAID_SUCCESS_MODIFIER_THRESHOLD_BAD")?, defines.fixed5("NRaids", "RAID_SUCCESS_MODIFIER_THRESHOLD_NEUTRAL")?] }
+fn worded_file<T>(move read: Result<T, content.Failure>) -> Result<T, str> { read.map_err({ move failure => failure.why }) }
+priv fn TargetIntelRules.read(defines: content.defines_values.Defines) -> TargetIntelRules fails { content.Failure } {
+    TargetIntelRules {
+        lanes: [
+            defines.fixed5("NRaids", "TARGET_INTEL_PER_CIVILIAN_INTEL_OVER_COUNTRY")?, defines.fixed5("NRaids", "TARGET_INTEL_PER_ARMY_INTEL_OVER_COUNTRY")?
+            defines.fixed5("NRaids", "TARGET_INTEL_PER_NAVY_INTEL_OVER_COUNTRY")?, defines.fixed5("NRaids", "TARGET_INTEL_PER_AIRFORCE_INTEL_OVER_COUNTRY")?
+        ]
+        network: defines.fixed5("NRaids", "TARGET_INTEL_PER_NETWORK_STRENGTH")?, neighbour: defines.fixed5("NRaids", "TARGET_INTEL_FROM_CONTROLLED_NEIGHBOUR_STATES")?, air: defines.fixed5("NRaids", "TARGET_INTEL_PER_AIR_SUPERIORITY")?
+        decryption: defines.fixed5("NRaids", "TARGET_INTEL_FROM_DECRYPTION")?, counter: defines.fixed5("NRaids", "TARGET_INTEL_PENALTY_PER_ENEMY_COUNTER_INTEL")?, required: defines.fixed5("NRaids", "TARGET_DETECTION_INTEL_TRESHOLD")?
+        code: script.texts.rules.CodeStrength.read(defines)?
+    }
+}
+
+/// One hour as a card of a raid looks at it. It holds only views: copy it freely.
+@derive(Copy)
+struct RaidDesk { desk: map.cards.Desk, hour: RaidHour, rules: view TipRules, ours: u32 }
+
+/// What changes while a card is written.
+struct RaidPen { e: script.triggers.Evaluator, voice: map.cards.Voice }
+
+fn RaidDesk.say(own: RaidDesk, key: str, arguments: [(str, content.texts.localisation.Argument)]) -> str fails { content.Refused } { own.desk.say(key, arguments)? }
+fn RaidDesk.plain(own: RaidDesk, key: str) -> str fails { content.Refused } { own.desk.say(key, [])? }
+fn RaidDesk.types(own: RaidDesk) -> [content.raids.RaidType] from { own } { own.hour.raids.catalog.types.view_of() }
+fn RaidDesk.type_name(own: RaidDesk, kind: content.raids.RaidType) -> str fails { content.Refused } { own.plain("raid_type_${kind.name}")? }
+/// The tag of a country in the hour. `absent` is what is told where the hour does not know it at all.
+fn RaidDesk.tag_of(own: RaidDesk, slot: u32, absent: str) -> str fails { content.Refused } {
+    let words = map.cards.CountryWord.read(own.desk.frame(), own.desk.texts(), slot)
+    let .Some(tag) = words.tag else { fail refused(absent) }
+    map.cards.lent(tag)?.to_owned()
+}
+fn RaidDesk.state_name(own: RaidDesk, state: u32) -> str fails { content.Refused } {
+    if own.hour.state_row(state) is .None { fail refused("target state is absent") }
+    own.desk.spoken()?.state_name(state)?
+}
+
+/// Whose state a province lies in now, by the number of the recording. 0: nobody's.
+priv fn RaidDesk.owner_at(own: RaidDesk, province: u32) -> u32 fails { content.Refused } {
+    let .Some(row) = own.hour.province_row(province) else { fail refused("raid target province $province is absent") }
+    if row.state == 0 { return 0 }
+    let .Some(state) = own.hour.state_row(row.state) else { fail refused("raid target state ${row.state} is absent") }
+    state.owner
+}
+/// The name of a province with victory points. The country that owns the state may have a name of its own for it.
+fn RaidDesk.victory_point(own: RaidDesk, mut pen: RaidPen, province: u32) -> Option<str> fails { content.Refused } {
+    let owner = own.owner_at(province)?
+    let slot: u32 = 0
+    if owner != 0 { slot = own.hour.given.world.slot(mut pen.e.notes, owner) ?? { fail refused("raid target state's owner $owner is unresolved") } }
+    let tag = map.cards.told(try record.derive.names.original_or_own_tag(own.desk.frame(), slot))?
+    let texts = own.desk.texts()
+    let keys = map.base.victory_point_keys(.Some(tag), province)
+    for at in 0..keys.len() {
+        // The country's own wording counts also where it may not be told.
+        let is_there = if at + 1 < keys.len() { texts.defines(keys[at]) } else { texts.get(keys[at]) is .Some(_) }
+        if !is_there { continue }
+        let name = own.plain(keys[at])?
+        return if name.is_empty() { .None } else { .Some(name) }
+    }
+    .None
+}
+/// The state of a target, or none for a raid that strikes none.
+fn RaidDesk.state_of(own: RaidDesk, scope: record.tables.domains.projects.RaidScope) -> Option<u32> fails { content.Refused } {
+    scope.state_with<content.Refused>({ province =>
+        let .Some(row) = own.hour.province_row(province) else { fail refused("raid target province $province is absent") }
+        row.state
+    })?
+}
+fn RaidDesk.location(own: RaidDesk, mut pen: RaidPen, scope: record.tables.domains.projects.RaidScope) -> str fails { content.Refused } {
+    let province = if scope.province != 0 { scope.province } else { scope.leader_province }
+    if province != 0 { if own.victory_point(mut pen, province)? is .Some(name) { return name } }
+    if own.state_of(scope)? is .Some(state) { own.state_name(state)? } else { "no_target_name" }
+}
+/// What is raided, in the words of the kind of raid if it has some.
+fn RaidDesk.target_name(own: RaidDesk, mut pen: RaidPen, scope: record.tables.domains.projects.RaidScope, kind: Option<view content.raids.RaidType>) -> str fails { content.Refused } {
+    let location = own.location(mut pen, scope)?
+    if kind is .Some(raid) {
+        if raid.tooltip.refused is .Some(why) { fail refused(why) }
+        if !raid.tooltip.target_loc_key.is_empty() && own.desk.texts().get(raid.tooltip.target_loc_key) is .Some(_) { return own.say(raid.tooltip.target_loc_key, [("LOCATION", .Text(location.clone()))])? }
+    }
+    if scope.building_type != 0 {
+        let what = own.plain(own.hour.name_of_building(mut pen.e, scope.building_type)?)?
+        return own.say("RAID_TARGET_NAME", [("WHAT", .Text(what)), ("LOCATION", .Text(location.clone()))])?
+    }
+    let province = if scope.province != 0 { scope.province } else { scope.leader_province }
+    if province == 0 { return location }
+    if own.victory_point(mut pen, province)? is .Some(_) { return own.say("raid_target_name_victory_point", [("VICTORY_POINT", .Text(location.clone()))])? }
+    let .Some(ground) = movement_of(own.desk.basis()) else { fail refused("province movement content unavailable") }
+    let .Some(terrain) = ground.terrain(province) else { fail refused("target province terrain unavailable") }
+    let categories = own.desk.basis().terrain.categories.view_of()
+    if terrain.index < 1 { fail refused("target province has null terrain") }
+    if terrain.index.to_u64() > categories.len() { fail refused("target terrain ordinal absent") }
+    let key = std.text.from_utf8_slice(categories[terrain.index.to_u64() - 1].name) catch { std.Malformed { .. } => fail refused("the name of a kind of terrain is not UTF-8") }
+    let name = own.plain(key)?
+    own.say("PROV_TOOLTIP_LOCATION_STATE", [("TERRAIN", .Text(name)), ("NAME", .Text(location))])?
+}
+
+/// The numbers that the recording keeps for the texts of one raid, or for a kind of raid where `key` is `operands.definition_key`.
+struct Operands { rows: Vec<record.tables.domains.projects.RaidTooltipOperandRow> }
+fn RaidDesk.operands(own: RaidDesk, key: u64) -> Operands fails { content.Refused } {
+    let first = record.file.Key { high: key >> 32, low: key << 32 }
+    Operands { rows: map.cards.told(try own.desk.frame().between(first, record.file.Key { high: first.high, low: first.low | 0xffff_ffff }))? }
+}
+fn Operands.one(own: Operands, kind: u32, key: u32) -> Option<i64> { if own.rows.find_index({ row => row.kind == kind && row.key == key }) is .Some(at) { .Some(own.rows[at].raw) } else { .None } }
+fn reference_of(raid: record.tables.domains.projects.RaidRow) -> u64 { raid.id.to_u64() << 32 | raid.reference_type.to_u64() }
+
+/// The names that belong to a raid.
+struct RaidNames { held: Operands, raid: view record.tables.domains.projects.RaidRow }
+fn RaidDesk.names_of(own: RaidDesk, raid: record.tables.domains.projects.RaidRow) -> RaidNames from { raid } fails { content.Refused } {
+    let held = own.operands(reference_of(raid))?
+    if held.rows.any({ row => row.kind == game.values.raids.operands.UNREADABLE }) { fail refused("raid operands were unreadable when recorded") }
+    let names = RaidNames { held, raid }
+    if names.value(game.values.raids.operands.REFERENCES, 0)?.to_u64() != raid.unit || names.value(game.values.raids.operands.REFERENCES, 1)?.to_u64() != raid.air_wing { fail refused("raid naming reference differs from recorded raid") }
+    names
+}
+fn RaidNames.value(own: RaidNames, kind: u32, key: u32) -> i64 fails { content.Refused } { map.cards.present(own.held.one(kind, key), "raid naming operand $kind:${record.derive.hex(key.to_u64())} absent")? }
+/// A text that is kept in eights of its bytes, behind a row with its length.
+fn RaidNames.bytes(own: RaidNames, kind: u32) -> Option<Vec<u8>> fails { content.Refused } {
+    let length: Option<i64> = .None
+    for row in own.held.rows {
+        if row.kind != kind || row.key != std.u32.MAX { continue }
+        if length is .Some(_) { fail refused("raid name length operand is duplicated") }
+        length = .Some(row.raw)
+    }
+    let .Some(told) = length else { return .None }
+    if told < 0 { fail refused("raid name length invalid") }
+    let (count, chunks) = (told.to_u64(), told.to_u64() / 8 + (if told % 8 != 0 { 1 } else { 0 }))
+    if chunks > own.held.rows.len() { fail refused("raid name byte chunks were not recorded in full") }
+    let out: Vec<u8> = Vec.with_capacity(count)
+    let next: u64 = 0
+    for row in own.held.rows {
+        if row.kind != kind || row.key == std.u32.MAX { continue }
+        if next >= chunks || row.key.to_u64() != next { fail refused("raid name byte chunks are duplicate, extra or out of order") }
+        for at in 0..std.num.min(count - out.len(), 8) { out.push((row.raw.to_u64() >> (8 * at)).to_u8()) }
+        next += 1
+    }
+    if out.len() != count { fail refused("raid name byte chunks were not recorded in full") }
+    .Some(out)
+}
+fn RaidNames.string(own: RaidNames, kind: u32) -> Option<str> fails { content.Refused } {
+    let .Some(bytes) = own.bytes(kind)? else { return .None }
+    .Some(std.text.from_utf8_slice(bytes) catch { std.Malformed { .. } => fail refused("a raid name is not UTF-8") })
+}
+/// The name that the game gives a unit out of a list, or that a player gave it.
+priv fn RaidNames.member(own: RaidNames, words: RaidDesk, scalar: u32, group: u32, custom: u32, expected: i64) -> str fails { content.Refused } {
+    if own.string(custom)? is .Some(text) { return text }
+    if own.value(scalar, game.values.raids.operands.NAME_MEMBER_PROGRAMMATIC)? != 0 && own.value(scalar, game.values.raids.operands.NAME_MEMBER_OVERRIDE_NAME_LENGTH)? != 0 { fail refused("programmatic unit name has no retained localisation provenance") }
+    if own.value(scalar, game.values.raids.operands.NAME_MEMBER_TYPE)? != expected { fail refused("unsupported name-group member type for naming family $scalar") }
+    let key = map.cards.present(own.string(group)?, "name uses generated fallback without retained choice provenance")?
+    let (order, ordered) = (own.value(scalar, game.values.raids.operands.NAME_MEMBER_ORDER)?.to_i32(), own.value(scalar, game.values.raids.operands.NAME_MEMBER_ORDERED)? != 0)
+    words.name_out_of(key, order, ordered)?
+}
+/// A name out of one of the game's lists.
+fn RaidDesk.name_out_of(own: RaidDesk, group: str, order: i32, ordered: bool) -> str fails { content.Refused } {
+    let lists: view content.texts.division_names.Database = map.cards.lent(own.desk.cards.division_names)?
+    lists.resolve_any(group, order, ordered) catch { unresolved => fail refused("name group $group: ${unresolved.why()}") }
+}
+/// Why the game's memory gave no name, by the number that the recorder left.
+priv fn read_error(code: i64) -> str { if game.values.raids.operands.NameReadError.from_code(code) is .Some(error) { error.reason().clone() } else { "code $code" } }
+
+/// The unit that is to raid, in the words of the game.
+fn RaidNames.description(own: RaidNames, words: RaidDesk) -> str fails { content.Refused } {
+    let name = own.unit(words)?
+    words.say("raid_inst_unit_desc", [("NAME", .Text(name))])?
+}
+priv fn RaidNames.unit(own: RaidNames, words: RaidDesk) -> str fails { content.Refused } {
+    let frame = words.desk.frame()
+    if own.value(game.values.raids.operands.NAME, game.values.raids.operands.ARMY_RESOLVED)? != 0 {
+        if own.raid.unit != 0 && frame.is_complete(.DivisionStatus) {
+            let read: Option<record.tables.domains.land.DivisionStatusRow> = map.cards.told(try frame.find_by(own.raid.unit))?
+            if read is .Some(status) && !(status.name is .NotRecorded) { return script.texts.units.army_name(status.division, status.name, status.naming, words.desk.words(), .None)? }
+        }
+        return own.member(words, game.values.raids.operands.NAME, game.values.raids.operands.NAME_GROUP, game.values.raids.operands.CUSTOM_NAME, 0)?
+    }
+    if own.value(game.values.raids.operands.NAME, game.values.raids.operands.WING_RESOLVED)? == 0 { return "" }
+    if frame.is_complete(.AirWings) {
+        let read: Option<record.tables.domains.air.AirWingRow> = map.cards.told(try frame.find_by(own.raid.air_wing))?
+        if read is .Some(wing) && wing.name is .Value(held) {
+            let .Some(bytes) = held else { fail refused("AirWings stored wing name unavailable: guarded read or name arena refusal") }
+            return words.desk.stored(bytes, "raid wing name")?
+        }
+    }
+    if own.held.one(game.values.raids.operands.WING_NAME, std.u32.MAX) is .Some(code) && code < 0 { fail refused("raid wing name was not recorded: ${read_error(code)}") }
+    let kept = own.bytes(game.values.raids.operands.WING_NAME) catch { refusal => fail refused("raid wing name was not recorded: ${refusal.why}") }
+    let bytes = map.cards.present(kept, "raid wing name was not recorded")?
+    words.desk.stored(bytes, "raid wing name")?
+}
+/// The name of the ship from which the raid starts.
+fn RaidNames.source(own: RaidNames, words: RaidDesk) -> str fails { content.Refused } {
+    let ship = own.raid.source_ship_reference_id.to_u64() << 32 | own.raid.source_ship_reference_type.to_u64()
+    if own.value(game.values.raids.operands.REFERENCES, 2)?.to_u64() != ship { fail refused("source ship name reference differs from raid") }
+    if own.value(game.values.raids.operands.NAME, game.values.raids.operands.SOURCE_SHIP_RESOLVED)? == 0 { return "" }
+    if own.held.one(game.values.raids.operands.SOURCE_CACHED_NAME, std.u32.MAX) is .Some(code) && code < 0 { return own.rebuilt(words, "raid source ship retained display name was not recorded: ${read_error(code)}")? }
+    let kept = own.bytes(game.values.raids.operands.SOURCE_CACHED_NAME) catch { refusal => return own.rebuilt(words, "raid source ship retained display name: ${refusal.why}")? }
+    let .Some(cached) = kept else { return own.source_member(words)? }
+    let is_literal = false
+    if own.value(game.values.raids.operands.SOURCE_NAME, game.values.raids.operands.NAME_MEMBER_PROGRAMMATIC)? == 0 { if own.string(game.values.raids.operands.SOURCE_CUSTOM_NAME)? is .Some(custom) { is_literal = std.bytes.of_str(custom) == cached } }
+    if is_literal { return std.text.from_utf8_slice(cached) catch { std.Malformed { .. } => fail refused("raid source ship name is not UTF-8") } }
+    words.desk.stored(cached, "raid source ship name") catch { refusal => own.rebuilt(words, refusal.why)? }
+}
+priv fn RaidNames.source_member(own: RaidNames, words: RaidDesk) -> str fails { content.Refused } { own.member(words, game.values.raids.operands.SOURCE_NAME, game.values.raids.operands.SOURCE_NAME_GROUP, game.values.raids.operands.SOURCE_CUSTOM_NAME, 1)? }
+/// The name put together anew, where the one that the game had is not there.
+priv fn RaidNames.rebuilt(own: RaidNames, words: RaidDesk, why: str) -> str fails { content.Refused } { own.source_member(words) catch { refusal => fail refused("$why; its naming operands: ${refusal.why}") } }
+
+/// The scopes of a raid's condition as its texts see them.
+fn graph_of(scopes: script.triggers.Scopes) -> script.triggers.EventScopes {
+    if scopes.prev is .Some(_) || scopes.this != scopes.root || scopes.unknown != script.triggers.UnknownLinks.default() { return script.triggers.EventScopes.standing(scopes) }
+    let own = script.triggers.EventScope.of(object_of(scopes.this))
+    let graph = script.triggers.EventScopes.empty()
+    if scopes.r#from is .Some(other) {
+        own.r#from = .Scope(1)
+        graph = script.triggers.EventScopes.new([own, script.triggers.EventScope.of(object_of(other))])
+    } else { graph = script.triggers.EventScopes.new([own]) }
+    graph.target_state = scopes.target_state
+    graph.target_province = scopes.target_province
+    graph.target_leader = scopes.target_leader
+    graph
+}
+fn object_of(scope: script.triggers.Scope) -> script.triggers.EventObject {
+    match scope {
+        .Country(slot) => .Country(slot)
+        .State(id) => .State(id)
+        .Province(id) => .Province(id)
+        .Leader(reference) => .UnitLeader(reference)
+        .CountryLeader { country, leader } => .CountryUnitLeader { country, leader }
+        .Character(id) => .Character(id)
+        .IndustrialOrganisation(reference) => .IndustrialOrganisation(reference)
+        .Project { owner, id } => .Project { owner, id }
+        .Raid(reference) => .Raid(reference)
+        .Unit(reference) => .Unit(reference)
+        .Combat => .Combat
+    }
+}
+/// A text of the game with what stands in its brackets, as somebody in these scopes reads it.
+fn RaidDesk.scoped(own: RaidDesk, mut pen: RaidPen, key: str, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
+    let text = own.plain(key)?
+    if !text.contains("[") { return text }
+    own.desk.spoken()?.expand_in(mut pen.voice.speaker, text, graph_of(scopes))?
+}
+
+/// The name of a special project, in the wording of the country that works on it.
+fn RaidDesk.project_name(own: RaidDesk, mut pen: RaidPen, name: str, country: u32) -> str fails { content.Refused } {
+    let read = own.desk.given.facts.projects()
+    if read is .Err(why) { fail refused(why) }
+    let .Ok(catalog) = read else { return "" }
+    if catalog.unsettled is .Some(why) { fail refused("special project catalog: $why") }
+    let spelled: Option<str> = .None
+    if catalog.projects.contains(name) { spelled = .Some(name.clone()) } else { catalog.projects.for_each { key, _ => if spelled is .None && std.text.eq_ignore_ascii_case(key, name) { spelled = .Some(key.clone()) } } }
+    let .Some(plain) = spelled else { fail refused("special project $name has no content definition") }
+    let .Some(project) = catalog.projects.get_view(plain) else { fail refused("special project $name has no content definition") }
+    if project.refusal is .Some(why) { fail refused("special project $plain: $why") }
+    let key = if project.name is .Some(other) && !other.is_empty() { other.clone() } else { plain.clone() }
+    let literal = map.cards.present(own.hour.given.world.tag(mut pen.e.notes, country), "project country tag is absent")?
+    let tag = std.text.from_utf8_slice(literal) catch { std.Malformed { .. } => fail refused("project country tag is not UTF-8") }
+    let tagged = "${tag}_$key"
+    let shown = if own.desk.texts().defines(tagged) { tagged } else { key }
+    let scopes = script.triggers.Scopes.of(.Country(country))
+    let text = own.scoped(mut pen, shown, scopes)?
+    if shown == plain { return coloured("Y", text) }
+    "${coloured("Y", text)} (${own.scoped(mut pen, plain, scopes)?})"
+}

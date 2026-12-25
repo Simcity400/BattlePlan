@@ -1,0 +1,19 @@
+{
+ "about": "The wheel scrolls a table and not the page under it, a letter jumps to the row that begins so, and Ctrl+C copies the row",
+ "from": ["acceptance.rs tables_scroll_down_with_the_wheel_take_typeahead_letters_and_copy_on_ctrl_c"],
+ "recordings": {"campaign": "twenty-armies"},
+ "steps": [
+  {"pages": {"custom": [{"view": "army-size/table", "cell": ["0", 0, "1/2", 7], "options": {"top": {"Count": null}}}]}},
+  {"play": [{"opened": "$(campaign)"}, [2, "settle", 2, "settle", 2]], "points": true,
+   "so": [
+    "widget(it, 1).body == 'picture'",
+    "seen_rows = lambda seen: [part.name for part in parts(seen, 1, 'Row') if part.name and size(part.shown)[1] > 1]",
+    "seen_rows(it)[0] == 'Aldenmark'",
+    "tile = widget(it, 1).shown"]},
+  {"play": [{"opened": "$(campaign)"}, [2, "settle", 2, "settle", 2], {"wheel": ["$(middle(tile)[0])", "$(middle(tile)[1])", -120.0]}, 2, {"snapshot": "scrolled"}, {"wheel": {"x": "$(middle(tile)[0])", "y": "$(middle(tile)[1])", "dy": -2.0, "unit": "line"}}, 60, {"snapshot": "further"}, {"click": "$(at(tile, 0.15, 0.5))"}, 1, "settle", 1, {"key": "Home"}, 1, {"key": "J"}, 60, {"settled": "keyed"}, {"frames": {"count": 1, "dt": 1.5}}, {"text": "t"}, 60, {"settled": "typed"}, {"key": "ctrl+C"}, 2], "points": true,
+   "so": [
+    "seen_rows(scrolled)[0] != 'Aldenmark' and seen_rows(further)[0] != seen_rows(scrolled)[0]",
+    "widget(scrolled, 1).shown[1] == widget(further, 1).shown[1] == tile[1]",
+    "any('Jorviken' in name for name in seen_rows(keyed)) and any('Tarnhelm' in name for name in seen_rows(typed)) and 'Tarnhelm' in it.copied"]}
+ ]
+}

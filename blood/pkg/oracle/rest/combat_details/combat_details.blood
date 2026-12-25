@@ -1,0 +1,210 @@
+/// What the windows of combats are drawn from, on land and at sea.
+namespace oracle.rest.combat_details
+
+/// The tables that several groups ask for, made once. Their rows are the largest of all.
+struct Kept {
+    members: Result<Vec<record.tables.domains.land.LandCombatDivisionRow>, record.Invalid>
+    battles: Result<Vec<record.tables.domains.land.NavalCombatDetailsRow>, record.Invalid>
+    ships: Result<Vec<record.tables.domains.land.NavalCombatShipRow>, record.Invalid>
+}
+fn Kept.members(kept: Kept) -> [record.tables.domains.land.LandCombatDivisionRow] from { kept } fails { record.Invalid } { record.derive.kept(kept.members)?.view_of() }
+fn Kept.battles(kept: Kept) -> [record.tables.domains.land.NavalCombatDetailsRow] from { kept } fails { record.Invalid } { record.derive.kept(kept.battles)?.view_of() }
+fn Kept.ships(kept: Kept) -> [record.tables.domains.land.NavalCombatShipRow] from { kept } fails { record.Invalid } { record.derive.kept(kept.ships)?.view_of() }
+
+/// Eleven groups, each under the name of its table.
+pub fn compare(captured: oracle.Captured, save: content.save.Save, mut report: oracle.Report) {
+    let kept = Kept { members: try captured.frame.complete(), battles: try captured.frame.complete(), ships: try captured.frame.complete() }
+    let _ = report.attempt_table(.LandCombatDetails) { mut report => try compare_land(captured, save, mut report) }
+    let _ = report.attempt_table(.LandCombatDivisions) { mut report => try compare_divisions(captured, save, kept, mut report) }
+    let _ = report.attempt_table(.LandCombatModifiers) { mut report => try compare_modifiers(captured, save, mut report) }
+    let _ = report.attempt_table(.LandCombatDivisionModifiers) { mut report => try compare_division_modifiers(captured, save, kept, mut report) }
+    let _ = report.attempt_table(.LandCombatSides) { mut report => try compare_sides(captured, save, mut report) }
+    let _ = report.attempt_table(.NavalCombatDetails) { mut report => try compare_naval(captured, save, kept, mut report) }
+    let _ = report.attempt_table(.NavalCombatShips) { mut report => try compare_ships(captured, save, kept, mut report) }
+    let _ = report.attempt_table(.NavalCombatResultDetails) { mut report => try compare_results(captured, save, mut report) }
+    let _ = report.attempt_table(.NavalCombatAirBaseWingHandles) { mut report => try compare_base_wings(captured, kept, mut report) }
+    let _ = report.attempt_table(.NavalModifierTrees) { mut report => try check_naval_trees(captured, kept, mut report) }
+    let _ = report.attempt_table(.ReserveModifierTrees) { mut report => try check_reserve_trees(captured, kept, mut report) }
+}
+
+/// A text as the save has it: up to its first NUL. The rest is noted.
+fn projected(value: [u8], label: () -> str, mut report: oracle.Report) -> Vec<u8> {
+    let text = content.parser.c_string(value)
+    if text.len() < value.len() { report.limitation("text serialization stops at the first NUL; captured suffix bytes are not comparable", label()) }
+    text.to_vec()
+}
+fn check_text(label: str, actual: [u8], saved: [u8], mut report: oracle.Report) {
+    let text = projected(actual, { => label.clone() }, mut report)
+    report.check({ => label.clone() }, text.view_of(), saved)
+}
+/// The save leaves out an empty text.
+fn check_optional_text(label: str, actual: [u8], saved: Option<Vec<u8>>, mut report: oracle.Report) {
+    let text = projected(actual, { => label.clone() }, mut report)
+    let written: Option<Vec<u8>> = if actual.is_empty() { .None } else { .Some(text) }
+    report.check({ => label.clone() }, written, saved)
+}
+/// The save leaves out an amount that is not above zero.
+fn check_positive(label: str, actual: i64, saved: Option<content.parser.Decimal>, mut report: oracle.Report) {
+    if oracle.raw(saved) is .Some(expected) { report.check({ => label.clone() }, actual, expected) } else { report.check({ => "$label positive-field presence" }, actual > 0, false) }
+}
+/// The same for a whole number.
+fn check_positive_count(label: str, presence: str, actual: i32, saved: Option<i32>, mut report: oracle.Report) {
+    if saved is .Some(expected) { report.check({ => label.clone() }, actual, expected) } else { report.check({ => "$label $presence" }, actual > 0, false) }
+}
+/// The tag as the save writes it, also for nobody.
+fn written_tag(number: u32, countries: oracle.Countries) -> Vec<u8> fails { record.Invalid } { if countries.tag(number)? is .Some(tag) { tag.to_owned() } else { b"---".to_vec() } }
+/// The divisions on one side of a combat of the save.
+fn members_of(combat: content.save.units.LandCombat, side: u8) -> view Vec<u64> from { combat } { if side == 0 { combat.attackers } else { combat.defenders } }
+
+/// Trees of the chance that a reserve comes in, for the countries and commanders that have a reserve.
+priv fn check_reserve_trees(captured: oracle.Captured, kept: Kept, mut report: oracle.Report) fails { record.Invalid } {
+    let rows: Vec<record.tables.domains.world.ReserveModifierTreeRow> = captured.frame.complete()?
+    let divisions: Vec<record.tables.domains.land.DivisionRow> = captured.frame.complete()?
+    let countries: std.BTreeSet<u64> = std.BTreeSet.new()
+    let commanders: std.BTreeSet<(u8, u64)> = std.BTreeSet.new()
+    for row in kept.members()? {
+        if row.role != 2 { continue }
+        let .Some(at) = oracle.found(divisions.len(), { at => divisions[at].id }, row.division) else { fail oracle.invalid("reserve ${row.division} has no Divisions row") }
+        let owner = if divisions[at].expeditionary_owner.to_i32() > 0 { divisions[at].expeditionary_owner } else { divisions[at].roster_owner }
+        let _ = countries.insert(owner.to_u64())
+        if row.context.leader_modifier_kind != 0 { let _ = commanders.insert((row.context.leader_modifier_kind, row.commander)) }
+    }
+    let recorded: std.BTreeSet<u64> = std.BTreeSet.new()
+    for row in rows { if row.kind == 0 { let _ = recorded.insert(row.owner) } }
+    if recorded.to_vec_cloned() != countries.to_vec_cloned() { report.difference("ReserveModifierTrees countries", oracle.debugged(recorded), oracle.debugged(countries)) }
+    for row in rows { if row.kind != 0 && !commanders.contains((row.kind, row.owner)) { report.difference("ReserveModifierTrees kind ${row.kind} commander ${row.owner}", "present", "no reserve selects it") } }
+    report.limitation(
+        "Reserve reinforcement-rate trees and commander names are runtime modifier caches the save omits; a commander whose rate is zero has no row; compare them against matched native hovers",
+        "ReserveModifierTrees runtime trees"
+    )
+    report.compared("ReserveModifierTrees", rows.len())
+}
+
+/// Every tree of naval modifiers belongs to something in a battle that is being fought.
+priv fn check_naval_trees(captured: oracle.Captured, kept: Kept, mut report: oracle.Report) fails { record.Invalid } {
+    let rows: Vec<record.tables.base.NavalModifierTreeRow> = captured.frame.complete()?
+    let battles = kept.battles()?
+    let reached: std.BTreeSet<(u8, u64, u32)> = std.BTreeSet.new()
+    for battle in battles {
+        for side in 0..2u64 {
+            for source in 0..5u16 {
+                let .Some(own) = game.values.naval_modifier_trees.SideSource.from_ordinal(source) else { continue }
+                if record.tables.domains.land.side_source(battle.combat, battle.sides[side], battle.sides[1 - side], own) is .Some(owner) { let _ = reached.insert((owner.kind.number(), owner.id, owner.part)) }
+            }
+        }
+    }
+    for ship in kept.ships()? {
+        if ship.live_ship == 0 || (ship.state != 8 && !carries_planes(ship, battles)) { continue }
+        for source in ship.weapon_context.sources { if record.tables.domains.land.ship_source(ship.ship, ship.weapon_context, source) is .Some(owner) { let _ = reached.insert((owner.kind.number(), owner.id, owner.part)) } }
+    }
+    for row in rows { if !reached.contains((row.kind, row.owner, row.sub)) { report.difference("NavalModifierTrees kind ${row.kind} owner ${record.derive.hex(row.owner)} sub ${row.sub} reached by a live combat", false, true) } }
+    report.limitation("runtime modifier trees and their stored labels are not serialized in saves; battleplan-cli dev derived compares them with naval_tree_oracle samples", "NavalModifierTrees")
+    report.compared("NavalModifierTrees", rows.len())
+}
+/// Whether planes of the battle fly from the ship.
+priv fn carries_planes(ship: record.tables.domains.land.NavalCombatShipRow, battles: [record.tables.domains.land.NavalCombatDetailsRow]) -> bool {
+    let .Some(at) = oracle.found(battles.len(), { at => battles[at].combat }, ship.combat) else { return false }
+    if ship.side > 1 { return false }
+    let side: view record.tables.domains.land.NavalCombatSideDetails = battles[at].sides[ship.side.to_u64()]
+    side.planes.any({ plane =>
+        plane.source == 0 && plane.group_index != 0xffff_ffff && plane.variant != 0 && plane.carrier_state & 4 == 0 && plane.carrier_member_present != 0 && plane.carrier_slot >= 0 && plane.carrier_slot.to_u32() == ship.battle_slot
+    })
+}
+
+/// The wings on the bases from which planes fly into a battle.
+priv fn compare_base_wings(captured: oracle.Captured, kept: Kept, mut report: oracle.Report) fails { record.Invalid } {
+    let rows: Vec<record.tables.domains.land.NavalCombatAirBaseWingHandlesRow> = captured.frame.complete()?
+    let bases: Vec<record.tables.domains.air.AirBaseRow> = captured.frame.complete()?
+    let wings: Vec<record.tables.domains.air.AirWingRow> = captured.frame.complete()?
+    let referenced: std.BTreeSet<u64> = std.BTreeSet.new()
+    for battle in kept.battles()? {
+        for side in 0..2u64 {
+            for plane in battle.sides[side].planes {
+                let is_own = plane.efficiency.source == 2 || plane.efficiency.source == 3
+                if plane.source == 0 && plane.group_index != 0xffff_ffff && plane.flags[1] == 0 && is_own { let _ = referenced.insert(plane.air_base) }
+            }
+        }
+    }
+    for ship in kept.ships()? { if ship.live_ship != 0 && ship.weapon_context.air_base != 0 { let _ = referenced.insert(ship.weapon_context.air_base) } }
+    report.check_set("NavalCombatAirBaseWingHandles bases", oracle.numbers_of(rows.len(), { at => rows[at].base }), referenced)
+    for row in rows {
+        if oracle.found(bases.len(), { at => bases[at].id }, row.base).is_none() { report.difference("NavalCombatAirBaseWingHandles ${row.base}", "absent from AirBases", "an air base") }
+        for wing in row.wings { if oracle.found(wings.len(), { at => wings[at].id }, wing).is_none() { report.difference("NavalCombatAirBaseWingHandles ${row.base} wing $wing", "absent from AirWings", "an air wing") } }
+    }
+    report.compared("NavalCombatAirBaseWingHandles", rows.len())
+    report.limitation("the save keeps no dense air-base container order; only the joins are checked", "NavalCombatAirBaseWingHandles")
+}
+
+priv fn compare_sides(captured: oracle.Captured, save: content.save.Save, mut report: oracle.Report) fails { record.Invalid } {
+    // The key is the combat, so no row stands twice.
+    let rows: Vec<record.tables.domains.land.LandCombatSideRow> = captured.frame.complete()?
+    let countries = captured.countries()?
+    for row in rows {
+        if row.combat == 0 { fail oracle.invalid("LandCombatSides: null or duplicate combat handle") }
+        if !save.land_combats.contains(row.combat) {
+            report.difference("LandCombatSides ${row.combat}", "present", "absent")
+            continue
+        }
+        for number in row.attacker_primary { let _ = countries.tag(number)? }
+        for number in row.defender_primary { let _ = countries.tag(number)? }
+    }
+    note_absent(save, { id => oracle.found(rows.len(), { at => rows[at].combat }, id).is_some() }, "LandCombatSides", mut report)
+    report.compared("LandCombatSides", rows.len())
+    report.limitation(
+        "The text save serializes neither side's country sets, the indicator byte nor the flag words. The sets accumulate joining logical owners and survive ownership transfers; the save's current owners cannot certify membership. The census is compared and raw primary references are resolved; the full ordered raw lists, secondary sets and operands need a paused live-memory check.",
+        "LandCombatSides"
+    )
+}
+/// Tells the combats of the save that a table lacks.
+fn note_absent(save: content.save.Save, is_there: (u64) -> bool, table: str, mut report: oracle.Report) { save.land_combats.for_each { id, _ => if !is_there(id) { report.difference("$table $id", "absent", "present") } } }
+
+priv fn compare_modifiers(captured: oracle.Captured, save: content.save.Save, mut report: oracle.Report) fails { record.Invalid } {
+    // The key is the combat and the side, so no row stands twice.
+    let rows: Vec<record.tables.domains.land.LandCombatModifierRow> = captured.frame.complete()?
+    let seen: std.BTreeSet<(u64, u8)> = std.BTreeSet.new()
+    for row in rows {
+        if row.side > 1 { fail oracle.invalid("invalid land modifier side identity") }
+        let _ = seen.insert((row.combat, row.side))
+        if !save.land_combats.contains(row.combat) { fail oracle.invalid("land modifiers combat absent from save") }
+    }
+    save.land_combats.for_each { id, _ => for side in 0..2u8 { if !seen.contains((id, side)) { report.difference("LandCombatModifiers $id:$side", "absent", "present") } } }
+    report.compared("LandCombatModifiers", rows.len())
+    report.limitation("Border modifier, dig-in and terrain factors are runtime presentation inputs with no compared text-save counterpart", "LandCombatModifiers")
+}
+priv fn compare_division_modifiers(captured: oracle.Captured, save: content.save.Save, kept: Kept, mut report: oracle.Report) fails { record.Invalid } {
+    let rows: Vec<record.tables.domains.land.LandCombatDivisionModifierRow> = captured.frame.complete()?
+    let nobody: Vec<record.tables.domains.land.LandCombatDivisionRow> = []
+    let members = kept.members() ?? nobody.view_of()
+    let counts: std.BTreeMap<(u64, u8), u64> = std.BTreeMap.new()
+    for row in rows {
+        let .Some(saved) = save.land_combats.get_view(row.combat) else { fail oracle.invalid("land division modifiers combat absent from save") }
+        let expected = members_of(saved, row.side)
+        let known = counts.remove((row.combat, row.side)) ?? 0
+        counts.insert((row.combat, row.side), known + 1)
+        let ordinal = row.ordinal.to_u64()
+        let division: Option<u64> = if ordinal < expected.len() { .Some(expected[ordinal]) } else { .None }
+        report.check({ => "LandCombatDivisionModifiers ${row.combat}:${row.side}:${row.ordinal} member" }, row.division_in(members), division)
+    }
+    save.land_combats.for_each { id, combat => for side in 0..2u8 { report.check({ => "LandCombatDivisionModifiers $id:$side census" }, counts.get_cloned((id, side)) ?? 0, members_of(combat, side).len()) } }
+    report.compared("LandCombatDivisionModifiers", rows.len())
+    report.limitation(
+        "Native ordered modifier id/A/B entries are runtime presentation inputs with no compared text-save counterpart. Ordinary side icons have static explanations, not numeric percentage fields; no invented percentage is recorded. Battle-history modifier durations are a different data structure and are not substitutes for active modifier values",
+        "LandCombatDivisionModifiers"
+    )
+}
+
+test "what the save leaves out is not above zero" {
+    let report = oracle.Report.new(.None)
+    check_positive("a", 0, .None, mut report)
+    check_positive("a", 5, .None, mut report)
+    check_positive("b", 5, .Some(content.parser.Decimal { raw: 6, fractional_digits: 0, lexeme: b"6".to_vec() }), mut report)
+    check_positive_count("c", "presence", 1, .None, mut report)
+    assert report.scalar_checks == 4 && report.differences == ["a positive-field presence: replay true, save false", "b: replay 5, save 6", "c presence: replay true, save false"]
+}
+test "texts end at their first zero byte, and empty ones are left out" {
+    let report = oracle.Report.new(.None)
+    check_optional_text("a", b"", .None, mut report)
+    check_optional_text("a", b"x\x00y", .Some(b"x".to_vec()), mut report)
+    check_text("a", b"x", b"x", mut report)
+    assert report.differences.is_empty() && report.limitations.len() == 1 && report.scalar_checks == 3
+}

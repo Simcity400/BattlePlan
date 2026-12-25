@@ -156,6 +156,117 @@ test "needs that nobody proved are withheld, and cut ones refused" {
     }
 }
 
+const ARMOURY: str = "equipments = { made_family = { is_archetype = yes type = armor } made_tank = { is_archetype = yes type = armor family = made_family offensive_weapons = YES } made_tank_1 = { archetype = made_tank offensive_weapons = no } made_gun = { type = { infantry support } offensive_weapons = maybe } }"
+const GROUPS: str = "made_group = { equipment_type = { inner_group made_gun } } inner_group = { equipment_type = { made_tank } } by_category = { equipment_type = { made_both } } made_loop = { equipment_type = { made_ring } } made_ring = { equipment_type = { made_loop } }"
+priv fn armoury(folder: str) -> (content.names.equipment.Database, content.names.equipment.groups.Groups) needs { content.Reading } fails { content.Failure, std.sys.IoError } {
+    let mount = content.script.sample_mount(folder, [("common/units/equipment/made.txt", ARMOURY), ("common/equipment_groups/made.txt", GROUPS)])?
+    defer content.script.close_sample(move mount)
+    let database = content.names.equipment.read(mount.layers(), content.script.sample_names())?
+    let groups = content.names.equipment.groups.Groups.load(mount.layers())?
+    (database, groups)
+}
+/// The words of the made game with a category of two bits, infantry and armor.
+priv fn two_bit_words() -> content.script.Vocabulary fails { content.Refused } {
+    let words = content.script.sample_words()
+    let keywords = words.keyword_table()?.to_owned()
+    let registries = words.registry()?.to_owned()
+    let categories: Vec<(str, u64)> = [("infantry", 1), ("support", 2), ("armor", 4), ("made_both", 5)]
+    let auxiliary = content.script.sample_words().auxiliary
+    auxiliary.category_names = .Ok(categories)
+    content.script.Vocabulary.new(.Ok(keywords), .Ok(registries), .Ok(auxiliary), .Ok(exe.variables.VariableTables.empty()))
+}
+/// The names of the equipment for which the question holds.
+priv fn reached(database: content.names.equipment.Database, holds: (u64) -> bool fails E) -> str fails { E } {
+    let names: Vec<str> = []
+    for at in 0..database.equipment.len() { if holds(at)? { names.push(content.script.native.lossy(database.equipment[at].name)) } }
+    std.text.join(names, " ")
+}
+priv fn words_of(names: str) -> Vec<Vec<u8>> { [std.bytes.of_str(name) for name in names.split(" ")] }
+test "a bonus for a category needs all its bits, a limit to it needs one" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-names")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let (database, groups) = armoury(folder.path())?
+        let words = two_bit_words()?
+        let helped: Vec<str> = []
+        for name in ["MADE_TANK_1", "made_tank", "made_family", "armor", "made_both", "by_category", "made_group", "nothing"] { helped.push(reached(database, { at => database.selected(words, groups, name, at)? })?) }
+        let tanks = "made_family made_tank made_tank_1"
+        // A category that stands in a group is asked for one bit, as in a limit.
+        assert helped == ["made_tank_1", "made_tank made_tank_1", "$tanks", "$tanks", "", "$tanks made_gun", "made_tank made_tank_1 made_gun", ""]
+        let limited: Vec<str> = []
+        for names in ["made_both", "made_gun", "nothing inner_group", "nothing"] { limited.push(reached(database, { at => database.limited_to(words, groups, words_of(names), at)? })?) }
+        assert limited == ["$tanks made_gun", "made_gun", "made_tank made_tank_1", ""] && reached(database, { at => database.limited_to(words, groups, [], at)? })? == "$tanks made_gun"
+        // Groups that contain each other refuse, also where another name would do; a name that is found before any group is opened does not.
+        assert content.politics.why_not(try database.selected(words, groups, "made_loop", 0)).contains("made_loop -> made_ring -> made_loop contain each other")
+        assert content.politics.why_not(try database.limited_to(words, groups, words_of("made_family made_loop"), 0)).contains("contain each other") && database.selected(words, groups, "made_family", 0)?
+    }
+}
+test "whether weapons count as attacking is what the equipment itself says" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-names")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let (database, _) = armoury(folder.path())?
+        let told: Vec<Option<bool>> = []
+        for at in 0..database.equipment.len() { told.push(database.equipment[at].offensive_weapons) }
+        assert told == [.None, .Some(true), .Some(false), .Some(false)]
+    }
+}
+
+const HULLS: str = "equipments = { made_hull = { is_archetype = yes type = armor module_slots = { gun = { required = yes allowed_module_categories = { Guns } } radio = { allowed_module_categories = { Radios } } } default_modules = { gun = made_gun radio = made_radio } } made_hull_1 = { archetype = made_hull module_slots = inherit default_modules = { gun = Inherit radio = empty } } made_hull_2 = { archetype = made_hull parent = made_hull_1 module_slots = inherit default_modules = { gun = inherit } } made_alone = { module_slots = { gun = { required = yes } } default_modules = { gun = inherit } } }"
+const MODULES: str = "equipment_modules = { made_gun = { category = guns } made_radio = { category = radios } }"
+/// The parts that the equipment has from the start, and what the designer says if nothing else is chosen.
+priv fn fitted(database: content.names.equipment.Database, name: str) -> str fails { content.Refused } {
+    let .Some(own) = database.named(name) else { fail content.Refused { why: "no $name" } }
+    let parts: Vec<str> = []
+    for one in database.default_modules(own)? { parts.push("${content.script.native.lossy(one.0)}=${content.script.native.lossy(one.1)}") }
+    let valid = database.validate_modules(own, [])?
+    "${std.text.join(parts, " ")} | ${std.text.join(valid.failures, "; ")}"
+}
+priv fn hulls(folder: str) -> content.names.equipment.Database needs { content.Reading } fails { content.Failure, std.sys.IoError } {
+    let mount = content.script.sample_mount(folder, [("common/units/equipment/modules/made.txt", MODULES), ("common/units/equipment/made.txt", HULLS)])?
+    defer content.script.close_sample(move mount)
+    content.names.equipment.read(mount.layers(), content.script.sample_names())?
+}
+test "a default part that is inherited comes from further up, and an empty one is none" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-names")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let database = hulls(folder.path())?
+        database.complete()?
+        assert fitted(database, "made_hull")? == "gun=made_gun radio=made_radio | " && fitted(database, "made_hull_1")? == "gun=made_gun | "
+        assert fitted(database, "made_hull_2")? == "gun=made_gun | " && fitted(database, "made_alone")? == " | required slot gun is empty"
+    }
+}
+
+const ADMIRALS: str = "leader_traits = { made_admiral = { type = navy attack_skill_factor = 0.5 Maneuvering_Skill_Factor = 2 defense_skill_factor = 1 defense_skill_factor = low logistics_skill = 3 } }
+leader_attack_skills = { 1 = { cost = 100 type = navy modifier = { made_mod = 0.1 } building_module_modifier = { other_mod = 0.2 } building_module_modifier = { third_mod = 1 } } 2 = { type = navy } }"
+priv fn admirals(folder: str, more: str) -> content.names.unit_leader.Leaders needs { content.Reading } fails { content.Failure, content.Refused, std.sys.IoError } {
+    let mount = content.politics.made_game(folder, [("common/unit_leader/made.txt", "$ADMIRALS $more")])?
+    defer content.script.close_sample(move mount)
+    content.names.unit_leader.Leaders.load(mount.layers(), content.script.sample_names(), .None, { _ => .None })?
+}
+/// What a commander with this level of attack gives, in the field and from a headquarters: `-` where there is no such level, `!` where nobody knows.
+priv fn given(skills: content.names.unit_leader.skills.Skills, level: i32, category: i32) -> str {
+    let field = match (try skills.component_modifiers(.Attack, level, category)) { .Ok(own) => if own is .Some(modifiers) { content.politics.amounts(modifiers) } else { "-" }, .Err(_) => "!" }
+    let headquarters = if skills.headquarters_modifiers(.Attack, level, category) is .Some(modifiers) { content.politics.amounts(modifiers) } else { "-" }
+    "$field | $headquarters"
+}
+test "an admiral's traits draw new levels to a skill, and a level gives something else from a headquarters" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-names")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let known = admirals(folder.join("known")?, "")?
+        let .Some(effects) = known.traits.get("made_admiral") else { fail content.Refused { why: "no trait" } }
+        // What is no number is 0, also after one that was.
+        assert effects.skill_weights == [50_000, 0, 0, 0, 200_000, 0] && effects.skills == [0, 0, 3, 0, 0, 0] && effects.ignored.is_empty()
+        assert given(known.skills, 1, 2) == "made_mod=10000 | other_mod=20000 third_mod=100000" && given(known.skills, 2, 2) == " | "
+        assert given(known.skills, 1, 1) == "- | -" && given(known.skills, 3, 2) == "- | -" && given(known.skills, 1, -1) == "! | -"
+        // Behind a file that cannot be read to its end nobody knows a level.
+        let cut = admirals(folder.join("cut")?, "leader_traits = { made_cut = { gain_xp = { made_unread = { a = 1 } } } }")?
+        assert given(cut.skills, 1, 2) == "! | -"
+    }
+}
+
 const PEOPLE: str = "characters = { made_one = { name = One portraits = { army = { small = made_picture } } advisor = { slot = made_slot idea_token = Made_Idea cost = 100 } } made_two = { instance = { allowed = { } name = Two } instance = { allowed = { always = yes } name = Second } } }"
 const MORE: str = "characters = { made_one = { name = Other advisor = { slot = made_slot idea_token = made_idea cost = 200 } } }"
 /// A field behind the instances, where the game reads the character's end.

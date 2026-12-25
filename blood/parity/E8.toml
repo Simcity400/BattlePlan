@@ -19,4 +19,4 @@ case = "made"
 line = "`combat log group unreadable` where Rust says `combat log group vtable mismatch` or `reference is not an orders group`"
 lines = 263
 reason = "ncombat_log_cmanager.rs:1171 compares the number of copied fields with a number of armies, although each army has two fields. So Rust judges an army whose log cannot be read by bytes that are not its own, and refuses it for them; ours says that the log is unreadable. Both refuse, and compare.py excuses these words alone (MISJUDGED)"
-approved = false
+approved = true

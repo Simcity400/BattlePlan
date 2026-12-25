@@ -1,0 +1,26 @@
+{
+ "about": "Every table of a real campaign in four widths: what a narrower one leaves out is only columns, those it keeps stand in the same order and its first one stays",
+ "from": [],
+ "recordings": {"campaign": "long8"},
+ "steps": [
+  {"check": [
+    "slug = lambda view: view.replace('/', '-')",
+    "file_of = lambda view: view.replace('/', '_').replace('-', '_')",
+    "tables = {}",
+    "heads = lambda drawn: [part.name for part in drawn.semantics if part.role == 'ColumnHeader']",
+    "within = lambda narrow, wide: [name for name in wide if name in narrow] == narrow"]},
+  {"for": "category", "in": "$(list(defaults.categories))", "do": [
+    {"fresh": "$(category)"},
+    {"check": ["views = [view for view in defaults.categories[category] if view != 'map/default']"]},
+    {"pages": "$({slug(view): [{'view': view, 'cell': ['0', 10 * at, wide, 10]} for at, wide in enumerate(('1/3', '1/2', '2/3', '1'))] for view in views})"},
+    {"play": [{"opened": "$(campaign)"}, {"resize": [1600, 1600]}, {"seek": 60801000}, [[2, "settle", 60]], "$*([step for view in views for step in ({'app': {'Pages': {'Show': slug(view)}}}, 2, 'settle', 2, 'settle', 2, {'snapshot': file_of(view)})])"], "points": true,
+     "so": [
+      "seen = {view: [heads(widget(read_json(f'{run}/{file_of(view)}.json'), at)) for at in (1, 2, 3, 4)] for view in views}",
+      "tables = {**tables, **{view: four for view, four in seen.items() if all(four)}}"]}]},
+  {"check": [
+    "len(tables) > 20",
+    "[view for view, four in tables.items() if not all(within(narrow, wide) for narrow, wide in zip(four, four[1:]))] == []",
+    "[view for view, four in tables.items() if len({heads_[0] for heads_ in four}) > 1] == []",
+    "any(len(four[0]) < len(four[3]) for four in tables.values())"]}
+ ]
+}

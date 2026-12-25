@@ -1,0 +1,183 @@
+/// Tells the writer everything that a recording holds, hour by hour.
+namespace parity_t1_made
+
+fn tell_all(container: record.file.Container, mut writer: record.write.Writer, path: str, groups: record.write.Grouping) needs { record.write.Writing } fails { Failed } {
+    let unpacker = container.unpacker()
+    let done = try {
+        tell_beside(container, mut writer, mut unpacker)?
+        for listed in container.runs {
+            let run = container.read_run(listed) catch { why => fail unread(why) }
+            tell_run(container, run, mut writer, mut unpacker)?
+        }
+        writer.commit() catch { why => fail refused(why) }
+        // As a recorder leaves a recording behind its last run: sections that are read together lie together.
+        let _ = writer.compact_end(path, groups, record.write.PIECES, writer.facts_end()) catch { why => fail refused(why) }
+    }
+    unpacker.close()
+    (move done)?
+}
+
+/// A table on its way from one file into the other.
+priv struct Table {
+    /// The hour in which the run got it.
+    from: i32
+    keys: Vec<record.file.Key>
+    /// How many rows the writer knows.
+    known: u64
+    columns: Vec<Column>
+    log: record.file.LogRows
+    amendments: Vec<record.file.Amendments>
+    /// The next row of the log, change of an older row, and standing.
+    row: u64
+    amendment: (u64, u64)
+    standing: u64
+}
+
+priv fn tell_run(container: record.file.Container, run: record.file.Run, mut writer: record.write.Writer, mut unpacker: record.file.Unpacker) needs { record.write.Writing } fails { Failed } {
+    let directory: view record.file.RunDirectory = run.directory
+    let at = writer.begin_run(directory.run, directory.start.clone()) catch { why => fail refused(why) }
+    for word in run.words { let _ = writer.runs[at].words.number(word) }
+    let tables: Vec<Table> = []
+    for table in directory.tables { tables.push(read_table(container, directory, table, mut unpacker) catch { why => fail unread(why) }) }
+    let places: Vec<record.write.TableAt> = []
+    for hour in directory.first..directory.through + 1 {
+        // Tables are numbered in the order in which they came, so one that is due brings those before it.
+        let due = places.len()
+        for number in places.len()..tables.len() { if tables[number].from <= hour { due = number + 1 } }
+        while places.len() < due { places.push(writer.declare(at, declared(directory.tables[places.len()])) catch { why => fail refused(why) }) }
+        for number in 0..places.len() {
+            let table: view record.file.TableDirectory = directory.tables[number]
+            match places[number] {
+                .State(place) => tell_state(table, mut tables[number], hour, hour == directory.through, mut writer.runs[at].states[place.to_u64()]) catch { why => fail refused(why) }
+                .Log(place) => tell_log(table, mut tables[number], hour, mut writer.runs[at].logs[place.to_u64()]) catch { why => fail refused(why) }
+            }
+            if hour == directory.first { writer.end_table(at, places[number], hour) catch { why => fail refused(why) } }
+        }
+        writer.end_hour(at, hour) catch { why => fail refused(why) }
+    }
+    writer.finish_run(directory.run, []) catch { why => fail refused(why) }
+}
+
+/// The declaration of a table, without what the other file holds of it.
+priv fn declared(table: record.file.TableDirectory) -> record.file.TableDirectory {
+    let columns: Vec<(record.file.Field, record.file.ColumnKind, u8)> = [(column.field, column.kind, column.class) for column in table.columns]
+    let own = record.write.table_of(table.table, table.shape, columns)
+    own.spatial = table.spatial
+    own.refresh = table.refresh
+    own.truncatable = table.truncatable
+    own.capture = table.capture
+    own.owner = table.owner
+    own
+}
+
+priv fn read_table(container: record.file.Container, directory: record.file.RunDirectory, table: record.file.TableDirectory, mut unpacker: record.file.Unpacker) -> Table needs { record.file.Reading } fails { record.file.Refused } {
+    let held = Table { from: directory.through, keys: [], known: 0, columns: [], log: record.file.LogRows { first_row: 0, born: [], keys: [], columns: [] }, amendments: [], row: 0, amendment: (0, 0), standing: 0 }
+    if !table.standings.is_empty() { held.from = std.num.min(held.from, table.standings[0].from) }
+    if table.shape == .Log {
+        for block in table.log_blocks {
+            let rows = container.log_rows(table, block, mut unpacker)?
+            if held.log.columns.is_empty() {
+                held.log = rows
+                continue
+            }
+            for hour in rows.born { held.log.born.push(hour) }
+            for key in rows.keys { held.log.keys.push(key) }
+            for column in 0..rows.columns.len() { held.log.columns[column].append(rows.columns[column])? }
+        }
+        for block in table.amendments { held.amendments.push(container.log_amendments(table, block, mut unpacker)?) }
+        if !held.log.born.is_empty() { held.from = std.num.min(held.from, held.log.born[0]) }
+        return held
+    }
+    let sections = container.sections([block.section.extent for block in table.key_blocks], mut unpacker)
+    held.keys = sections.keys(table.key_blocks)?
+    for column in table.columns {
+        for year in 0..column.years.len() + 1 {
+            let epochs = container.epochs_of_year(column, directory.first, year.to_u32(), mut unpacker)?
+            if !epochs.entries.is_empty() { held.from = std.num.min(held.from, epochs.entries[0].first) }
+        }
+        held.columns.push(Column.read(container, column, table.keys.to_u64(), directory.first, directory.through, mut unpacker)?)
+    }
+    held
+}
+
+priv const ALIVE: u64 = 0
+
+/// Tells the rows that came or left in an hour, then the cells that changed.
+priv fn tell_state(directory: record.file.TableDirectory, mut table: Table, hour: i32, is_last: bool, mut out: record.write.StateTable) fails { record.write.NotWritten } {
+    while table.standing < directory.standings.len() && directory.standings[table.standing].from <= hour {
+        out.stand(directory.standings[table.standing].standing)
+        table.standing += 1
+    }
+    let came: Vec<u32> = []
+    loop {
+        let .Some(change) = table.columns[ALIVE].take(hour) else { break }
+        if out.is_alive(change.row) { out.died(change.row)? }
+        if change.state == .Absent { continue }
+        table.know(change.row.to_u64(), mut out)?
+        let _ = out.born_to_fill(table.keys[change.row.to_u64()])?
+        table.known = std.num.max(table.known, change.row.to_u64() + 1)
+        came.push(change.row)
+    }
+    // A key without a row in any hour belongs to one that left in the hour in which it came.
+    if is_last { table.know(table.keys.len(), mut out)? }
+    for at in 1..table.columns.len() {
+        let rows = came.clone()
+        while table.columns[at].take(hour) is .Some(change) { rows.push(change.row) }
+        rows.sort()
+        rows.dedup()
+        for row in rows {
+            if !out.is_alive(row) { continue }
+            let cell = table.columns[at].cell(row)
+            match (table.columns[at].field, cell) {
+                (.Value(field), _) => out.set(row, field, cell)?
+                (.Read, .Number(was)) => out.set_read(row, was != 0)?
+                (.Slot, .Number(slot)) => out.set_slot(row, slot.to_u32())?
+                _ => ()
+            }
+        }
+    }
+}
+
+/// Numbers the keys before `row`, whose rows are not there now.
+priv fn Table.know(mut table: Table, row: u64, mut out: record.write.StateTable) fails { record.write.NotWritten } {
+    while table.known < row {
+        let made = out.born_to_fill(table.keys[table.known])?
+        out.died(made)?
+        table.known += 1
+    }
+}
+
+priv fn tell_log(directory: record.file.TableDirectory, mut table: Table, hour: i32, mut out: record.write.LogTable) fails { record.write.NotWritten } {
+    while table.standing < directory.standings.len() && directory.standings[table.standing].from <= hour {
+        out.stand(directory.standings[table.standing].standing)
+        table.standing += 1
+    }
+    while table.row < table.log.born.len() && table.log.born[table.row] <= hour {
+        tell_row(table.log, table.row, mut out)?
+        table.row += 1
+    }
+    while table.amendment.0 < table.amendments.len() {
+        let (block, at) = table.amendment
+        if at == table.amendments[block].hours.len() {
+            table.amendment = (block + 1, 0)
+            continue
+        }
+        if table.amendments[block].hours[at] > hour { break }
+        tell_amendment(directory, table.amendments[block], at, mut out)?
+        table.amendment = (block, at + 1)
+    }
+}
+
+priv fn tell_row(log: record.file.LogRows, row: u64, mut out: record.write.LogTable) fails { record.write.NotWritten } {
+    let cells: Vec<record.write.Cell> = Vec.with_capacity(log.columns.len())
+    for at in 0..log.columns.len() { cells.push(record.write.Cell.in_plane(log.columns[at], row)) }
+    let _ = out.born(log.born[row], log.keys[row], cells)?
+}
+
+priv fn tell_amendment(directory: record.file.TableDirectory, block: record.file.Amendments, at: u64, mut out: record.write.LogTable) fails { record.write.NotWritten } {
+    let field = block.columns[at]
+    // Changes of numbers lie in a plane that calls itself one of bytes.
+    let is_number = block.cells.state(at) == .Value && directory.columns[field].kind == .Number
+    let cell: record.write.Cell = if is_number { .Number(block.cells.numbers[at]) } else { record.write.Cell.in_plane(block.cells, at) }
+    out.amend(block.hours[at], block.rows[at], field.to_u16(), cell)?
+}

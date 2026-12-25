@@ -269,6 +269,7 @@ priv fn Database.load_field(mut database: Database, words: content.script.Vocabu
         }
         "default_modules" => if field.value.items() is .Some(items) { for item in items { database.equipment[at].set_default_module(item) } }
         "naval_dominance_factor" => database.equipment[at].naval_dominance_factor = .Some(content.names.equipment.design.number(field))
+        "offensive_weapons" => database.equipment[at].offensive_weapons = if field.value.scalar() is .Some(said) { .Some(content.parser.same_word(said, "yes")) } else { .None }
         _ => if stat_of(words, word) is .Some(stat) {
             if content.parser.script_fixed5(text) is .Some(value) {
                 database.equipment[at].stats[stat] = value

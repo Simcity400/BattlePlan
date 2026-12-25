@@ -1,0 +1,19 @@
+/// Our side of the comparison of unit K4: what the hooks of the change observers touch and tell, in made-up games and on a recorded day.
+Package {
+    name: "parity_k4"
+    entry: "parity_k4.main"
+    caps: [.Env, .Fs, .Clock, .Scheduler, .Stdio]
+    ffi: Ffi {
+        symbols: ["k4_*"]
+        windows: Link { c_sources: ["native/words.c"], c_flags: ["-std=c17", "-Wall", "-Wextra", "-Werror"] }
+        linux: Link { c_sources: ["native/words.c"], c_flags: ["-std=c17", "-Wall", "-Wextra", "-Werror"] }
+    }
+    deps: [
+        Dep { name: "collector", caps: [.Fs, .Clock, .Scheduler], allow_ffi: true }
+        Dep { name: "engine", caps: [.Fs, .Scheduler], allow_ffi: true }
+        Dep { name: "exe", caps: [.Fs, .Scheduler], allow_ffi: true }
+        Dep { name: "game" }
+        Dep { name: "record", caps: [.Fs, .Scheduler], allow_ffi: true }
+        Dep { name: "sys", allow_ffi: true }
+    ]
+}

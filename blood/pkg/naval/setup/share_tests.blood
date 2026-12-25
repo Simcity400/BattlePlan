@@ -1,0 +1,64 @@
+/// Codes against themselves and against texts that are no code. Whether they are the Rust app's own, byte for byte, is parity NS3's question.
+namespace naval.setup
+
+priv fn sample() -> Design {
+    let design = game.json.Serde.blank<Design>()
+    design.name = "Bismarck “II”"
+    design.hull = "ship_hull_heavy_3"
+    for slot in ["fixed_ship_battery_slot", "front_1_custom_slot", "rear_1_custom_slot"] { design.modules.insert(slot.clone(), "ship_heavy_battery_3") }
+    design
+}
+priv fn refusal(text: str) -> str needs { codec.zstd.Library } { match (try Shared.of_code(text)) { .Ok(_) => "", .Err(error) => error.text() } }
+
+test "letters stand for bytes and back" {
+    assert spelled([]) == "" && spelled([0xfb]) == "-w" && spelled([0xff, 0xff]) == "__8" && spelled(b"Man") == "TWFu" && spelled(b"Mans") == "TWFucw"
+    let bytes: Vec<u8> = []
+    for i in 0..200u64 {
+        assert unspelled(spelled(bytes)) == .Some(bytes.clone())
+        bytes.push((i * 73).to_u8())
+    }
+    assert unspelled("A") is .None && unspelled("AAAAA") is .None && unspelled("AA+A") is .None && unspelled("AA==") is .None && unspelled("é") is .None
+    // What is left over behind the last whole byte is not looked at.
+    assert unspelled("-x") == .Some([0xfb])
+    assert checksum([]) == 0x811c_9dc5 && checksum(b"a") == 0xe40c_292c && checksum(b"foobar") == 0xbf9c_f968
+}
+test "a code comes back, however it was broken into lines" {
+    provide { codec.zstd.Library } {
+        let design = sample()
+        let code = design.code()?
+        assert code.starts_with("BPN1.") && code == Shared.Design(design.clone()).code()?
+        assert Shared.of_code(code)? == .Design(design)
+        assert Shared.of_code("  ${code[..9]}\r\n\t${code[9..30]} \u{a0}${code[30..]}\n")? == .Design(sample())
+        let side = Side.usual()
+        side.gaps.push("nothing was seen")
+        assert Shared.of_code(side.code()?)? == .Fleet(side.clone()) && side.code()? == Shared.Fleet(side.clone()).code()?
+        let setup = Setup { name: "Denmark Strait", ..Setup.usual() }
+        assert Shared.of_code(setup.code()?)? == .Battle(setup.clone()) && setup.code()? == Shared.Battle(setup.clone()).code()?
+    }
+}
+test "what is no code, is newer or damaged is refused by name" {
+    let (none, newer, damaged) = ("this is not a BattlePlan naval code", "this code was made with a newer BattlePlan", "part of this code is missing or changed")
+    provide { codec.zstd.Library } {
+        let code = sample().code()?
+        for text in ["", "BPN1", "hello", "XPN1.AAAA", "bpn1.AAAA", ".BPN1"] { assert refusal(text) == none }
+        for text in ["BPN2.AAAA", "BPN.AAAA", "BPN10.AAAA"] { assert refusal(text) == newer }
+        for text in ["BPN1.", "BPN1.AAAA", "BPN1.AAAAA", "BPN1.!!!!", "BPN1.xZ0cgQ", "${code[..code.len() - 1]}", "${code[..20]}", "${code}.", "${code}AAAA"] { assert refusal(text) == damaged }
+        // Packed and signed as it has to be, and yet no battle.
+        for plain in ["", "{}", "{\"Fleet\":{}}", "{\"Battle\":3}"] {
+            let bytes: Vec<u8> = [0, 0, 0, 0]
+            pack(plain, mut bytes)?
+            let sum = checksum(bytes[4..])
+            for at in 0..4u32 { bytes[at.to_u64()] = (sum >> (at * 8)).to_u8() }
+            assert refusal("BPN1.${spelled(bytes)}") == damaged
+        }
+    }
+}
+test "more than four megabytes are refused, exactly so many are not" {
+    provide { codec.zstd.Library } {
+        for (count, fits) in [(LARGEST, true), (LARGEST + 1, false)] {
+            let packed: Vec<u8> = []
+            pack(" ".repeat(count), mut packed)?
+            assert (try unpacked(packed)).is_ok() == fits
+        }
+    }
+}

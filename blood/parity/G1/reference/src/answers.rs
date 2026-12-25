@@ -5,13 +5,13 @@ use app_state::app::{App, AppEffect, AppEvent, Launch, Start};
 use app_state::details::{DetailId, DetailsEvent};
 use app_state::keys::{Action, Bound, Chord, GameKeys};
 use app_state::layout::{Change, GridMetrics, Placement, PlacementId, PresetEntry};
-use app_state::library::EditsEvent;
-use app_state::machine::{Ignored, Outcome};
+use app_state::library::{EditsEvent, Entry, LibraryEvent, Read, Shelf, Stamp};
+use app_state::machine::{Ignored, Outcome, Token};
 use app_state::map::{Borrow, Place};
 use app_state::notice::Restored;
 use app_state::pages::PagesEvent;
 use app_state::session::{CampaignEvent, Joins, Recording, RecordingId, Role};
-use app_state::settings::{Channel, Folders, PathSyntax};
+use app_state::settings::{Channel, Folders, PathSyntax, Settings};
 use app_state::speeds::MapLevels;
 use playback_clock::Extent;
 use serde::{Deserialize, Serialize};
@@ -88,6 +88,10 @@ fn shared_extent(value: &serde_json::Value) -> Option<Extent> {
     Some(Extent { first: value.get("first")?.as_i64()? as i32, last: value.get("last")?.as_i64()? as i32 })
 }
 
+fn shelf(app: &App, entries: Vec<Entry>) -> std::sync::Arc<Shelf> {
+    std::sync::Arc::new(Shelf::new(entries, app.library().folder().map_or(Path::new(""), PathBuf::as_path)))
+}
+
 pub fn step(app: &mut App, kind: &str, text: &str) -> Result<Outcome<AppEffect>, String> {
     fn read<T: serde::de::DeserializeOwned>(text: &str) -> T {
         serde_json::from_str(text).unwrap_or_else(|error| panic!("{error}: {text}"))
@@ -122,6 +126,31 @@ pub fn step(app: &mut App, kind: &str, text: &str) -> Result<Outcome<AppEffect>,
             let (id, subject) = read::<(DetailId, String)>(text);
             AppEvent::Details(DetailsEvent::Retarget { id, subject })
         }
+        "Seen" => {
+            let (id, playing) = read::<(DetailId, bool)>(text);
+            AppEvent::Details(DetailsEvent::Seen { id, playing })
+        }
+        "Late" => AppEvent::Details(DetailsEvent::Late(read(text))),
+        "Moved" => AppEvent::Library(LibraryEvent::Moved(read(text))),
+        "Named" => {
+            let (token, entries) = read::<(Token, Vec<Entry>)>(text);
+            AppEvent::Library(LibraryEvent::Reading { token, shelf: shelf(app, entries) })
+        }
+        "Listed" => {
+            let (token, (entries, reading)) = read::<(Token, (Vec<Entry>, _))>(text);
+            AppEvent::Library(LibraryEvent::Listed { token, shelf: shelf(app, entries), reading })
+        }
+        "Looked" => {
+            let (token, (entries, reading)) = read::<(Token, (Option<Vec<Entry>>, _))>(text);
+            let shelf = entries.map_or_else(|| app.library().shelf().cloned().unwrap_or_default(), |entries| shelf(app, entries));
+            AppEvent::Library(LibraryEvent::Looked { token, shelf, reading })
+        }
+        "Read" => {
+            let (folder, found) = read::<(PathBuf, Vec<(Entry, Option<Stamp>)>)>(text);
+            AppEvent::Library(LibraryEvent::Read { folder, read: found.into_iter().map(|(entry, stamp)| Read { entry, stamp }).collect() })
+        }
+        "Folders" => AppEvent::Settings(Settings { folders: read::<FoldersFile>(text).folders(), ..app.settings().value().clone() }),
+        "Shared" => AppEvent::FoldersShared(read::<FoldersFile>(text).folders()),
         "Playhead" => AppEvent::Details(DetailsEvent::Playhead(read(text))),
         "AddDrawn" => AppEvent::Pages(PagesEvent::AddDrawn(Box::new(read::<Placement>(text)))),
         "Flags" => AppEvent::Edits(EditsEvent::Loaded(read::<BTreeMap<RecordingId, String>>(text))),
@@ -149,11 +178,12 @@ pub fn events(folder: &Path, sheet: &mut crate::Sheet) {
     }
 }
 
-fn found(app: &App, query: &str) -> String {
+fn found(app: &App, query: &str, at: usize) -> String {
     let names: Vec<_> = app.campaigns().roles().map(|(role, slot)| (role, slot.path().map(|path| path.to_string_lossy().into_owned()).unwrap_or_default(), slot.path().map(|path| path.as_path()))).collect();
     let open: Vec<_> = names.iter().map(|(role, name, path)| (*role, name.as_str(), *path)).collect();
-    let library: Vec<_> = app.library().entries().iter().map(|entry| (entry.name.as_str(), entry.path.as_path())).collect();
-    let found = app_state::library::find(query, &open, &library, app.library().read_once());
+    let shelf = app.library().shelf().cloned().unwrap_or_default();
+    let offered = (at % 3 == 0).then(|| shelf.pinned(app.notes().value()));
+    let found = app_state::library::find(query, &open, &shelf, offered, app.library().read_once());
     let sole = found.sole.as_ref().map_or_else(|| "-".to_owned(), app_state::library::Sole::spoken);
     format!("{} {} {} {sole}", found.searching, crate::tell::j(&found.open), crate::tell::j(&found.library))
 }
@@ -169,7 +199,7 @@ pub fn answer(folder: &Path, sheet: &mut crate::Sheet) {
             sheet.tell(&format!("{name} {at} outcome"), outcome);
             sheet.tell(&format!("{name} {at} snapshot"), &crate::tell::j(&app.snapshot()));
             sheet.tell(&format!("{name} {at} view"), &crate::tell::view(app, at));
-            sheet.tell(&format!("{name} {at} found"), &found(app, ["", "n1", "battleplan", "\u{dc}BUNG"][at / 8 % 4]));
+            sheet.tell(&format!("{name} {at} found"), &found(app, ["", "n1", "battleplan", "\u{dc}BUNG"][at / 8 % 4], at));
         };
         tell(0, &effects(&first), &app);
         for (at, line) in lines.enumerate() {

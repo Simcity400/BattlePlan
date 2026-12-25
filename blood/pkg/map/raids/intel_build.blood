@@ -1,0 +1,625 @@
+/// What the icons of intelligence show at an hour (crates/viewer-raids/src/map/intel_icons/build.rs). The Rust app writes the texts and the cards of
+/// all entries at every hour; here the texts are made by the window when they change, and a card when somebody points at it.
+namespace map.raids
+
+/// The game's numbers for what an operative does, and for his missions.
+priv const ON_MISSION: u32 = 3
+priv const COOLDOWN: u32 = 1
+const BUILD_NETWORK: u32 = 1
+const ROOT_OUT: u32 = 4
+priv const OPERATIVE_CATEGORY: i64 = 3
+priv const OPERATIVE_PORTRAIT: u32 = 4
+
+priv const PROVINCE_STATE: map.hour.NumberColumn = map.hour.number(.Provinces, "state")
+priv const VICTORY_POINTS: map.hour.NumberColumn = map.hour.number(.Provinces, "victory_points")
+priv const STATE_CONTROLLER: map.hour.NumberColumn = map.hour.number(.States, "controller")
+priv const CAPITAL: map.hour.NumberColumn = map.hour.number(.Politics, "capital")
+priv const LITERAL: map.hour.ByteColumn = map.hour.bytes(.LexicalTokens, "literal")
+priv const REFERENCE: map.hour.NumberColumn = map.hour.number(.CharacterOperatives, "reference")
+priv const RESOLVED: map.hour.NumberColumn = map.hour.number(.CharacterOperatives, "resolved")
+priv const CATEGORY: map.hour.NumberColumn = map.hour.number(.CharacterOperatives, "category")
+priv const PORTRAITS: map.hour.ByteColumn = map.hour.bytes(.CharacterPortraits, "portraits")
+priv const BOND_CANCEL: map.hour.NumberColumn = map.hour.number(.Subjects, "cancel")
+priv const BOND_START: map.hour.NumberColumn = map.hour.number(.Subjects, "start_hour")
+priv const BOND_END: map.hour.NumberColumn = map.hour.number(.Subjects, "end_hour")
+
+/// The tables whose rows are all looked at.
+const MINE: [record.derive.Reads; 2] = [
+    record.derive.Reads { table: .OperativeMissions, columns: "ordinal owner_country assignment cooldown_end_hour variant target_country target_state ideology pending_variant pending_state portrait root_out_country_factor root_out_operative_factor root_out_nationality map_selected map_warning" }
+    record.derive.Reads { table: .AgencyOperationBuffers, columns: "*" }
+]
+/// Those of which only a few countries' rows are.
+const OTHERS: [record.derive.Reads; 6] = [
+    record.derive.Reads { table: .Operations, columns: "target definition_token preparation_current preparation_required terminal start_hour duration_days phase_count detected phases requirements equipment_totals" }
+    record.derive.Reads { table: .StrategicOperatives, columns: "mission_activity operation_activity trade_influence diplomatic_pressure" }, record.derive.Reads { table: .RaidIntelInputs, columns: "strategic_present country_defense operatives" }
+    record.derive.Reads { table: .IntelNetworks, columns: "local_strength_raw gain_raw" }, record.derive.Reads { table: .CountryStabilityInputs, columns: "propaganda_stability_q15 propaganda_war_support_q15" }
+    record.derive.Reads { table: .PoliticalParties, columns: "popularity token" }
+]
+
+/// The rows of small tables that the entries are worked out from, or why one is not whole.
+priv struct IntelRows {
+    missions: Result<Vec<record.tables.domains.intelligence.OperativeMissionRow>, str>
+    operations: Result<Vec<record.tables.domains.intelligence.OperationRow>, str>
+    strategic: Result<Vec<record.tables.domains.intelligence.StrategicOperativeRow>, str>
+    guards: Result<Vec<record.tables.domains.projects.RaidIntelInputRow>, str>
+    networks: Result<Vec<record.tables.domains.intelligence.IntelNetworkRow>, str>
+    stability: Result<Vec<record.tables.domains.politics.CountryStabilityInputRow>, str>
+    parties: Result<Vec<record.tables.domains.politics.PoliticalPartyRow>, str>
+}
+@derive(Copy)
+priv struct IntelHour {
+    hour: map.hour.Hour
+    now: i32
+    ours: u32
+    viewer: view map.reads.Viewer
+    raids: view Raids
+    rules: view IntelRules
+}
+
+/// An entry before the states are put in order.
+priv struct Gathered { state: u32, kind: u8, name: str, ordinal: i64, token: u32, entry: IntelEntry }
+/// How many operations and offers a state has so far.
+@derive(Copy)
+priv struct Stacked { state: u32, count: i64, has_more: bool }
+
+/// All rows of a table that is whole.
+priv fn rows_of<T: record.rows.Row + record.derive.Tabled>(frame: record.derive.Frame) -> Result<Vec<T>, str> from {} {
+    let read: Result<Vec<T>, record.Invalid> = try frame.complete()
+    match move read { .Ok(rows) => .Ok(rows), .Err(invalid) => .Err("${record.derive.Tabled.table<T>().name()} is not complete: ${invalid.why}") }
+}
+/// The rows, or the refusal that stands for them.
+priv fn known<T>(rows: Result<Vec<T>, str>) -> [T] from { rows } fails { content.Refused } {
+    if rows is .Err(why) { fail refused(why) }
+    let .Ok(own) = rows else { fail refused("") }
+    own.view_of()
+}
+priv fn whole_table(hour: map.hour.Hour, table: record.tables.Table) -> map.hour.TableAt from { hour } fails { content.Refused } { hour.whole(table) catch { map.hour.Withheld { why } => fail refused("${table.name()} is not complete: $why") } }
+/// The cells of a column, lent by the hour.
+priv fn cells_of(hour: map.hour.Hour, table: map.hour.TableAt, column: map.hour.NumberColumn) -> map.hour.Numbers from { hour } fails { content.Refused } { hour.cells_of(table, column) catch { map.hour.Withheld { why } => fail refused(why) } }
+priv fn row_at(table: map.hour.TableAt, number: u64) -> Option<u64> { table.find(record.file.Key { high: 0, low: number }) }
+
+/// Works the hour out from the start. It asks who looks, and nothing of the camera. What a single entry lacks costs that part of it and is
+/// counted.
+///
+/// A frame: nothing in another map mode, for then nobody asks for the layer. In that of operatives one look at the operatives and operations of the
+/// hour, a search for each entry, and one pass over the provinces. Limit 0.3 ms of one thread for 50 states.
+pub fn IntelIcons.build(mut out: IntelIcons, given: map.layers.run.LayerGiven) needs { map.layers.run.Building } fails { map.hour.Withheld } {
+    out.states.clear()
+    out.entries.clear()
+    if !out.reasons.is_empty() { out.reasons = std.BTreeMap.new() }
+    if out.words_of == 0 { out.words_of = std.perf.now_ns() }
+    let raids = given.world.raids()?
+    let .Ok(rules) = raids.intel else {
+        if raids.intel is .Err(why) { note(mut out.reasons, "the defines cannot be read: $why") }
+        return
+    }
+    let viewer = given.viewer()?
+    let .Some(now) = given.hour.hour() else { return }
+    let own = IntelHour { hour: given.hour, now, ours: viewer.ours, viewer, raids, rules }
+    let source = (given.hour.recording(), given.world.version())
+    let is_new = out.names_of != .Some(source)
+    out.names.read(given.hour, viewer, true, is_new)?
+    out.names_of = .Some(source)
+    let frame = map.reads.frame_of(given.hour, MINE)?
+    let missions: Result<Vec<record.tables.domains.intelligence.OperativeMissionRow>, str> = rows_of(frame)
+    let friends = out.friends(own)
+    let rows = own.rows_for(move missions, friends)?
+    let texts: view content.texts.localisation.Localisation = given.world.basis().texts
+    let gathered: Vec<Gathered> = []
+    for slot in friends {
+        match (try own.held_capital(slot)) {
+            .Ok(.Some(state)) => {
+                let name = out.name_of(.Some(slot), texts)
+                let look = out.shield(own, rows, slot)
+                gathered.push(Gathered { state, kind: 0, name, ordinal: 0, token: 0, entry: IntelEntry { subject: .Shield(slot), look } })
+            }
+            .Ok(.None) => note(mut out.reasons, "a friendly country controls no capital state, so its shield is not drawn")
+            .Err(refusal) => note(mut out.reasons, "a shield's capital is unknown: ${refusal.why}")
+        }
+    }
+    match rows.missions {
+        .Err(why) => note(mut out.reasons, "operative icons are not drawn: $why")
+        .Ok(listed) => for row in listed {
+            if viewer.slot(row.roster_country) != .Some(own.ours) { continue }
+            match (try own.operative_state(row)) {
+                .Ok(.Some(state)) => {
+                    let name = out.name_of(viewer.slot(row.owner_country), texts)
+                    let look = out.operative(own, rows, row)
+                    gathered.push(Gathered { state, kind: 1, name, ordinal: row.ordinal.to_i64(), token: 0, entry: IntelEntry { subject: .Operative { country: row.roster_country, id: row.id }, look: .Operative(look) } })
+                }
+                .Ok(.None) => ()
+                .Err(refusal) => note(mut out.reasons, "an operative's state is unknown: ${refusal.why}")
+            }
+        }
+    }
+    out.put_operations(own, rows, frame, mut gathered)
+    // Equal entries stay in the order in which they came.
+    gathered.sort_by { a, b => a.state.cmp(b.state).then(a.kind.cmp(b.kind)).then(std.slice.cmp(std.bytes.of_str(a.name), std.bytes.of_str(b.name))).then(a.ordinal.cmp(b.ordinal)).then(a.token.cmp(b.token)) }
+    out.put_states(own, given.world, gathered)
+}
+
+/// Reads the rows of the countries that somebody asks for: friends, and those that our operatives work against.
+priv fn IntelHour.rows_for(own: IntelHour, move missions: Result<Vec<record.tables.domains.intelligence.OperativeMissionRow>, str>, friends: [u32]) -> IntelRows from {} fails { map.hour.Withheld } {
+    let slots = friends.to_vec()
+    if missions is .Ok(listed) { for row in listed { if own.viewer.slot(row.roster_country) == .Some(own.ours) && row.target_country is .Some(number) && own.viewer.slot(number) is .Some(slot) { slots.push(slot) } } }
+    let frame = map.reads.frame_of_rows(own.hour, OTHERS, { table, key =>
+        match table {
+            .Operations => true
+            .IntelNetworks => own.viewer.slot(key.high.to_u32()) == .Some(own.ours)
+            .PoliticalParties => own.is_among((key.low >> 32).to_u32(), slots)
+            _ => own.is_among(key.low.to_u32(), slots)
+        }
+    })?
+    IntelRows { missions, operations: rows_of(frame), strategic: rows_of(frame), guards: rows_of(frame), networks: rows_of(frame), stability: rows_of(frame), parties: rows_of(frame) }
+}
+priv fn IntelHour.is_among(own: IntelHour, number: u32, slots: [u32]) -> bool { if own.viewer.slot(number) is .Some(slot) { std.slice.find_index(slots, { other => other == slot }) is .Some(_) } else { false } }
+priv fn IntelHour.is_slot(own: IntelHour, number: u32, slot: u32) -> bool { own.viewer.slot(number) == .Some(slot) }
+
+/// What a country is called, for the order of the entries.
+priv fn IntelIcons.name_of(mut out: IntelIcons, slot: Option<u32>, texts: content.texts.localisation.Localisation) -> str {
+    let .Some(own) = slot else {
+        note(mut out.reasons, "an entry's order is undecided: its country has no CountryLinks row")
+        return ""
+    }
+    let .Some(at) = out.names.place(own) else {
+        note(mut out.reasons, "an entry's order is undecided: its country's name: country slot $own has no naming operands")
+        return ""
+    }
+    out.names.settle(at, texts)
+    if out.names.countries[at].text is .Ok(name) { return name.clone() }
+    if out.names.countries[at].text is .Err(why) { note(mut out.reasons, "an entry's order is undecided: its country's name: $why") }
+    ""
+}
+
+/// The viewing country, and behind it those of its faction, its subjects and its overlord, unless they are at war with it.
+priv fn IntelIcons.friends(mut out: IntelIcons, own: IntelHour) -> Vec<u32> {
+    let slots: Vec<u32> = [own.ours]
+    let read = try own.related()
+    match read {
+        .Err(refusal) => note(mut out.reasons, "the related countries' shields are not drawn: ${refusal.why}")
+        .Ok(related) => for slot in related {
+            if !own.viewer.ties.wars_are_known {
+                note(mut out.reasons, "whether a related country is at war with the viewer is unknown, so its shield is not drawn: the wars of this hour are not all recorded")
+            } else if !own.viewer.ties.at_war(own.ours, slot) { slots.push(slot) }
+        }
+    }
+    slots
+}
+priv fn IntelHour.related(own: IntelHour) -> Vec<u32> fails { content.Refused } {
+    let _ = whole_table(own.hour, .FactionMembers)?
+    let subjects = whole_table(own.hour, .Subjects)?
+    let out: Vec<u32> = []
+    let faction = own.viewer.ties.faction_of(own.ours)
+    if faction != 0 { for slot in own.viewer.slots { if own.viewer.ties.faction_of(slot) == faction { out.push(slot) } } }
+    let (cancelled, starts, ends) = (cells_of(own.hour, subjects, BOND_CANCEL)?, cells_of(own.hour, subjects, BOND_START)?, cells_of(own.hour, subjects, BOND_END)?)
+    for row in 0..subjects.count {
+        if !subjects.holds(row) || (cancelled.value(row) ?? 0) != 0 { continue }
+        let (start, end) = (starts.value(row) ?? 0, ends.value(row) ?? 0)
+        if end > start && own.now.to_i64() >= end { continue }
+        let key = subjects.key(row).low
+        let (one, other) = (own.viewer.slot((key >> 32).to_u32()), own.viewer.slot(key.to_u32()))
+        if one == .Some(own.ours) && other is .Some(slot) { out.push(slot) }
+        if other == .Some(own.ours) && one is .Some(slot) { out.push(slot) }
+    }
+    out.sort()
+    out.dedup()
+    out.retain { slot => slot != own.ours }
+    out
+}
+
+/// The state of a country's capital. Of several numbers of one country the last counts.
+priv fn IntelHour.capital_of(own: IntelHour, slot: u32) -> Option<u32> fails { content.Refused } {
+    let politics = whole_table(own.hour, .Politics)?
+    let capitals = cells_of(own.hour, politics, CAPITAL)?
+    let found: i64 = 0
+    for pair in own.viewer.pairs { if pair.1 == slot && row_at(politics, pair.0.to_u64()) is .Some(row) { found = capitals.value(row) ?? 0 } }
+    if found > 0 { .Some(found.to_u32()) } else { .None }
+}
+/// The same if the country holds it.
+priv fn IntelHour.held_capital(own: IntelHour, slot: u32) -> Option<u32> fails { content.Refused } {
+    let .Some(state) = own.capital_of(slot)? else { return .None }
+    let states = whole_table(own.hour, .States)?
+    let holders = cells_of(own.hour, states, STATE_CONTROLLER)?
+    let .Some(row) = row_at(states, state.to_u64()) else { return .None }
+    if own.is_slot((holders.value(row) ?? 0).to_u32(), slot) { .Some(state) } else { .None }
+}
+
+/// The state over which an operative shows: where he works, or where he will work when he has rested.
+priv fn IntelHour.operative_state(own: IntelHour, row: record.tables.domains.intelligence.OperativeMissionRow) -> Option<u32> fails { content.Refused } {
+    if row.assignment == COOLDOWN { return if row.pending_variant is .Some(_) { positive(row.pending_state) } else { .None } }
+    if row.assignment != ON_MISSION { return .None }
+    let .Some(variant) = row.variant else { return .None }
+    match variant {
+        // Networks, resistance, ideology and propaganda belong to a state, the other three to a country.
+        1 | 2 | 4 | 5 | 8 => positive(row.target_state)
+        3 | 6 | 7 => {
+            let .Some(number) = row.target_country else { fail refused("its mission has no target country") }
+            let .Some(slot) = own.viewer.slot(number) else { fail refused("its target country $number has no CountryLinks row") }
+            own.capital_of(slot)?
+        }
+        _ => fail refused("its mission variant $variant is not one of the eight")
+    }
+}
+priv fn positive(state: Option<i32>) -> Option<u32> { if state is .Some(own) && own > 0 { .Some(own.to_u32()) } else { .None } }
+
+/// The operations of the recording's own player, in the order in which the game had them, then those that are offered.
+priv fn IntelIcons.put_operations(mut out: IntelIcons, own: IntelHour, rows: IntelRows, frame: record.derive.Frame, mut gathered: Vec<Gathered>) {
+    if own.hides_operations() is .Some(why) {
+        note(mut out.reasons, why)
+        return
+    }
+    let read: Result<Vec<record.tables.domains.intelligence.AgencyOperationBuffersRow>, str> = rows_of(frame)
+    let .Ok(buffers) = read else {
+        if read is .Err(why) { note(mut out.reasons, "operation entries are withheld: AgencyOperationBuffers are unavailable: $why") }
+        return
+    }
+    if buffers.len() != 1 || buffers[0].snapshot != 0 {
+        note(mut out.reasons, "operation entries are withheld: AgencyOperationBuffers has no shared client snapshot")
+        return
+    }
+    let stacks: Vec<Stacked> = []
+    for list in [buffers[0].completed.view_of(), buffers[0].running.view_of(), buffers[0].ready.view_of(), buffers[0].unready.view_of()] {
+        for buffered in list {
+            if !has_room(mut stacks, buffered.state, own.rules.max_stack) { continue }
+            let there: [record.tables.domains.intelligence.OperationRow] = if rows.operations is .Ok(held) { held.view_of() } else { [] }
+            let .Some(at) = std.slice.find_index(there, { row => row.id == buffered.operation }) else {
+                note(mut out.reasons, "an admitted operation entry is withheld: its buffered reference has no recorded Operations row")
+                continue
+            }
+            let (look, priority) = out.operation(own, there[at])
+            gathered.push(Gathered { state: buffered.state ?? 0, kind: 2, name: "", ordinal: priority.to_i64(), token: there[at].definition_token, entry: IntelEntry { subject: .Operation(buffered.operation), look: .Operation(look) } })
+        }
+    }
+    match buffers[0].offers {
+        .NotRecorded => note(mut out.reasons, "offer entries are withheld: AgencyOperationBuffers did not record offers")
+        .Value(offers) => for offer in offers {
+            if !has_room(mut stacks, offer.state, own.rules.max_stack) { continue }
+            let look = out.offer(own, offer)
+            gathered.push(Gathered { state: offer.state ?? 0, kind: 2, name: "", ordinal: own.rules.priorities.can_start.to_i64(), token: offer.definition, entry: IntelEntry { subject: .Offer { definition: offer.definition, country: offer.country }, look: .Operation(look) } })
+        }
+    }
+    for stack in stacks { if stack.has_more { gathered.push(Gathered { state: stack.state, kind: 3, name: "", ordinal: 0, token: 0, entry: IntelEntry { subject: .More, look: .More } }) } }
+}
+/// Counts an operation of a state. False when the state shows no more of them.
+priv fn has_room(mut stacks: Vec<Stacked>, state: Option<u32>, most: i32) -> bool {
+    let own = state ?? 0
+    if own == 0 { return false }
+    let at = stacks.find_index({ held => held.state == own }) ?? stacks.len()
+    if at == stacks.len() { stacks.push(Stacked { state: own, count: 0, has_more: false }) }
+    if stacks[at].count >= most.to_i64() {
+        stacks[at].has_more = true
+        return false
+    }
+    stacks[at].count += 1
+    true
+}
+/// Why operations are not shown: the game's list is that of whoever recorded.
+priv fn IntelHour.hides_operations(own: IntelHour) -> Option<str> {
+    let read = try own.hour.whole(.LocalPlayer)
+    match read {
+        .Err(refusal) => .Some("operation and offer entries are withheld: the recording client's viewpoint is unknown: ${refusal.why}")
+        .Ok(players) => {
+            let count: u64 = 0
+            for row in 0..players.count { if players.holds(row) { count += 1 } }
+            if count != 1 { return .Some("operation and offer entries are withheld: LocalPlayer holds $count rows where the game holds one") }
+            if own.viewer.recorded_slot == .Some(own.ours) { .None } else { .Some("operation and offer entries are withheld: AgencyOperationBuffers holds only the recording client's buffer, and the map is viewed as another country") }
+        }
+    }
+}
+
+/// Puts the entries under their states, with the place where each state's window stands.
+priv fn IntelIcons.put_states(mut out: IntelIcons, own: IntelHour, world: map.world.World, gathered: [Gathered]) {
+    if gathered.is_empty() { return }
+    let numbers: Vec<u32> = []
+    for one in gathered { if numbers.is_empty() || numbers[numbers.len() - 1] != one.state { numbers.push(one.state) } }
+    let read = try own.places_of(world, numbers)
+    let (first, next) = (0u64, 0u64)
+    while first < gathered.len() {
+        let (state, end) = (gathered[first].state, first)
+        while end < gathered.len() && gathered[end].state == state { end += 1 }
+        let placed: Result<IntelState, str> = match read { .Ok(held) => held[next].clone(), .Err(refusal) => .Err(refusal.why.clone()) }
+        next += 1
+        match placed {
+            .Ok(place) => {
+                let begin = out.entries.len().to_u32()
+                for at in first..end { out.entries.push(gathered[at].entry) }
+                out.states.push(IntelState { entries: map.gui.files.Span { from: begin, to: out.entries.len().to_u32() }, ..place })
+            }
+            .Err(why) => note(mut out.reasons, "a state's icon has no anchor: $why")
+        }
+        first = end
+    }
+}
+/// What tells where the states' windows stand.
+priv struct Anchors { ways: map.reads.moves.MoveContent, provinces: map.hour.TableAt, states: map.hour.Numbers, points: map.hour.Numbers, sizes: Vec<u32> }
+priv const MOST_STATES: u64 = 65_536
+/// Where the windows of states stand, or why it is not known of one, in the order of `asked`.
+priv fn IntelHour.places_of(own: IntelHour, world: map.world.World, asked: [u32]) -> Vec<Result<IntelState, str>> from {} fails { content.Refused } {
+    let rules = world.unit_rules() catch { map.hour.Withheld { why } => fail refused(why) }
+    let ways = rules.moves() catch { map.hour.Withheld { why } => fail refused(why) }
+    let provinces = whole_table(own.hour, .Provinces)?
+    let (states, points) = (cells_of(own.hour, provinces, PROVINCE_STATE)?, cells_of(own.hour, provinces, VICTORY_POINTS)?)
+    // How many provinces each state has in the recording. A number behind these is no state of the game.
+    let sizes: Vec<u32> = Vec.filled(MOST_STATES, 0u32)
+    for row in 0..provinces.count {
+        if !provinces.holds(row) { continue }
+        let state = states.value(row) ?? 0
+        if state > 0 && state.to_u64() < MOST_STATES { sizes[state.to_u64()] += 1 }
+    }
+    let anchors = Anchors { ways, provinces, states, points, sizes }
+    let out: Vec<Result<IntelState, str>> = []
+    for state in asked { out.push((try anchors.at(state)).map_err({ move refusal => refusal.why })) }
+    out
+}
+/// The province of a state with the most victory points, or the middle of a state without any.
+priv fn Anchors.at(anchors: Anchors, state: u32) -> IntelState fails { content.Refused } {
+    let .Some(own) = anchors.ways.state_provinces.get_view(state) else { fail refused("state $state is not in the content") }
+    let (best, most, count) = (0u32, 0i64, 0u64)
+    for province in own.view_of() {
+        let .Some(row) = row_at(anchors.provinces, province.to_u64()) else { continue }
+        if anchors.states.value(row) != .Some(state.to_i64()) { continue }
+        count += 1
+        let points = anchors.points.value(row) ?? 0
+        if points > most {
+            best = province
+            most = points
+        }
+    }
+    let size: u64 = if state.to_u64() < MOST_STATES { anchors.sizes[state.to_u64()].to_u64() } else { 0 }
+    if count != own.len() || size != own.len() { fail refused("state $state's provinces differ from the content, so their native order is unknown") }
+    let place = IntelState { state, province: .Some(best), centre: [0.0f32, 0.0f32, 0.0f32], entries: map.gui.files.Span { from: 0, to: 0 } }
+    if most > 0 { return place }
+    let .Some(middle) = anchors.ways.geometry.state_centre(own.view_of()) else { fail refused("state $state has no provinces to centre on") }
+    IntelState { province: .None, centre: [middle[0].to_f32(), 0.0f32, middle[1].to_f32()], ..place }
+}
+
+/// How the recording spells a token.
+priv fn IntelHour.spelling(own: IntelHour, token: u32, what: str) -> str fails { content.Refused } {
+    let head = "${content.tables.REFUSED}$what token $token"
+    let words = own.hour.whole(.LexicalTokens) catch { map.hour.Withheld { why } => fail refused("$head: $why") }
+    let .Some(row) = row_at(words, token.to_u64()) else { fail refused("$head has no recorded literal") }
+    let cells = words.bytes(LITERAL) catch { map.hour.Withheld { why } => fail refused("$head: $why") }
+    let room: Vec<u8> = []
+    let literal: [u8] = cells.value(row, mut room) ?? []
+    if std.bytes.find_byte(literal, 0, literal.len(), 0) != literal.len() || !std.bytes.is_valid_utf8(literal) { fail refused("$head is not spelled as text") }
+    std.text.from_utf8_lossy(literal)
+}
+/// The name of the picture of a kind of operation.
+priv fn IntelHour.picture_of(own: IntelHour, token: u32) -> str fails { content.Refused } {
+    let spelled = own.spelling(token, "operation")?
+    if own.raids.operations is .Err(why) { fail refused(why) }
+    let .Ok(read) = own.raids.operations else { return "" }
+    let .Some(found) = read.operation(spelled)? else { fail refused("operation $spelled is not in the content") }
+    found.map_icon.clone()
+}
+/// The name of the picture of the phase that a running operation is in.
+priv fn IntelHour.phase_of(own: IntelHour, row: record.tables.domains.intelligence.OperationRow) -> Option<str> fails { content.Refused } {
+    let .Some(index) = current_phase(row, own.now) else { return .None }
+    if index.to_u64() >= row.phases.len() { fail refused("the operation's phase $index is not recorded") }
+    let spelled = own.spelling(row.phases[index.to_u64()], "operation phase")?
+    if own.raids.phases is .Err(why) { fail refused(why) }
+    let .Ok(read) = own.raids.phases else { return .None }
+    let .Some(found) = read.phase(spelled)? else { fail refused("operation phase $spelled is not in the content") }
+    .Some(found.map_sprite().to_owned())
+}
+
+priv fn IntelIcons.shield(mut out: IntelIcons, own: IntelHour, rows: IntelRows, slot: u32) -> IntelLook needs { sys.maths.C64 } {
+    let (tint, tint_why): ([f32; 4], u32) = ([1.0f32, 1.0f32, 1.0f32, 1.0f32], 0)
+    match (try own.tint_of(rows, slot)) { .Ok(color) => { tint = color }, .Err(refusal) => { tint_why = out.why("its activity tint is undecided: ${refusal.why}") } }
+    let rating: IntelText = match (try own.guard_of(rows, slot)) { .Ok(value) => .Whole(value), .Err(refusal) => .Withheld(out.why("its rating is undecided: ${refusal.why}")) }
+    .Shield { tint, tint_why, rating }
+}
+priv fn IntelHour.tint_of(own: IntelHour, rows: IntelRows, slot: u32) -> [f32; 4] fails { content.Refused } {
+    let thresholds = known(own.rules.thresholds)?
+    let listed = known(rows.strategic)?
+    let busy: i64 = 0
+    if own.strategic_at(listed, slot) is .Some(at) { busy = listed[at].mission_activity.wrapping_add(listed[at].operation_activity) }
+    activity_color(busy, thresholds, own.rules.colors)
+}
+priv fn IntelHour.strategic_at(own: IntelHour, listed: [record.tables.domains.intelligence.StrategicOperativeRow], slot: u32) -> Option<u64> { std.slice.find_index(listed, { row => own.is_slot(row.country, slot) }) }
+priv fn IntelHour.counter_rules(own: IntelHour) -> CounterRules fails { content.Refused } { match own.rules.counter { .Ok(rules) => rules, .Err(why) => fail refused(why) } }
+priv fn IntelHour.guard_at(own: IntelHour, listed: [record.tables.domains.projects.RaidIntelInputRow], slot: u32) -> Option<u64> { std.slice.find_index(listed, { row => own.is_slot(row.country, slot) }) }
+priv fn IntelHour.guard_of(own: IntelHour, rows: IntelRows, slot: u32) -> i64 needs { sys.maths.C64 } fails { content.Refused } {
+    let rules = own.counter_rules()?
+    let listed = known(rows.guards)?
+    let .Some(at) = own.guard_at(listed, slot) else { fail refused("the country has no RaidIntelInputs row") }
+    let rating = counter_rating(listed[at], rules)?
+    agency_defense(rating, rules)?
+}
+
+priv fn IntelIcons.operative(mut out: IntelIcons, own: IntelHour, rows: IntelRows, row: record.tables.domains.intelligence.OperativeMissionRow) -> OperativeLook {
+    let (selected, warned) = (out.mark(row.map_selected), out.mark(row.map_warning))
+    let look = OperativeLook { selected, warned, portrait: 0, portrait_why: 0, is_on_mission: row.assignment == ON_MISSION, is_resting: row.assignment == COOLDOWN, mission: 0, growth: 0, growth_why: 0, progress: .Nothing }
+    match (try own.portrait_of(row)) { .Ok(name) => { look.portrait = out.word(name) }, .Err(refusal) => { look.portrait_why = out.why(refusal.why) } }
+    if look.is_resting {
+        look.progress = if row.cooldown_end_hour is .Some(end) { .Rest(end.wrapping_sub(own.now)) } else { .Withheld(out.why("the cooldown's end is not recorded")) }
+        return look
+    }
+    look.mission = (row.variant ?? 0).to_i32()
+    if row.variant == .Some(BUILD_NETWORK) { match (try own.network_of(rows, row)) { .Ok(network) => { look.growth = growth_frame(network.1) }, .Err(refusal) => { look.growth_why = out.why(refusal.why) } } }
+    look.progress = match (try own.progress_of(rows, row)) { .Ok(text) => text, .Err(refusal) => .Withheld(out.why(refusal.why)) }
+    look
+}
+priv fn IntelIcons.mark(mut out: IntelIcons, held: record.rows.Recorded<Option<u8>>) -> IntelMark {
+    match held {
+        .Value(.Some(value)) => if value != 0 { .Shown } else { .Hidden }
+        .Value(.None) => .Withheld(out.why("its operative UI state was not captured"))
+        .NotRecorded => .Withheld(out.why("its operative UI state was not recorded"))
+    }
+}
+
+/// The name of an operative's face: that of the character he is, else the one he was recorded with.
+priv fn IntelHour.portrait_of(own: IntelHour, row: record.tables.domains.intelligence.OperativeMissionRow) -> Vec<u8> fails { content.Refused } {
+    let characters = whole_table(own.hour, .CharacterOperatives)?
+    let (references, resolved, categories) = (cells_of(own.hour, characters, REFERENCE)?, cells_of(own.hour, characters, RESOLVED)?, cells_of(own.hour, characters, CATEGORY)?)
+    let found: Option<u64> = .None
+    for at in 0..characters.count {
+        if references.value(at) != .Some(row.id.to_i64()) || !characters.holds(at) || (resolved.value(at) ?? 0) == 0 || categories.value(at) != .Some(OPERATIVE_CATEGORY) { continue }
+        let number = characters.key(at).low
+        found = .Some(if found is .Some(before) { std.num.min(before, number) } else { number })
+    }
+    let .Some(character) = found else { return row.portrait.clone() }
+    let holders = whole_table(own.hour, .CharacterPortraits)?
+    let .Some(place) = row_at(holders, character) else { return row.portrait.clone() }
+    let cells = holders.bytes(PORTRAITS) catch { map.hour.Withheld { why } => fail refused(why) }
+    let room: Vec<u8> = []
+    let portraits: Vec<record.tables.domains.presentation.CharacterPortrait> = record.rows.nested_of(cells.value(place, mut room) ?? []) catch { record.Invalid { why } => fail refused(why) }
+    let .Some(at) = record.tables.domains.presentation.portrait_entry(portraits, OPERATIVE_PORTRAIT, record.tables.domains.presentation.PORTRAIT_LARGE) else { return row.portrait.clone() }
+    if portraits[at].is_set == 0 { return row.portrait.clone() }
+    if portraits[at].kind != 0 { fail refused("the operative's large portrait is of descriptor kind ${portraits[at].kind}, a texture this icon does not load") }
+    portraits[at].identity.clone()
+}
+
+/// How strong the network is that an operative works on, and how it grows. Nothing of one that is not there yet.
+priv fn IntelHour.network_of(own: IntelHour, rows: IntelRows, row: record.tables.domains.intelligence.OperativeMissionRow) -> (i64, i64) fails { content.Refused } {
+    let listed = known(rows.networks)?
+    let target = own.target_of(row)?
+    let .Some(state) = row.target_state else { fail refused("the mission has no target state") }
+    let found = std.slice.find_index(listed, { network => network.state_id == state && own.is_slot(network.owner_country, own.ours) && own.is_slot(network.target_country, target) })
+    if found is .Some(at) { (listed[at].local_strength_raw, listed[at].gain_raw) } else { (0, 0) }
+}
+priv fn IntelHour.target_of(own: IntelHour, row: record.tables.domains.intelligence.OperativeMissionRow) -> u32 fails { content.Refused } {
+    if row.target_country is .Some(number) && own.viewer.slot(number) is .Some(slot) { slot } else { fail refused("the mission's target country has no CountryLinks row") }
+}
+priv fn IntelHour.owner_of(own: IntelHour, row: record.tables.domains.intelligence.OperativeMissionRow) -> u32 fails { content.Refused } {
+    if own.viewer.slot(row.owner_country) is .Some(slot) { slot } else { fail refused("the operative's owner has no CountryLinks row") }
+}
+/// The share of the most that something can reach.
+priv fn part_of(value: i64, most: i64) -> i64 fails { content.Refused } { if share_of(value, most) is .Some(share) { share } else { fail refused("the progress's division has no result") } }
+priv fn told_rule<T: std.Copy>(rule: Result<T, str>) -> T fails { content.Refused } { match rule { .Ok(own) => own, .Err(why) => fail refused(why) } }
+
+/// How far a mission has come, each kind in its own measure.
+priv fn IntelHour.progress_of(own: IntelHour, rows: IntelRows, row: record.tables.domains.intelligence.OperativeMissionRow) -> IntelText fails { content.Refused } {
+    let variant = row.variant ?? 0
+    match variant {
+        1 | 2 => {
+            let network = own.network_of(rows, row)?
+            .Points(network.0)
+        }
+        3 => .Amount(own.guarding(rows, row)?)
+        4 => .Share(own.rooting_out(rows, row)?)
+        5 => .Share(own.boosting(rows, row)?)
+        6 => {
+            let most = told_rule(own.rules.control_trade_most)?
+            let (owner, target) = (own.owner_of(row)?, own.target_of(row)?)
+            let listed = known(rows.strategic)?
+            let influence: i64 = 0
+            if own.strategic_at(listed, target) is .Some(at) { for one in listed[at].trade_influence { if own.is_slot(one.owner, owner) {
+                influence = one.value
+                break
+            } } }
+            .Share(part_of(influence, most)?)
+        }
+        7 => {
+            let most = told_rule(own.rules.diplomatic_most)?
+            let (owner, target) = (own.owner_of(row)?, own.target_of(row)?)
+            let listed = known(rows.strategic)?
+            let pressure: i64 = 0
+            if own.strategic_at(listed, target) is .Some(at) { for one in listed[at].diplomatic_pressure { if own.is_slot(one.owner, owner) {
+                pressure = record.tables.base.q15_to_fixed5(one.acceptance)
+                break
+            } } }
+            .Share(part_of(pressure, most)?)
+        }
+        8 => {
+            let most = told_rule(own.rules.propaganda_most)?
+            let target = own.target_of(row)?
+            let listed = known(rows.stability)?
+            let .Some(at) = std.slice.find_index(listed, { one => own.is_slot(one.country, target) }) else { fail refused("the target country has no CountryStabilityInputs row") }
+            let stability = part_of(record.tables.base.q15_to_fixed5(listed[at].propaganda_stability_q15), most[0])?
+            let support = part_of(record.tables.base.q15_to_fixed5(listed[at].propaganda_war_support_q15), most[1])?
+            .Share(std.num.min(stability, support))
+        }
+        _ => fail refused("mission variant $variant has no progress")
+    }
+}
+/// What an operative adds to the defence of the country that he guards.
+priv fn IntelHour.guarding(own: IntelHour, rows: IntelRows, row: record.tables.domains.intelligence.OperativeMissionRow) -> i64 fails { content.Refused } {
+    let rules = own.counter_rules()?
+    let target = own.target_of(row)?
+    let listed = known(rows.guards)?
+    let .Some(place) = own.guard_at(listed, target) else { fail refused("the target country has no RaidIntelInputs row") }
+    let added = counter_contributions(listed[place].operatives, rules)?
+    let .Some(at) = added.find_index({ one => one.0 == row.id }) else { fail refused("the operative is not among its target's recorded counteroperatives") }
+    added[at].1
+}
+/// How many in the country follow the ideology that an operative speaks for.
+priv fn IntelHour.boosting(own: IntelHour, rows: IntelRows, row: record.tables.domains.intelligence.OperativeMissionRow) -> i64 fails { content.Refused } {
+    let target = own.target_of(row)?
+    let wanted = record.derive.small_letters(row.ideology)
+    let (total, matching) = (0i64, 0i64)
+    for party in known(rows.parties)? {
+        if !own.is_slot(party.country, target) { continue }
+        if record.derive.small_letters(party.token) == wanted { matching = party.popularity }
+        total = total.wrapping_add(party.popularity)
+    }
+    ideology_share(matching, total)
+}
+/// What an operative does against the resistance of a state, beside the others of his country who do the same there.
+priv fn IntelHour.rooting_out(own: IntelHour, rows: IntelRows, row: record.tables.domains.intelligence.OperativeMissionRow) -> i64 fails { content.Refused } {
+    let owner = own.owner_of(row)?
+    let .Some(state) = row.target_state else { fail refused("the mission has no target state") }
+    let group: Vec<(u64, i64)> = []
+    for other in known(rows.missions)? {
+        if other.assignment != ON_MISSION || other.variant != .Some(ROOT_OUT) || other.target_state != .Some(state) || !own.is_slot(other.owner_country, owner) { continue }
+        group.push((other.id, own.rooting_out_alone(other)?))
+    }
+    let rule = told_rule(own.rules.root_out)?
+    let together = root_out_together(group, rule[1])
+    let .Some(at) = together.find_index({ one => one.0 == row.id }) else { fail refused("the operative is not in its root-out group") }
+    together[at].1
+}
+priv fn IntelHour.rooting_out_alone(own: IntelHour, row: record.tables.domains.intelligence.OperativeMissionRow) -> i64 fails { content.Refused } {
+    let rule = told_rule(own.rules.root_out)?
+    let .Some(country) = row.root_out_country_factor else { fail refused("an operative's country root-out factor is not recorded") }
+    let .Some(operative) = row.root_out_operative_factor else { fail refused("an operative's own root-out factor is not recorded") }
+    let .Some(kind) = row.root_out_nationality else { fail refused("an operative's nationality is not recorded") }
+    let nationality: i64 = if kind == 1 { told_rule(own.rules.nationality)? } else { 0 }
+    root_out_alone(rule[0], country, operative, nationality)
+}
+
+/// The look of an operation, and its place among those of its state.
+priv fn IntelIcons.operation(mut out: IntelIcons, own: IntelHour, row: record.tables.domains.intelligence.OperationRow) -> (OperationLook, i32) {
+    let state = operation_state(row, own.now)
+    let priorities = own.rules.priorities
+    let look = OperationLook { is_offered: false, picture: 0, picture_why: 0, has_begun: state != .Preparing, ring: .None, phase: 0, phase_why: 0, progress: .Finished, seal: 0, seal_why: 0, equipment: 0, equipment_why: 0 }
+    match (try own.picture_of(row.definition_token)) { .Ok(name) => { look.picture = out.why(name) }, .Err(refusal) => { look.picture_why = out.why(refusal.why) } }
+    match (try own.phase_of(row)) { .Ok(.Some(name)) => { look.phase = out.why(name) }, .Ok(.None) => (), .Err(refusal) => { look.phase_why = out.why(refusal.why) } }
+    let (is_over, priority) = (state == .Finished, priorities.completed)
+    if state is .Running { elapsed, remaining } {
+        priority = priorities.in_progress
+        is_over = remaining == 0
+        if remaining != 0 {
+            look.ring = .Some(phase_progress(elapsed, row.duration_days))
+            look.progress = .DaysLeft(remaining)
+        }
+    }
+    if state == .Preparing {
+        priority = priorities.other
+        match (try preparation(row)) {
+            .Ok(value) => {
+                look.equipment = if value == ONE { 2 } else { 1 }
+                look.progress = if value == ONE { .Prepared } else { .Share(value) }
+                if value == ONE { priority = priorities.prepared }
+            }
+            .Err(refusal) => {
+                let why = out.why("its preparation is undecided: ${refusal.why}")
+                look.equipment_why = why
+                look.progress = .Withheld(why)
+            }
+        }
+    }
+    if is_over {
+        match row.detected {
+            .Value(found) => { look.seal = if found != 0 { 2 } else { 1 } }
+            .NotRecorded => { look.seal_why = out.why("Operations.detected not recorded") }
+        }
+    }
+    (look, priority)
+}
+priv fn IntelIcons.offer(mut out: IntelIcons, own: IntelHour, offer: record.tables.domains.intelligence.AgencyBufferedOffer) -> OperationLook {
+    let look = OperationLook { is_offered: true, picture: 0, picture_why: 0, has_begun: false, ring: .None, phase: 0, phase_why: 0, progress: .Nothing, seal: 0, seal_why: 0, equipment: 0, equipment_why: 0 }
+    match (try own.picture_of(offer.definition)) { .Ok(name) => { look.picture = out.why(name) }, .Err(refusal) => { look.picture_why = out.why(refusal.why) } }
+    look.progress = if offer.duration is .Some(days) { .Days(days) } else { .Withheld(out.why("its duration operands were not captured")) }
+    look
+}

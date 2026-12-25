@@ -1,0 +1,490 @@
+/// The colour of a land battle's mark, for whoever attacks and for whoever defends: `side_scores_of`
+/// (crates/viewer-engagements/src/land_combat_math.rs) and `combat_tint` (crates/viewer-counter-kit/src/combat_markers.rs), followed from
+/// change to change of anything that they read. A row that a table does not show in an hour, because the recorder did not read it or left
+/// the whole table out, is missing for them as it is for the app.
+namespace record.looks
+
+/// Where each column stands among the held ones.
+const COMBAT_ALIVE: u64 = 0
+const FIGHTING: u64 = 1
+const DETAIL_ALIVE: u64 = 3
+const BONUS: u64 = 4
+const SIDES: u64 = 6
+const MEMBER_ALIVE: u64 = 12
+const MEMBER_DIVISION: u64 = 13
+/// From here on what a committed division is asked for. The first three lie in its member row.
+const UNIT: u64 = 14
+const DIVISIONS_ALIVE: u64 = 35
+const ORGANISATION: u64 = 37
+
+/// The same counted from `UNIT` on.
+priv const OWN_SCALE: u64 = 0
+priv const DAMAGE_SCALE: u64 = 1
+priv const OWN_VALUES: u64 = 2
+priv const PANEL_ALIVE: u64 = 3
+priv const PANEL_WORDS: u64 = 4
+priv const PANEL_MAXIMUM: u64 = 15
+priv const STATUS_ALIVE: u64 = 16
+priv const MOVEMENT_ALIVE: u64 = 19
+priv const DIVISION_ALIVE: u64 = 21
+priv const HIT_POINTS: u64 = 22
+priv const UNIT_COLUMNS: u64 = 23
+
+/// The panel's numbers that a member's values are put together from; without one of them there are none. The five that are used stand in the
+/// order of `LandCombatMemberValues.stat_values`: soft and hard defence, hardness, soft and hard attack. The last one, the most hit points
+/// before the game's own maximum was recorded, may be missing.
+priv const PANEL_NAMES: [str; 11] = ["panel_stats[11]", "panel_stats[12]", "panel_stats[20]", "panel_stats[9]", "panel_stats[10]", "panel_stats[13]", "panel_stats[14]", "panel_stats[3]", "panel_stats[15]", "panel_stats[21]", "panel_stats[0]"]
+priv const NEEDED_WORDS: u64 = 10
+
+fn alive(table: record.tables.Table) -> Input { Input { column: record.file.Column { table: .Recorded(table.id()), field: .Alive }, step: 1, keep: .Presence } }
+
+priv fn colour_inputs() -> Vec<Input> {
+    let inputs = [
+        alive(.LandCombats), input(.LandCombats, "attackers", .Texts), input(.LandCombats, "defenders", .Texts)
+        alive(.LandCombatDetails), input(.LandCombatDetails, "attacker_bonus", .Numbers), input(.LandCombatDetails, "defender_bonus", .Numbers), input(.LandCombatDetails, "sides", .Sides)
+        alive(.LandCombatDivisions), input(.LandCombatDivisions, "division", .Numbers), input(.LandCombatDivisions, "scales[0]", .Numbers), input(.LandCombatDivisions, "scales[2]", .Numbers)
+        input(.LandCombatDivisions, "own", .MemberValues), alive(.DivisionPanelStats)
+    ]
+    for at in 0..PANEL_NAMES.len() { inputs.push(input(.DivisionPanelStats, PANEL_NAMES[at], if at < 5 || at == NEEDED_WORDS { .Numbers } else { .Presence })) }
+    inputs.push(input(.DivisionPanelStats, "status_maxima[0]", .Numbers))
+    inputs.push(alive(.DivisionStatus))
+    inputs.push(input(.DivisionStatus, "naming", .Nested))
+    inputs.push(input(.DivisionStatus, "movement_stats", .Nested))
+    inputs.push(alive(.DivisionMovement))
+    inputs.push(input(.DivisionMovement, "fuel", .Presence))
+    inputs.push(alive(.Divisions))
+    inputs.push(input(.Divisions, "hit_points", .Numbers))
+    inputs.push(input(.Divisions, "organisation", .Numbers))
+    inputs
+}
+
+priv const COLOUR_INPUTS: Vec<Input> = colour_inputs()
+
+/// The held columns that say which rows of a table are there.
+priv const ALIVE_COLUMNS: [(u64, record.tables.Table); 6] = [
+    (DETAIL_ALIVE, record.tables.Table.LandCombatDetails), (MEMBER_ALIVE, record.tables.Table.LandCombatDivisions), (UNIT + PANEL_ALIVE, record.tables.Table.DivisionPanelStats)
+    (UNIT + STATUS_ALIVE, record.tables.Table.DivisionStatus), (UNIT + MOVEMENT_ALIVE, record.tables.Table.DivisionMovement), (DIVISIONS_ALIVE, record.tables.Table.Divisions)
+]
+
+/// Everything the battles of a run are worked out from.
+priv struct Ground { held: Vec<Held>, rows: BattleRows, rules: Rules }
+
+/// Where the other tables have the rows of a battle and of a division.
+priv struct BattleRows {
+    details: Vec<Option<u32>>
+    /// By battle its members, by side and place.
+    members: Vec<Vec<MemberKey>>
+    /// By division, in the tables that `UNIT_TABLES` names.
+    divisions: Vec<Map<u64, u32>>
+}
+
+@derive(Copy)
+priv struct MemberKey { side: u8, ordinal: u32, row: u32 }
+
+priv const PANELS: u64 = 0
+priv const STATUSES: u64 = 1
+priv const MOVEMENTS: u64 = 2
+priv const DIVISIONS: u64 = 3
+priv const UNIT_TABLES: [record.tables.Table; 4] = [record.tables.Table.DivisionPanelStats, record.tables.Table.DivisionStatus, record.tables.Table.DivisionMovement, record.tables.Table.Divisions]
+
+priv fn keys_of(on: record.file.Recording, run: u64, table: record.tables.Table) -> Vec<record.file.Key> needs { record.file.Reading, std.tasks.Tasks } fails { record.file.Refused } {
+    if on.runs[run].directory.table(.Recorded(table.id())) is .Some(held) { on.keys_of(record.hour.Kept.nothing(), held)? } else { [] }
+}
+
+priv fn rows_by_key(keys: [record.file.Key]) -> Map<u64, u32> {
+    let rows: Map<u64, u32> = Map.new()
+    for row in 0..keys.len() { rows.insert(keys[row].low, row.to_u32()) }
+    rows
+}
+
+priv fn BattleRows.read(on: record.file.Recording, run: u64) -> BattleRows needs { record.file.Reading, std.tasks.Tasks } fails { record.file.Refused } {
+    let combats = keys_of(on, run, .LandCombats)?
+    let details = rows_by_key(keys_of(on, run, .LandCombatDetails)?)
+    let battles = rows_by_key(combats)
+    let rows = BattleRows { details: [details.get_cloned(key.low) for key in combats], members: [[] for _ in combats], divisions: [] }
+    let members = keys_of(on, run, .LandCombatDivisions)?
+    for row in 0..members.len() {
+        // The battle, one bit for the side and 32 for the place.
+        let key = members[row]
+        if battles.get_cloned(key.high << 31 | key.low >> 33) is .Some(battle) { rows.members[battle.to_u64()].push(MemberKey { side: (key.low >> 32 & 1).to_u8(), ordinal: key.low.to_u32(), row: row.to_u32() }) }
+    }
+    for own in mut rows.members { own.sort_by { a, b => a.side.cmp(b.side).then(a.ordinal.cmp(b.ordinal)) } }
+    for table in UNIT_TABLES { rows.divisions.push(rows_by_key(keys_of(on, run, table)?)) }
+    rows
+}
+
+fn colours(on: record.file.Recording, run: u64, first: i32, through: i32, rules: Rules, stop: record.write.Stop) -> LookRows needs { record.file.Reading, std.tasks.Tasks } fails { record.write.NotWritten } {
+    let inputs = Inputs.find(on, run, first, through, COLOUR_INPUTS)
+    let marks = [Marks.find(on, run, first, through, table) for (_, table) in ALIVE_COLUMNS]
+    let read = try BattleRows.read(on, run)
+    let nothing = BattleRows { details: [], members: [], divisions: [] }
+    let rows = match move read {
+        .Ok(whole) => whole
+        .Err(why) => {
+            inputs.refuse(first, through, why.text())
+            nothing
+        }
+    }
+    let looks: Vec<RowLook> = [RowLook.nothing() for _ in rows.details]
+    for (from, to) in inputs.spans(first, through) {
+        let held = inputs.read(on.container, rules, from, to, stop)?
+        let span = Span { first, from, to }
+        for i in 0..ALIVE_COLUMNS.len() { marks[i].show(on, run, rules, span, stop, mut held[ALIVE_COLUMNS[i].0])? }
+        let ground = Ground { held, rows: move rows, rules }
+        std.tasks.par_for_chunks_mut(mut looks, ROWS_AT_ONCE) { index, mut part => for i in 0..part.len() { part[i].follow_battle(ground, index * ROWS_AT_ONCE + i, span) } }
+        rows = move ground.rows
+    }
+    for own in marks { for hours in own.inputs.unread { add_unread(mut inputs.unread, hours) } }
+    LookRows { rows: looks, unread: inputs.unread.clone() }
+}
+
+/// Which rows a table shows in the hours in which it is not whole. Few tables ever are.
+priv struct Marks { table: record.tables.Table, inputs: Inputs }
+
+priv fn Marks.find(on: record.file.Recording, run: u64, first: i32, through: i32, table: record.tables.Table) -> Marks needs { record.file.Reading } {
+    let is_whole = if on.runs[run].directory.table(.Recorded(table.id())) is .Some(own) { !own.standings.any({ stands => stands.standing != .Complete }) } else { true }
+    let wanted: Vec<Input> = []
+    if !is_whole { wanted.push(Input { column: record.file.Column { table: .Recorded(table.id()), field: .Read }, step: 1, keep: .Numbers }) }
+    Marks { table, inputs: Inputs.find(on, run, first, through, wanted) }
+}
+
+/// Leaves of the rows that are there only the hours in which the table shows them.
+priv fn Marks.show(mut marks: Marks, on: record.file.Recording, run: u64, rules: Rules, span: Span, stop: record.write.Stop, mut alive: Held) needs { record.file.Reading, std.tasks.Tasks } fails { record.write.NotWritten } {
+    if marks.inputs.wanted.is_empty() { return }
+    let .Some(own) = on.runs[run].directory.table(.Recorded(marks.table.id())) else { return }
+    let read = marks.inputs.read(on.container, rules, span.from, span.to, stop)?
+    let trace = record.file.Trace.over(span.from, span.to)
+    let start = record.file.Plane.with_capacity(.Number, own.rows())
+    let moves: Vec<(u64, i32, bool)> = []
+    let begun = own.standings_by(0, span.from)
+    for row in 0..own.rows() {
+        let (there, mark, stood) = (alive.pen(row.to_u32(), span.from), read[0].pen(row.to_u32(), span.from), begun)
+        let shown = own.shows(stood, there, mark)
+        start.clear(row, if shown { .Value } else { .Absent }, 0)
+        let hour = span.from
+        loop {
+            let next = there.next
+            // A row that is not there is not shown, however its table stands.
+            if there.is_there() {
+                next = std.num.min(next, mark.next)
+                if stood < own.standings.len() { next = std.num.min(next, own.standings[stood].from) }
+            }
+            if next > span.to || next == std.i32.MAX { break }
+            hour = next
+            there.go(alive, hour)
+            mark.go(read[0], hour)
+            stood = own.standings_by(stood, hour)
+            let now = own.shows(stood, there, mark)
+            if now != shown { moves.push((row, hour, now)) }
+            shown = now
+        }
+    }
+    trace.opened(start, span.from)
+    for (row, hour, now) in moves { if now { trace.number(row, hour, 0) } else { trace.emptied(row, hour, .Absent, 0) } }
+    let room = Room.new()
+    let made = try room.lay_out(trace, .Presence)
+    match move made {
+        .Ok(stretch) => alive.stretches = [stretch]
+        .Err(why) => {
+            alive.stretches = []
+            marks.inputs.refuse(span.from, span.to, why.text())
+        }
+    }
+}
+
+/// How many standings have begun by `hour`, of which the first `known` are known to.
+priv fn record.file.TableDirectory.standings_by(table: record.file.TableDirectory, known: u64, hour: i32) -> u64 {
+    let count = known
+    while count < table.standings.len() && table.standings[count].from <= hour { count += 1 }
+    count
+}
+
+/// Whether a table shows a row once `stood` of its standings have begun, as `Planes.shows` says it of a read.
+priv fn record.file.TableDirectory.shows(table: record.file.TableDirectory, stood: u64, there: Pen, mark: Pen) -> bool {
+    match if stood == 0 { record.file.Standing.Complete } else { table.standings[stood - 1].standing } {
+        .Complete => there.is_there()
+        .Truncated { .. } => there.is_there() && (!table.truncatable || mark.is_there() && mark.cell.number != 0)
+        _ => false
+    }
+}
+
+/// A division that fights.
+@derive(Copy)
+priv struct Fighter { id: u64, alive: Pen, organisation: Pen }
+
+/// A list of divisions as a pen had it when something was made of it.
+@derive(Copy, Eq)
+priv struct ListAt { stretch: u32, cell: Cell }
+
+priv fn list_at(pen: Pen) -> ListAt { ListAt { stretch: pen.stretch, cell: pen.cell } }
+
+priv const NO_LIST: ListAt = ListAt { stretch: std.u32.MAX, cell: Cell { state: .Unrecorded, number: -1 } }
+
+/// A division that is committed in the first hours of a battle, when too few losses are known and the damage is estimated.
+priv struct Unit {
+    id: u64
+    /// Its row among the battle's members.
+    member: Option<u32>
+    pens: Vec<Pen>
+    /// What the pens say holds before this hour.
+    until: i32
+    facts: Option<UnitFacts>
+}
+
+@derive(Copy)
+priv struct UnitFacts { values: [i64; 5], own_scale: i64, damage_scale: i64, strength: Option<i64>, most: Option<i64> }
+
+@derive(Copy)
+priv struct MemberPens { key: MemberKey, alive: Pen, division: Pen }
+
+/// A battle as it is followed. The pens of its lists and details come first.
+priv struct Battle {
+    row: u64
+    alive: Pen
+    begun: bool
+    fighting: [Pen; 2]
+    fighters: [Vec<Fighter>; 2]
+    lists: [ListAt; 2]
+    detail: Pen
+    bonus: [Pen; 2]
+    sides: [Pen; 6]
+    members: Vec<MemberPens>
+    /// The members say the same before this hour.
+    members_until: i32
+    units: [Vec<Unit>; 2]
+    committed: [ListAt; 2]
+}
+
+priv fn RowLook.follow_battle(mut look: RowLook, ground: Ground, row: u64, span: Span) {
+    let blank: [Pen; 6] = [NOWHERE; 6]
+    let battle = Battle {
+        row, alive: ground.held[COMBAT_ALIVE].pen(row.to_u32(), span.from), begun: false, fighting: [NOWHERE, NOWHERE], fighters: [[], []], lists: [NO_LIST, NO_LIST], detail: NOWHERE
+        bonus: [NOWHERE, NOWHERE], sides: blank, members: [], members_until: std.i32.MIN, units: [[], []], committed: [NO_LIST, NO_LIST]
+    }
+    let hour = span.from
+    loop {
+        let next = std.i32.MAX
+        let cell = battle.at(ground, hour, mut next)
+        look.put(span.first, hour, cell)
+        if next > span.to || next == std.i32.MAX { return }
+        hour = next
+    }
+}
+
+/// The colours at `hour`; `next` becomes the first hour in which they may be others. Hours are asked for in their order.
+priv fn Battle.at(mut battle: Battle, ground: Ground, hour: i32, mut next: i32) -> Cell {
+    battle.alive.go(ground.held[COMBAT_ALIVE], hour)
+    next = battle.alive.next
+    if !battle.alive.is_there() { return battle.alive.cell }
+    if !battle.begun { battle.begin(ground, hour) }
+    let colour = battle.colours_at(ground, hour, mut next)
+    Cell { state: .Value, number: colour ?? (UNKNOWN << 2 | UNKNOWN) }
+}
+
+priv fn Battle.begin(mut battle: Battle, ground: Ground, hour: i32) {
+    battle.begun = true
+    let row = battle.row.to_u32()
+    let detail = ground.rows.details[battle.row]
+    for side in 0..2u64 {
+        battle.fighting[side] = ground.held[FIGHTING + side].pen(row, hour)
+        battle.bonus[side] = ground.held[BONUS + side].pen_of(detail, hour)
+    }
+    battle.detail = ground.held[DETAIL_ALIVE].pen_of(detail, hour)
+    for part in 0..SIDE_PARTS { battle.sides[part] = ground.held[SIDES + part].pen_of(detail, hour) }
+}
+
+@inline
+priv fn follow(mut pen: Pen, held: Held, hour: i32, mut next: i32) {
+    pen.go(held, hour)
+    next = std.num.min(next, pen.next)
+}
+
+/// None when something that is needed is not there. `next` becomes the first hour in which that, too, may change.
+@overflow(wrap)
+priv fn Battle.colours_at(mut battle: Battle, ground: Ground, hour: i32, mut next: i32) -> Option<i64> {
+    follow(mut battle.detail, ground.held[DETAIL_ALIVE], hour, mut next)
+    for side in 0..2u64 {
+        follow(mut battle.fighting[side], ground.held[FIGHTING + side], hour, mut next)
+        follow(mut battle.bonus[side], ground.held[BONUS + side], hour, mut next)
+    }
+    for part in 0..SIDE_PARTS { follow(mut battle.sides[part], ground.held[SIDES + part], hour, mut next) }
+    if !battle.detail.is_there() || !battle.sides[LOSS_COUNT].is_there() { return .None }
+    let scores: [i64; 2] = [0, 0]
+    for side in 0..2u64 {
+        let organisation = battle.organisation(ground, side, hour, mut next)
+        let .Some(sum) = organisation else { return .None }
+        if battle.sides[LOSS_COUNT + side].cell.number < 24 {
+            let estimate = battle.early_damage(ground, 1 - side, hour, mut next)
+            let .Some(damage) = estimate else { return .None }
+            scores[side] = if damage > 99 { ratio(sum, damage) } else { 0x0017_4875_6160 }
+        } else {
+            let average = ratio(battle.sides[LOSSES + side].cell.number, 2_400_000)
+            scores[side] = ratio(sum, if average < 1 { 100 } else { average })
+        }
+    }
+    .Some(tint(scores[1], scores[0]) << 2 | tint(scores[0], scores[1]))
+}
+
+/// How a side sees the battle that has `own` against `other`.
+@overflow(wrap)
+fn tint(own: i64, other: i64) -> i64 { if own > other * 110_000 / WHOLE { AHEAD } else if other > own * 110_000 / WHOLE { BEHIND } else { EVEN } }
+
+/// The game's 1, with five decimals.
+const WHOLE: i64 = 100_000
+
+@inline @overflow(wrap)
+priv fn fixed_mul(a: i64, b: i64) -> i64 { a * b / WHOLE }
+
+@overflow(wrap)
+priv fn is_number(value: i64) -> bool { value.to_u64() + 0x7fff_ffff_ffff_fffe < 0xffff_ffff_ffff_fffd }
+
+@overflow(wrap)
+priv fn ratio(value: i64, denominator: i64) -> i64 { if is_number(value) { value * WHOLE / denominator } else { std.u32.MAX.to_i64() } }
+
+@overflow(wrap)
+priv fn coarse_strength(strength: i64, most: i64) -> i64 {
+    let fraction = if most != 0 && is_number(strength) { std.num.min(std.num.max(strength * WHOLE / most, 0), WHOLE) } else { WHOLE }
+    std.num.max(fraction * 1_000_000 / 10_000_000_000, 1) * 10_000
+}
+
+/// The organisation of all divisions that fight on a side, or none when one of them has no row.
+@overflow(wrap)
+priv fn Battle.organisation(mut battle: Battle, ground: Ground, side: u64, hour: i32, mut next: i32) -> Option<i64> {
+    let alive: view Held = ground.held[DIVISIONS_ALIVE]
+    let organisation: view Held = ground.held[ORGANISATION]
+    let now = list_at(battle.fighting[side])
+    if battle.lists[side] != now {
+        battle.lists[side] = now
+        let ids = ids_in(battle.fighting[side].text(ground.held[FIGHTING + side]))
+        let before = std.mem.replace(mut battle.fighters[side], [])
+        for id in ids {
+            if place_of(before, id) is .Some(at) { battle.fighters[side].push(before[at]) } else {
+                let row = ground.rows.divisions[DIVISIONS].get_cloned(id)
+                battle.fighters[side].push(Fighter { id, alive: alive.pen_of(row, hour), organisation: organisation.pen_of(row, hour) })
+            }
+        }
+    }
+    let (sum, whole): (i64, bool) = (0, true)
+    for fighter in mut battle.fighters[side] {
+        follow(mut fighter.alive, alive, hour, mut next)
+        follow(mut fighter.organisation, organisation, hour, mut next)
+        if fighter.alive.is_there() && fighter.organisation.is_there() { sum += fighter.organisation.amount(organisation) } else { whole = false }
+    }
+    if whole { .Some(sum) } else { .None }
+}
+
+priv fn place_of(fighters: [Fighter], id: u64) -> Option<u64> {
+    for at in 0..fighters.len() { if fighters[at].id == id { return .Some(at) } }
+    .None
+}
+
+priv fn ids_in(bytes: [u8]) -> Vec<u64> { [std.bytes.load_u64_le(bytes, 8 * at) for at in 0..bytes.len() / 8] }
+
+/// The damage that a side is expected to do while fewer than 24 losses of the other are known.
+@overflow(wrap)
+priv fn Battle.early_damage(mut battle: Battle, ground: Ground, firing: u64, hour: i32, mut next: i32) -> Option<i64> {
+    battle.muster(ground, hour)
+    next = std.num.min(next, battle.members_until)
+    let is_whole = true
+    for side in 0..2u64 {
+        for unit in mut battle.units[side] {
+            unit.follow(ground, hour)
+            next = std.num.min(next, unit.until)
+            if unit.facts is .None { is_whole = false }
+        }
+    }
+    if !is_whole { return .None }
+    let (hardness, defended): (i64, i64) = (0, 0)
+    let targets = battle.units[1 - firing].len().to_i64()
+    for unit in battle.units[1 - firing] {
+        if unit.facts is .Some(facts) {
+            hardness += facts.values[2]
+            defended += facts.values[firing]
+        }
+    }
+    if targets > 0 {
+        hardness = hardness * WHOLE / (targets * WHOLE)
+        defended = defended * WHOLE / (targets * WHOLE)
+    }
+    defended = fixed_mul(defended, 10_000)
+    let bonus = battle.bonus[firing].amount(ground.held[BONUS + firing])
+    let total: i64 = 0
+    for unit in battle.units[firing] {
+        let .Some(facts) = unit.facts else { return .None }
+        let (.Some(strength), .Some(most)) = (facts.strength, facts.most) else { return .None }
+        let soft = fixed_mul(fixed_mul(facts.values[3], 10_000), WHOLE - hardness)
+        let hard = fixed_mul(fixed_mul(facts.values[4], 10_000), hardness)
+        let attack = fixed_mul(soft + hard, fixed_mul(facts.damage_scale, facts.own_scale))
+        let covered = fixed_mul(fixed_mul(std.num.min(attack, defended), ground.rules.avoid_with_defence), 1_000)
+        let uncovered = fixed_mul(fixed_mul(std.num.max(attack - defended, 0), ground.rules.avoid_without_defence), 1_000)
+        let damage = (coarse_strength(strength, most) + bonus) * ground.rules.organisation_die.to_i64() * 50_000 / WHOLE
+        total += fixed_mul(damage, covered + uncovered)
+    }
+    .Some(total)
+}
+
+/// Finds the member row of every committed division anew, when the lists or the members have changed.
+priv fn Battle.muster(mut battle: Battle, ground: Ground, hour: i32) {
+    let alive: view Held = ground.held[MEMBER_ALIVE]
+    let division: view Held = ground.held[MEMBER_DIVISION]
+    let moved = hour >= battle.members_until
+    if moved {
+        if battle.members.is_empty() { for key in ground.rows.members[battle.row] { battle.members.push(MemberPens { key, alive: alive.pen(key.row, hour), division: division.pen(key.row, hour) }) } }
+        let until = std.i32.MAX
+        for member in mut battle.members {
+            follow(mut member.alive, alive, hour, mut until)
+            follow(mut member.division, division, hour, mut until)
+        }
+        battle.members_until = until
+    }
+    for side in 0..2u64 {
+        let now = list_at(battle.sides[COMMITTED + side])
+        if !moved && battle.committed[side] == now { continue }
+        battle.committed[side] = now
+        let ids = ids_in(battle.sides[COMMITTED + side].text(ground.held[SIDES + COMMITTED + side]))
+        let before = std.mem.replace(mut battle.units[side], [])
+        for id in ids {
+            let member: Option<u32> = .None
+            // Of two rows for one division it is the last.
+            for own in battle.members { if own.key.side.to_u64() == side && own.alive.is_there() && own.division.is_there() && own.division.cell.number.to_u64() == id { member = .Some(own.key.row) } }
+            if before.find_index({ held => held.id == id && held.member == member }) is .Some(at) { battle.units[side].push(before[at].clone()) } else { battle.units[side].push(Unit { id, member, pens: [], until: std.i32.MIN, facts: .None }) }
+        }
+    }
+}
+
+/// Which row of its tables each of a unit's columns is read from.
+priv fn Unit.row_for(unit: Unit, ground: Ground, column: u64) -> Option<u32> {
+    if column < PANEL_ALIVE { return unit.member }
+    let table = if column < STATUS_ALIVE { PANELS } else if column < MOVEMENT_ALIVE { STATUSES } else if column < DIVISION_ALIVE { MOVEMENTS } else { DIVISIONS }
+    ground.rows.divisions[table].get_cloned(unit.id)
+}
+
+priv fn Unit.follow(mut unit: Unit, ground: Ground, hour: i32) {
+    if hour < unit.until { return }
+    if unit.pens.is_empty() { for column in 0..UNIT_COLUMNS { unit.pens.push(ground.held[UNIT + column].pen_of(unit.row_for(ground, column), hour)) } }
+    unit.until = std.i32.MAX
+    for column in 0..UNIT_COLUMNS { follow(mut unit.pens[column], ground.held[UNIT + column], hour, mut unit.until) }
+    unit.facts = unit.read(ground)
+}
+
+/// What the pens say. None without a member row or without its values (`LandCombatDivisionRow::values_of`).
+priv fn Unit.read(unit: Unit, ground: Ground) -> Option<UnitFacts> {
+    if unit.member is .None { return .None }
+    let pens: view Vec<Pen> = unit.pens
+    let values: [i64; 5] = [0; 5]
+    if pens[OWN_VALUES].is_there() {
+        let own = pens[OWN_VALUES].text(ground.held[UNIT + OWN_VALUES])
+        for i in 0..5u64 { values[i] = std.bytes.load_u64_le(own, 8 * i).to_i64() }
+    } else {
+        for column in PANEL_ALIVE..PANEL_WORDS + NEEDED_WORDS { if !pens[column].is_there() { return .None } }
+        for column in STATUS_ALIVE..DIVISION_ALIVE { if !pens[column].is_there() { return .None } }
+        for i in 0..5u64 { values[i] = pens[PANEL_WORDS + i].amount(ground.held[UNIT + PANEL_WORDS + i]) }
+    }
+    .Some(UnitFacts {
+        values, own_scale: pens[OWN_SCALE].amount(ground.held[UNIT + OWN_SCALE]), damage_scale: pens[DAMAGE_SCALE].amount(ground.held[UNIT + DAMAGE_SCALE])
+        strength: if pens[DIVISION_ALIVE].is_there() { amount_in(pens[HIT_POINTS], ground.held[UNIT + HIT_POINTS]) } else { .None }
+        most: if pens[PANEL_ALIVE].is_there() { record.tables.domains.land.DivisionPanelStatsRow.shown_maximum(amount_in(pens[PANEL_MAXIMUM], ground.held[UNIT + PANEL_MAXIMUM]), amount_in(pens[PANEL_WORDS + NEEDED_WORDS], ground.held[UNIT + PANEL_WORDS + NEEDED_WORDS])) } else { .None }
+    })
+}
+
+priv fn amount_in(pen: Pen, held: Held) -> Option<i64> { if pen.is_there() { .Some(pen.amount(held)) } else { .None } }

@@ -42,12 +42,7 @@ priv fn all_ends(text: str) -> Vec<u64> {
     while at < text.len() {
         let c = std.text.decode_char(text, at)
         if is_break(c.c) {
-            let end = at
-            while end > 0 {
-                let before = std.text.char_start_before(text, end)
-                if !is_loose_end(std.text.decode_char(text, before).c) { break }
-                end = before
-            }
+            let end = without_loose_end(text, at)
             if end > 0 { ends.push(end) }
         }
         at += c.len
@@ -85,6 +80,25 @@ pub fn word_ends(text: str) -> Vec<u64> {
 pub fn first_word(text: str) -> view str {
     for end in all_ends(text) { if has_word(text[..end]) { return text[..end] } }
     text[..]
+}
+/// Where the first word of a name ends, also one that says nothing, such as "1st".
+pub fn first_end(text: str) -> u64 {
+    let at: u64 = 0
+    while at < text.len() {
+        let c = std.text.decode_char(text, at)
+        if is_break(c.c) { let end = without_loose_end(text, at); if end > 0 { return end } }
+        at += c.len
+    }
+    text.len()
+}
+priv fn without_loose_end(text: str, from: u64) -> u64 {
+    let end = from
+    while end > 0 {
+        let before = std.text.char_start_before(text, end)
+        if !is_loose_end(std.text.decode_char(text, before).c) { break }
+        end = before
+    }
+    end
 }
 /// How much of each name is needed to tell it from the others: the first cut that no other name has too.
 pub fn unique_ends(names: [str]) -> Vec<u64> {
@@ -140,6 +154,10 @@ priv fn Cx.cut_at(cx: Cx, text: str, end: u64, role: draw.style.TypeRole, max_wi
     line.is_number = false
     .Some(line)
 }
+/// A text cut anywhere, with three dots behind it: for what no word of fits. Nothing where there is no room at all.
+pub fn Cx.clip_label(cx: Cx, text: str, role: draw.style.TypeRole, width: f32) -> draw.text.Line needs { draw.text.Measure } { if text.is_empty() || width <= 0.0 { cx.shape("", role, .Some(0.0)) } else { cx.shape(text, role, .Some(width)) } }
+/// As many of its words as fit, or as much of the first one.
+pub fn Cx.fit_or_clip(cx: Cx, text: str, role: draw.style.TypeRole, width: f32) -> draw.text.Line needs { draw.text.Measure } { if cx.fit_words(text, role, width) is .Some(line) { line } else { cx.clip_label(text, role, width) } }
 /// Nothing drawn, and whether that hides something.
 priv fn Cx.no_line(cx: Cx, role: draw.style.TypeRole, hides: bool) -> draw.text.Line needs { draw.text.Measure } {
     let line = draw.text.Measure.shape("", cx.letters(role), .Some(0.0))
@@ -173,7 +191,8 @@ pub fn Cx.flag_set(cx: Cx, names: [str], rooms: [f32], role: draw.style.TypeRole
     .Named
 }
 priv fn least_text(name: str, end: u64) -> str { if end >= name.len() { name.clone() } else { "${name[..end]}…" } }
-priv fn Cx.least_width(cx: Cx, name: str, end: u64, role: draw.style.TypeRole) -> f32 needs { draw.text.Measure } { cx.width(least_text(name, end), role) }
+/// The room a name needs at least that is cut at `end`, one of `unique_ends`.
+pub fn Cx.least_width(cx: Cx, name: str, end: u64, role: draw.style.TypeRole) -> f32 needs { draw.text.Measure } { cx.width(least_text(name, end), role) }
 /// The room each name needs at least.
 pub fn Cx.least_widths(cx: Cx, names: [str], role: draw.style.TypeRole) -> Vec<f32> needs { draw.text.Measure } {
     let least = unique_ends(names)

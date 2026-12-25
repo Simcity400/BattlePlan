@@ -33,8 +33,6 @@ fn held() -> usize {
     engine_heap::committed().unwrap_or(0)
 }
 
-/// What a picture costs, step by step: the ticks of the processor and how often memory was taken for placing the figures, moving them on,
-/// making the draws of all cameras, and recording them. `M9_POSES=apart` leaves the poses to the app's worker.
 pub fn cost(read: &Read, input: &mut Input) -> io::Result<Vec<String>> {
     let (device, queue) = crate::card()?;
     let still = pictures::relief(read, &device, &queue)?;

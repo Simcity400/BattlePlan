@@ -1,0 +1,206 @@
+namespace record.looks
+
+/// Rows that come and go and change, by hour: `cells[row][hour]`.
+priv fn made_rows(rows: u64, hours: u64, mut random: std.rand.Rng) -> Vec<Vec<Cell>> {
+    let all: Vec<Vec<Cell>> = []
+    for row in 0..rows {
+        let (own, now): (Vec<Cell>, Cell) = ([], GONE)
+        for _ in 0..hours {
+            // Every third row is never there, and rows are as different in how often they change as real ones.
+            if row % 3 != 0 && random.below(1 + row % 7 * 3) == 0 {
+                now = match random.below(12) {
+                    0 => GONE
+                    1 => Cell { state: .Missing, number: random.below(300).to_i64() }
+                    2 => Cell { state: .Unrecorded, number: 0 }
+                    3 => Cell { state: .Value, number: std.i64.MIN + random.below(3).to_i64() }
+                    4 => Cell { state: .Value, number: std.i64.MAX - random.below(3).to_i64() }
+                    _ => Cell { state: .Value, number: random.below(200).to_i64() - 100 }
+                }
+            }
+            own.push(now)
+        }
+        all.push(own)
+    }
+    all
+}
+
+/// The hours `from..to` of the rows as one trace.
+priv fn trace_over(cells: [Vec<Cell>], from: u64, to: u64) -> record.file.Trace fails { record.file.Refused } {
+    let rows: Vec<RowLook> = []
+    for own in cells {
+        let look = RowLook.nothing()
+        for hour in from..to { look.put(from.to_i32(), hour.to_i32(), own[hour]) }
+        rows.push(look)
+    }
+    trace_of(rows, .Number, from.to_i32(), to.to_i32() - 1)?
+}
+
+test "a pen tells every hour of a row, from wherever it begins" {
+    let random = std.rand.seeded(5)
+    for few in [false, true] {
+        let cells = made_rows(40, 130, mut random)
+        // With few rows there each is found by its number, else by its place.
+        if few { for row in 0..cells.len() { if row % 5 != 1 { for hour in 0..130u64 { cells[row][hour] = GONE } } } }
+        let room = Room.new()
+        let held = Held { stretches: [], step: 1 }
+        for (from, to) in [(0u64, 50u64), (50, 51), (51, 130)] { held.stretches.push(room.lay_out(trace_over(cells, from, to)?, .Numbers)?) }
+        assert held.stretches[0].rows.is_empty() != few
+        for row in 0..cells.len() {
+            for begin in [0u64, 1, 49, 50, 51, 77, 129] {
+                let pen = held.pen(row.to_u32(), begin.to_i32())
+                let hour = begin
+                while hour < 130 {
+                    assert pen.cell == cells[row][hour]
+                    // Nothing changes before the hour it names.
+                    let next = std.num.min(pen.next.to_u64(), 130)
+                    for quiet in hour..next { assert cells[row][quiet] == pen.cell }
+                    hour = if row % 2 == 0 { std.num.max(next, hour + 1) } else { hour + 1 + random.below(9) }
+                    if hour < 130 { pen.go(held, hour.to_i32()) }
+                }
+            }
+        }
+        // A row that the table got later, and one that it never has.
+        assert held.pen(1_000, 20).cell == GONE && Held.pen_of(held, .None, 3).next == std.i32.MAX
+    }
+}
+
+test "an amount is the stored steps, but for the marks that are no amount" {
+    assert amount_of(7, 10_000) == 70_000 && amount_of(-7, 100) == -700
+    for mark in [std.i64.MIN, std.i64.MIN + 1, std.i64.MAX] { assert amount_of(mark, 10_000) == mark }
+    assert amount_of(std.i64.MIN + 2, 1) == std.i64.MIN + 2
+}
+
+/// Looks of a run of 130 hours whose tables have these rows.
+priv fn made_looks(rows: u64, mut random: std.rand.Rng) -> Looks fails { record.file.Refused } {
+    let looks = Looks { run: 4, first: 0, through: 129, traces: [], unread: [[], [], [], []] }
+    for look in LOOKS {
+        if look != .Countries {
+            looks.traces.push(trace_over(made_rows(rows, 130, mut random), 0, 130)?)
+            continue
+        }
+        let row = RowLook.nothing()
+        for (hour, list) in [(0i32, "ab"), (4, ""), (9, "ab"), (129, "abcdefgh")] {
+            let cell = row.cell_of(std.bytes.of_str(list))
+            row.put(0, hour, cell)
+        }
+        looks.traces.push(trace_of([RowLook.nothing(), row], .Bytes, 0, 129)?)
+    }
+    looks
+}
+
+/// A run with just the tables that the looks belong to.
+priv fn directory_for(looks: Looks) -> record.file.RunDirectory {
+    let directory = record.file.RunDirectory.starting(looks.run, record.file.RunStart { first: looks.first, ..record.file.RunStart.nowhere() })
+    directory.through = looks.through
+    for look in LOOKS {
+        if look == .Attrition { continue }
+        let rows = looks.trace(look).rows().to_u32()
+        let extent = record.file.Extent { offset: 12, stored: 8 * rows, raw: 8 * rows, codec: .Packed, check: 0 }
+        directory.tables.push(record.file.TableDirectory {
+            table: .Recorded(look.table().id()), shape: .State, spatial: false, refresh: .Hourly, truncatable: false, capture: .Full, owner: .None
+            keys: rows, key_blocks: [record.file.KeyBlock { first: 0, count: rows, section: record.file.SectionRef { extent, slot: .None } }], standings: [], columns: [], log_blocks: [], amendments: []
+        })
+    }
+    directory
+}
+
+const SOME_RULES: Rules = Rules { supply_very_low: 20_000, supply_low: 35_000, supply_show: 50_000, avoid_with_defence: 9_000_000, avoid_without_defence: 6_000_000, organisation_die: 4 }
+
+/// The section as it stands behind its frame in a recording.
+priv fn body(looks: Looks, rules: Rules) -> Vec<u8> {
+    let out = record.write.section(.Named)
+    out.push_bytes(looks.encode(rules))
+    out.view_of().to_vec()
+}
+
+test "looks come back out of their section as they were" {
+    let random = std.rand.seeded(9)
+    let looks = made_looks(35, mut random)?
+    let directory = directory_for(looks)
+    let raw = body(looks, SOME_RULES)
+    let .Some(back) = decode(raw, directory, SOME_RULES)? else { assert false; return }
+    assert back.is_whole() && back.run == 4 && back.first == 0 && back.through == 129
+    for look in LOOKS {
+        let (own, other) = (back.trace(look), looks.trace(look))
+        assert own.kind == other.kind && own.start == other.start && own.changes().to_vec() == other.changes().to_vec() && own.cells.len() == other.cells.len()
+        for cell in 0..own.cells.len() {
+            assert own.cells.states[cell] == other.cells.states[cell] && own.cells.numbers[cell] == other.cells.numbers[cell]
+            if own.kind == .Bytes { assert own.cells.bytes(cell) == other.cells.bytes(cell) }
+        }
+    }
+    // Looks of other settings, or of a run that has other hours by now, are none.
+    assert decode(raw, directory, Rules { supply_low: 35_001, ..SOME_RULES })? is .None
+    assert decode(raw, directory, Rules { organisation_die: 5, ..SOME_RULES })? is .None
+    directory.through = 130
+    assert decode(raw, directory, SOME_RULES)? is .None
+}
+
+test "looks whose cells are not numbered as they come are refused" {
+    let random = std.rand.seeded(9)
+    let looks = made_looks(5, mut random)?
+    let directory = directory_for(looks)
+    // Lists of two rows: one that no row names, then one that comes in the first hour behind one that comes later.
+    for way in 0..3u64 {
+        let trace = record.file.Trace.over(0, 129)
+        let start = record.file.Plane.with_capacity(.Bytes, 2)
+        start.clear(0, .Absent, 0)
+        start.clear(1, .Absent, 0)
+        if way == 0 { let _nobody = trace.cells.text(b"nobody")? }
+        if way == 1 {
+            let _later = trace.cells.text(b"cd")?
+        }
+        trace.opened(start, 0)
+        trace.bytes(1, 4, b"ab")
+        if way > 0 { trace.bytes(1, 9, b"cd") }
+        looks.traces[3] = move trace
+        let raw = body(looks, SOME_RULES)
+        assert ((try decode(raw, directory, SOME_RULES)) is .Ok(.Some(_))) == (way == 2)
+    }
+}
+
+test "damaged looks are refused or stay within their run" {
+    let random = std.rand.seeded(10)
+    let looks = made_looks(12, mut random)?
+    let directory = directory_for(looks)
+    let raw = body(looks, SOME_RULES)
+    let refused: u64 = 0
+    for at in 0..raw.len() {
+        for bit in [1u8, 0x80] {
+            let bad = raw.clone()
+            bad[at] = bad[at] ^ bit
+            let read = try decode(bad, directory, SOME_RULES)
+            match move read {
+                .Err(_) => refused += 1
+                .Ok(.None) => refused += 1
+                .Ok(.Some(held)) => for look in LOOKS {
+                    let trace = held.trace(look)
+                    for change in trace.changes() { assert (change >> 32) <= 129 && (change & 0xffff_ffff) < trace.cells.len() }
+                }
+            }
+        }
+        let short = try decode(raw[0..at], directory, SOME_RULES)
+        assert !(short is .Ok(.Some(_)))
+    }
+    assert refused > raw.len()
+}
+
+test "a battle is ahead only by more than a tenth" {
+    assert tint(1_101, 1_000) == AHEAD && tint(1_100, 1_000) == EVEN && tint(1_000, 1_100) == EVEN && tint(1_000, 1_101) == BEHIND
+    assert ratio(5, 2) == 250_000 && ratio(std.i64.MAX, 2) == std.u32.MAX.to_i64() && ratio(std.i64.MIN, 2) == std.u32.MAX.to_i64()
+    // Strength counts in tenths, and never less than one.
+    assert coarse_strength(300, 300) == 100_000 && coarse_strength(199, 200) == 90_000 && coarse_strength(0, 200) == 10_000 && coarse_strength(5, 0) == 100_000
+}
+
+test "a crate stands below its threshold" {
+    let rows = [(19_999i64, 0i64), (20_000, 1), (34_999, 1), (35_000, 2), (49_999, 2), (50_000, 3)]
+    for (ratio, crate_) in rows { assert crate_at(ratio, SOME_RULES) == crate_ }
+}
+
+test "the spans of a run hold every hour once" {
+    assert spans_of([], 10, 90) == [(10, 90)]
+    // By their ends: the hours at which about so many changes have gathered, and what is left goes with the last span.
+    let spans = spans_of([(40, 2_900_000), (25, 200_000), (60, 2_000_000), (80, 1_900_000), (90, 4_000_000), (90, 1)], 10, 90)
+    assert spans == [(10, 40), (41, 60), (61, 80), (81, 90)]
+    // Many epochs that end in one hour make no empty span.
+    assert spans_of([(40, 3_000_000), (40, 3_000_000), (89, 3_000_000), (90, 3_000_000)], 10, 90) == [(10, 40), (41, 89), (90, 90)]
+}

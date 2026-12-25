@@ -1,5 +1,6 @@
 /// The game's own program, read from its file or from the running game. `exe.build` says which build it is,
-/// `exe.sites` finds its functions and globals, `exe.tables` reads the tables compiled into it.
+/// `exe.sites` finds its functions and globals, `exe.tables` reads the tables compiled into it. Both do so for the native Linux game as well,
+/// with what `exe.elf` reads of its file and `exe.linux` knows of its places.
 namespace exe
 
 /// A place in the game's program, named by its position in the reference build. Only `exe.sites` turns it into

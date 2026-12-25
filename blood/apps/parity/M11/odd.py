@@ -15,7 +15,6 @@ import sys
 TOKEN = re.compile(rb'#[^\n]*|"(?:[^"\\\n]|\\.)*"?|[{}=]|[^\s{}="#]+')
 NUMBER = re.compile(rb"^@?-?\d+(\.\d+)?%{0,2}$")
 SHARE = {".gui": 5, ".gfx": 1}
-# What the game reads and its own files hardly ever have.
 RARE = {
     b"scrollbartype": [b"useRangeLimit = yes rangeLimitMin = 20 rangeLimitMax = 60 rangeLimitMinIcon = NAME rangeLimitMaxIcon = NAME", b"slider_pos_shift = { x = 3 y = -2 }", b"useRangeLimit = yes rangeLimitMax = 1"],
     b"gridboxtype": [b"padding = { left = 5 top = -3 right = 4 bottom = 2 }", b"padding = { left = -8 top = 6 right = 0 bottom = -9 }", b"orientation = center", b"orientation = center_down", b"orientation = lower_right"],
@@ -88,7 +87,6 @@ def main():
     texts = {path: path.read_bytes() for path in files}
     for path, text in texts.items():
         for block, key, start, end, *_ in pairs(text):
-            # What stands for a value of its own file means nothing in another one.
             if key is not None and not text[start:end].startswith(b"@"):
                 seen[path.suffix, key].add(text[start:end])
                 of_block[path.suffix, block].add((key, text[start:end]))
@@ -99,14 +97,11 @@ def main():
     changes = 0
     for path, text in texts.items():
         edits = []
-        # The icons of a scrollbar's limits are elements that lie in it.
         knobs = [(start, text[start:end]) for _, key, start, end, _, outer in pairs(text) if key == b"name" and outer == b"scrollbartype"]
         siblings = [(end, text[start:end]) for _, key, start, end, _, outer in pairs(text) if key == b"name" and outer == b"windowtype"]
-        # Without these two windows the app shows no map; an outer element of their name would take their place.
         names = [text[start:end] for _, key, start, end, *_ in pairs(text) if key == b"name" and text[start:end].strip(b'"') not in (b"unit_counter_navy", b"naval_combat_mapicon")]
         for block, key, start, end, pair, outer in pairs(text):
             if key == b"name" and outer == b"windowtype" and block != b"windowtype" and chance.randrange(6) == 0:
-                # An old window finds its elements by their names, and the last of a name counts for all.
                 edits.append((start, end, chance.choice([name for at, name in siblings if abs(at - end) < 1500])))
                 continue
             if key is None and block in RARE and chance.randrange(8) == 0:
@@ -121,13 +116,11 @@ def main():
                 known = of_block.get((path.suffix, block))
                 if known and block not in (b"guitypes", b"spritetypes"):
                     own, value = chance.choice(known)
-                    # A window whose block holds one key twice may not be read at all.
                     if own != b"name" and own not in keys(text, start):
                         edits.append((start, end, b" " + own + b" = " + value + b" "))
                 continue
             value = text[start:end]
             if key == b"name":
-                # Two elements of one name; never a window's own, or half of the windows would be gone.
                 if block in (b"containerwindowtype", b"windowtype") or chance.randrange(3):
                     continue
                 edits.append((start, end, chance.choice(names)))

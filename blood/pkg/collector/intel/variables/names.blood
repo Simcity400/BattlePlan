@@ -1,0 +1,82 @@
+/// The names of all variables, each once and with the number that stands for it in the recording.
+namespace collector.intel.variables
+
+/// A name keeps its number until the table of names is told whole again. The numbers rise in the order in which the names were met.
+struct Names {
+    /// Where each name lies in `bytes`: its start and its length.
+    spans: Vec<(u32, u32)>
+    bytes: Vec<u8>
+    /// By hash: the upper half of the hash, and below it the number plus one. 0 for nobody. Their number is a power of two, and at most half of them are taken.
+    priv places: Vec<u64>
+}
+fn Names.new() -> Names { Names { spans: [], bytes: [], places: [] } }
+fn Names.count(names: Names) -> u64 { names.spans.len() }
+fn Names.text(names: Names, number: u32) -> [u8] from { names } {
+    let (start, length) = names.spans[number.to_u64()]
+    names.bytes[start.to_u64()..start.to_u64() + length.to_u64()]
+}
+
+/// Rust's (`hash_bytes`). It stays in memory.
+@overflow(wrap)
+priv fn hash_of(text: [u8]) -> u64 {
+    let state = 0xcbf2_9ce4_8422_2325u64 ^ text.len()
+    let at: u64 = 0
+    while at + 8 <= text.len() {
+        state = (state ^ std.bytes.load_u64_le(text, at)) * 0x517c_c1b7_2722_0a95u64
+        state = (state << 5) | (state >> 59)
+        at += 8
+    }
+    if at < text.len() {
+        let rest: u64 = 0
+        for i in at..text.len() { rest = rest | (text[i].to_u64() << ((i - at) * 8)) }
+        state = (state ^ rest) * 0x517c_c1b7_2722_0a95u64
+    }
+    state ^ (state >> 32)
+}
+
+fn Names.find(names: Names, text: [u8]) -> Option<u32> {
+    if names.places.is_empty() { return .None }
+    let hash = hash_of(text)
+    let mask = names.places.len() - 1
+    let at = hash & mask
+    loop {
+        let there = names.places[at]
+        if there == 0 { return .None }
+        if there >> 32 == hash >> 32 {
+            let number = there.to_u32() - 1
+            if names.text(number) == text { return .Some(number) }
+        }
+        at = (at + 1) & mask
+    }
+}
+/// The number of a name, a new one for a name that nobody had. `.None` when there are too many for the recording.
+fn Names.number(mut names: Names, text: [u8]) -> Option<u32> {
+    if names.find(text) is .Some(known) { return .Some(known) }
+    let number = names.spans.len()
+    let start = names.bytes.len()
+    if number >= std.u32.MAX.to_u64() || text.len() > std.u32.MAX.to_u64() || start + text.len() > std.u32.MAX.to_u64() { return .None }
+    names.bytes.push_bytes(text)
+    names.spans.push((start.to_u32(), text.len().to_u32()))
+    if names.spans.len() * 2 > names.places.len() { names.lay_places(std.num.max(names.places.len() * 2, 64)) } else { names.place(number.to_u32()) }
+    .Some(number.to_u32())
+}
+/// The names from this number on are forgotten again.
+fn Names.cut(mut names: Names, count: u64) {
+    if count >= names.spans.len() { return }
+    names.bytes.truncate(names.spans[count].0.to_u64())
+    names.spans.truncate(count)
+    let places = names.places.len()
+    names.lay_places(places)
+}
+
+priv fn Names.lay_places(mut names: Names, count: u64) {
+    names.places = Vec.filled(count, 0u64)
+    for number in 0..names.spans.len() { names.place(number.to_u32()) }
+}
+priv fn Names.place(mut names: Names, number: u32) {
+    let hash = hash_of(names.text(number))
+    let mask = names.places.len() - 1
+    let at = hash & mask
+    while names.places[at] != 0 { at = (at + 1) & mask }
+    names.places[at] = ((hash >> 32) << 32) | (number.to_u64() + 1)
+}

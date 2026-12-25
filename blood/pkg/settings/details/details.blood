@@ -7,6 +7,8 @@ pub const HEADER: f32 = 32.0f32
 /// So much of a window stays within reach when it is dragged to a side.
 const REACH: f32 = 48.0f32
 pub const NUDGE: f32 = 16.0f32
+/// So many seconds a window waits for its content before it appears with its loading line.
+pub const PATIENCE: f64 = 1.5
 pub const NOTHING_SHOWN: str = "Open a campaign first: a detail shows facts from the campaign on screen."
 const NO_SUBJECT: str = "That item names nothing to open."
 
@@ -62,7 +64,6 @@ pub struct Opening {
     pub stamp: u64
     pub parent: Option<DetailId>
     pub pauses: bool
-    @game.json.Serde(default: true) pub playing: bool
     @game.json.Serde(default: true) pub clock: Clock
 }
 @derive(Eq, game.json.Serde)
@@ -81,7 +82,13 @@ pub struct Window {
     pub parent: Option<DetailId>
     pub pauses: bool
     @game.json.Serde(default: true) pub clock: Clock
+    /// It is on the screen. Before that it takes no key and no click and stops no clock.
+    @game.json.Serde(default: true) pub seen: bool
+    /// It has waited for `PATIENCE`, so it appears as it is.
+    @game.json.Serde(skip: true) pub late: bool
 }
+/// Whether it still waits for its content.
+pub fn Window.withheld(window: Window) -> bool { !window.seen && !window.late }
 @derive(Copy, Eq, game.json.Serde)
 pub struct Dragged { pub id: DetailId, pub dx: f32, pub dy: f32 }
 @derive(Copy, Eq, game.json.Serde)
@@ -89,6 +96,9 @@ pub struct Resized { pub id: DetailId, pub rect: Area }
 @derive(Eq, game.json.Serde)
 pub enum DetailsEvent {
     Open(Opening)
+    /// It has appeared. Whether the clock runs the app itself fills in.
+    @game.json.Serde(skip: true) Seen { id: DetailId, playing: bool }
+    @game.json.Serde(skip: true) Late(DetailId)
     Raise(DetailId)
     @game.json.Serde(skip: true) Retarget { id: DetailId, subject: str }
     @game.json.Serde(fields: true) Drag(Dragged)
@@ -103,7 +113,7 @@ pub enum DetailsEvent {
 pub enum DetailsEffect {
     Focus(DetailId)
     Closed { ids: Vec<DetailId>, back: Origin }
-    /// The clock stops while such a window is open, and goes on afterwards.
+    /// The clock stops while such a window is seen, and goes on afterwards.
     Pause
     Resume
 }
@@ -115,6 +125,23 @@ pub fn Details.new() -> Details { Details { windows: [], last: 0, viewport: .Non
 pub fn Details.windows(details: Details) -> [Window] { details.windows }
 pub fn Details.window(details: Details, id: DetailId) -> Option<view Window> from { details } { if details.at(id) is .Some(at) { .Some(details.windows[at]) } else { .None } }
 pub fn Details.top(details: Details) -> Option<view Window> from { details } { if details.windows.is_empty() { .None } else { .Some(details.windows[details.windows.len() - 1]) } }
+/// The one that opens: the topmost that hasn't appeared yet.
+pub fn Details.waiting(details: Details) -> Option<view Window> from { details } {
+    for i in 0..details.windows.len() {
+        let at = details.windows.len() - 1 - i
+        if !details.windows[at].seen { return .Some(details.windows[at]) }
+    }
+    .None
+}
+/// Those on the screen, the topmost last.
+pub fn Details.visible(details: Details) -> Vec<DetailId> { [window.id for window in details.windows if window.seen] }
+/// The window about this subject at this hour. One that hasn't appeared yet is found at any hour.
+pub fn Details.find(details: Details, endpoint: str, subject: str, hour: i32) -> Option<view Window> from { details } {
+    let known = details.windows.find_index({ window => window.endpoint == endpoint && window.subject == subject && (window.hour == hour || !window.seen) })
+    if known is .Some(at) { .Some(details.windows[at]) } else { .None }
+}
+/// An area moved into the window of the app, and made smaller where it is larger.
+pub fn Details.fits(details: Details, area: Area) -> Area { if details.viewport is .Some(viewport) { fitted(area, viewport) } else { area } }
 pub fn Details.shown(details: Details) -> Option<view Shown> from { details } { if details.shown is .Some(shown) { .Some(shown) } else { .None } }
 /// Whether the windows are about what is shown now.
 pub fn Details.is_about(details: Details, now: Option<settings.campaigns.Shown>) -> bool { is_still(details.shown, now) }
@@ -166,10 +193,10 @@ priv fn Details.close(mut details: Details, id: DetailId) -> Vec<DetailsEffect> 
     let at = details.at(id) ?? fail settings.machine.Undone.Stale
     let back = details.windows[at].from
     let ids = details.family(id)
-    let did_pause = details.windows.any({ window => window.pauses })
+    let did_pause = details.windows.any({ window => window.pauses && window.seen })
     details.windows.retain({ window => !ids.contains(window.id) })
     let effects: Vec<DetailsEffect> = [.Closed { ids, back }]
-    if details.holds_clock && did_pause && !details.windows.any({ window => window.pauses }) {
+    if details.holds_clock && did_pause && !details.windows.any({ window => window.pauses && window.seen }) {
         details.holds_clock = false
         effects.push(.Resume)
     }
@@ -178,9 +205,18 @@ priv fn Details.close(mut details: Details, id: DetailId) -> Vec<DetailsEffect> 
 priv fn Details.raise(mut details: Details, at: u64) -> Vec<DetailsEffect> {
     let window = details.windows[at].clone()
     let _ = try details.windows.remove(at)
-    let id = window.id
+    let (id, is_seen) = (window.id, window.seen)
     details.windows.push(window)
-    [.Focus(id)]
+    if is_seen { [.Focus(id)] } else { [] }
+}
+/// The window is on the screen now.
+priv fn Details.see(mut details: Details, id: DetailId, playing: bool) -> Vec<DetailsEffect> fails { settings.machine.Undone } {
+    let at = details.at(id) ?? fail settings.machine.Undone.Stale
+    if details.windows[at].seen { fail .Unchanged }
+    details.windows[at].seen = true
+    if !details.windows[at].pauses || !playing || details.holds_clock { return [] }
+    details.holds_clock = true
+    [.Pause]
 }
 priv fn Details.open(mut details: Details, asked: Opening) -> Vec<DetailsEffect> fails { settings.machine.Undone } {
     let .Some(shown) = details.shown() else { fail settings.machine.refused(NOTHING_SHOWN) }
@@ -198,22 +234,22 @@ priv fn Details.open(mut details: Details, asked: Opening) -> Vec<DetailsEffect>
     let rect = place(asked.size, asked.fit, asked.source, above, details.viewport ?? Area { x: 0.0f32, y: 0.0f32, w: asked.size.0, h: asked.size.1 })
     details.last += 1
     let id = DetailId { number: details.last }
-    let effects: Vec<DetailsEffect> = []
-    if asked.pauses && asked.playing && !details.holds_clock {
-        details.holds_clock = true
-        effects.push(.Pause)
-    }
     details.windows.push(Window {
         id, endpoint: asked.endpoint.clone(), subject: asked.subject.clone(), title: asked.title.clone(), from: asked.from, rect, home: rect, fit: asked.fit, hour: asked.hour, stamp: asked.stamp,
-        parent: asked.parent, pauses: asked.pauses, clock: asked.clock,
+        parent: asked.parent, pauses: asked.pauses, clock: asked.clock, seen: false, late: false,
     })
-    effects.push(.Focus(id))
-    effects
+    []
 }
 
 pub fn Details.step(mut details: Details, event: DetailsEvent) -> Vec<DetailsEffect> fails { settings.machine.Undone } {
     match event {
         .Open(asked) => return details.open(asked)?
+        .Seen { id, playing } => return details.see(id, playing)?
+        .Late(id) => {
+            let at = details.at(id) ?? fail settings.machine.Undone.Stale
+            if details.windows[at].late { fail .Unchanged }
+            details.windows[at].late = true
+        }
         .Retarget { id, subject } => {
             if subject.is_empty() { fail settings.machine.refused(NO_SUBJECT) }
             let at = details.at(id) ?? fail settings.machine.Undone.Stale

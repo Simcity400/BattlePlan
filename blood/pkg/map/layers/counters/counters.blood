@@ -187,21 +187,19 @@ priv const BATTLEGROUND: u64 = 6
 priv const RETREATS: u64 = 7
 priv const REDEPLOYS: u64 = 8
 
-priv const STATUS_COLUMNS: [AmountColumn; 10] = [
-    amount(.DivisionStatus, "entrenchment"), amount(.DivisionStatus, "entrenchment_cap"), amount(.DivisionStatus, "supply_ratio"), amount(.DivisionStatus, "supply_ratio_exact")
-    amount(.DivisionStatus, "attrition_value"), amount(.DivisionStatus, "attrition_threshold"), amount(.DivisionStatus, "exercising"), amount(.DivisionStatus, "has_order")
+priv const STATUS_COLUMNS: [AmountColumn; 8] = [
+    amount(.DivisionStatus, "entrenchment"), amount(.DivisionStatus, "entrenchment_cap"), looked(.Crate), looked(.Attrition)
+    amount(.DivisionStatus, "exercising"), amount(.DivisionStatus, "has_order")
     amount(.DivisionStatus, "invalid_orders"), amount(.DivisionStatus, "strength_factor")
 ]
 priv const DUG_IN: u64 = 0
 priv const DUG_IN_MOST: u64 = 1
 priv const SUPPLY: u64 = 2
-priv const SUPPLY_EXACT: u64 = 3
-priv const LOSSES: u64 = 4
-priv const LOSSES_FROM: u64 = 5
-priv const EXERCISING: u64 = 6
-priv const HAS_ORDER: u64 = 7
-priv const INVALID_ORDERS: u64 = 8
-priv const STRENGTH_FACTOR: u64 = 9
+priv const LOSSES: u64 = 3
+priv const EXERCISING: u64 = 4
+priv const HAS_ORDER: u64 = 5
+priv const INVALID_ORDERS: u64 = 6
+priv const STRENGTH_FACTOR: u64 = 7
 
 priv const PANEL_COLUMNS: [AmountColumn; 4] = [
     amount(.DivisionPanelStats, "status_maxima[0]"), amount(.DivisionPanelStats, "status_maxima[1]"), amount(.DivisionPanelStats, "panel_stats[0]"), amount(.DivisionPanelStats, "panel_stats[1]")
@@ -514,18 +512,17 @@ priv fn Counters.member_of(out: Counters, i: u64, relations: Relations, vision: 
     let shares: Option<bool> = if own || vision.shares(unit.owner) { .Some(true) } else if vision.seen.relations_gap is .Some(_) { .None } else { .Some(false) }
 
     let sign = map.reads.counters.Member {
-        supply_ratio: .Missing, naval_transfer: .None, entrenchment: 0, entrenchment_cap: 0, attrition: false, exercising: .None, grouped: group != 0, own, has_order: .None, invalid_orders: 0
+        supply: .None, naval_transfer: .None, entrenchment: 0, entrenchment_cap: 0, attrition: false, exercising: .None, grouped: group != 0, own, has_order: .None, invalid_orders: 0
     }
     if out.movement.lanes.known(TRANSFER, i) is .Some(flag) { sign.naval_transfer = .Some(flag != 0) }
     let is_recorded = out.status.rows[i] != NO_ROW
     let (hp, org, bars) = (0i64, 0i64, false)
     if is_recorded {
         let lanes: view Lanes = out.status.lanes
-        let supply = record.tables.domains.land.DivisionStatusRow.supply_ratio_bounds(lanes.known(SUPPLY, i), lanes.known(SUPPLY_EXACT, i))
-        if supply is .Some(bounds) { sign.supply_ratio = map.reads.counters.SupplyRatio.of_bounds(bounds) }
+        sign.supply = map.reads.counters.supply_frame_of(lanes.known(SUPPLY, i))
         sign.entrenchment = lanes.number(DUG_IN, i)
         sign.entrenchment_cap = lanes.number(DUG_IN_MOST, i)
-        sign.attrition = record.tables.domains.land.DivisionStatusRow.attrition(lanes.number(LOSSES_FROM, i), lanes.number(LOSSES, i))
+        sign.attrition = lanes.number(LOSSES, i) != 0
         sign.exercising = .Some(lanes.number(EXERCISING, i) != 0)
         sign.has_order = .Some(lanes.number(HAS_ORDER, i) != 0)
         sign.invalid_orders = lanes.number(INVALID_ORDERS, i).to_u8()

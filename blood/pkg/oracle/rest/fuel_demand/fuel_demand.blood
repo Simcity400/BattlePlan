@@ -1,0 +1,169 @@
+/// What each unit of a country asks for in fuel.
+namespace oracle.rest.fuel_demand
+
+/// Holds the recorded demand (`CountryFuel.demand` with its `FuelDemandParts`) against the divisions, fleets, task forces, army groups and
+/// wings of the save. It makes no group of its own: `oracle.state.economy.compare` runs it inside "economy CountryFuel", behind the fuel
+/// itself, and its refusal is that group's.
+///
+///     oracle.state.economy.compare(captured, save, mut report) { mut report => try oracle.rest.fuel_demand.compare(captured, save, mut report) }
+///
+/// Refuses a demand of another hour, one that was not read whole, and a unit that the save lacks. A recording from before the demand was
+/// kept is only noted. Never in a frame.
+pub fn compare(captured: oracle.Captured, save: content.save.Save, mut report: oracle.Report) fails { record.Invalid } {
+    let groups = oracle.saved_groups(save.naval_history)
+    let rows = demands_of(captured.frame)?
+    let countries = captured.required_countries()?
+    for row in rows {
+        let label = "fuel demand country ${row.country}"
+        let .Some(pack) = oracle.read_of(row.demand) else {
+            report.limitation("current individual fuel demand was not recorded in this schema prefix", label)
+            continue
+        }
+        let tag = countries.required_tag(row.country)?
+        let is_fresh = if pack.hour == .Host { report.read_at_hour(.CountryFuel) } else { pack.hour.at(captured.frame.hour) == captured.frame.hour }
+        check_whole(pack, is_fresh)?
+        compare_census(pack, tag, save.counter_inputs, label, mut report)
+        compare_divisions(pack, save, countries, label, mut report)?
+        compare_task_forces(pack, save, countries, label, mut report)?
+        compare_fleets(pack, save, label, mut report)?
+        compare_groups(pack, save.plans, groups, label, mut report)?
+        compare_wings(pack, save, countries, label, mut report)?
+        report.compared("CountryFuel current demand", pack.divisions.len() + pack.task_forces.len())
+        report.limitation("division retained name cache is unsaved; authored generator operands cannot certify these possibly stale language bytes", label.clone())
+        report.limitation("raw surrender-target and country-link alias bits are not serialized; cached unit and roster quantities do not prove fresh hover-getter equality", label.clone())
+        report.limitation("command raw parent pointer and discriminator bits beyond saved boolean truthiness need a same-boundary native witness", label.clone())
+        report.limitation(
+            "air-site lists/repeated pool occurrences, selected mission, active count, period, live fuel/modifier/ace/capacity/weather operands and daily wrapping projection are unsaved supplying-read state; recording arithmetic is checked, but exact native current-pool/tooltip agreement requires a same-boundary passive witness",
+            label
+        )
+    }
+}
+
+/// The rows of `CountryFuel`, each demand with its parts. One whose parts are not there says why, and `check_whole` refuses it.
+priv fn demands_of(frame: record.derive.Frame) -> Vec<record.tables.domains.economy.CountryFuelRow> fails { record.Invalid } {
+    let rows: Vec<record.tables.domains.economy.CountryFuelRow> = frame.complete()?
+    let missing: Option<str> = .Some("fuel demand parts are unavailable")
+    if frame.table(.FuelDemandParts) is .Some(held) {
+        match held.stand {
+            .Complete => missing = .None
+            .Truncated { .. } => missing = .Some("fuel demand parts are truncated")
+            .Unavailable { .. } => {}
+            .NotRecorded { .. } => missing = .Some("fuel demand parts are not recorded")
+        }
+    }
+    let parts: Vec<record.tables.domains.economy.FuelDemandPartRow> = if missing.is_none() { frame.complete()? } else { [] }
+    record.tables.domains.economy.assemble_demand_parts(mut rows, parts, missing)
+    rows
+}
+priv fn check_whole(pack: record.tables.domains.economy.FuelDemandRead, is_fresh: bool) fails { record.Invalid } {
+    if !is_fresh { fail oracle.invalid("fuel demand oracle requires its exact supplying hour") }
+    if !pack.reason.is_empty() { fail oracle.invalid("fuel demand read has a named acquisition refusal") }
+    if !pack.army_reason.is_empty() || !pack.navy_reason.is_empty() || !pack.air_reason.is_empty() || !pack.group_reason.is_empty() { fail oracle.invalid("fuel demand supplying census is incomplete") }
+}
+
+/// The same units in the same order: divisions, fleets, and the task forces of the fleets one behind the other.
+priv fn compare_census(pack: record.tables.domains.economy.FuelDemandRead, tag: view Vec<u8>, saved: content.save.counter_inputs.Pack, label: str, mut report: oracle.Report) {
+    let divisions: Vec<u64> = if saved.division_orders.get_view(tag) is .Some(orders) { orders.to_owned() } else { [] }
+    report.equal({ => "$label.divisions" }, [unit.reference for unit in pack.divisions], divisions)
+    let fleets: Vec<u64> = if saved.fleet_orders.get_view(tag) is .Some(orders) { orders.to_owned() } else { [] }
+    report.equal({ => "$label.fleets" }, [fleet.reference for fleet in pack.fleets], fleets)
+    let forces: Vec<u64> = []
+    for id in fleets { if saved.fleets.get_view(id) is .Some(fleet) { for force in fleet.task_forces { forces.push(force) } } }
+    report.equal({ => "$label.task_forces" }, [unit.reference for unit in pack.task_forces], forces)
+}
+priv fn compare_divisions(pack: record.tables.domains.economy.FuelDemandRead, save: content.save.Save, countries: oracle.Countries, label: str, mut report: oracle.Report) fails { record.Invalid } {
+    for unit in pack.divisions {
+        let .Some(saved) = save.divisions.get_view(unit.reference) else { fail oracle.invalid("fuel demand division is absent from save") }
+        let own = "$label.division.${record.derive.hex(unit.reference)}"
+        let .Some(rate) = unit.rate_raw else { fail oracle.invalid("fuel demand division cache unavailable") }
+        report.equal({ => "$own.requested" }, rate, oracle.raw(saved.presentation.fuel_requested) ?? 0)
+        compare_owners(unit.owners, saved.roster_owner, saved.logical_owner, saved.expeditionary_owner, countries, own, mut report)?
+    }
+}
+priv fn compare_task_forces(pack: record.tables.domains.economy.FuelDemandRead, save: content.save.Save, countries: oracle.Countries, label: str, mut report: oracle.Report) fails { record.Invalid } {
+    for unit in pack.task_forces {
+        let .Some(saved) = save.task_forces.get_view(unit.reference) else { fail oracle.invalid("fuel demand task force is absent from save") }
+        let .Some(demand) = save.naval_missions.task_forces.get_view(unit.reference) else { fail oracle.invalid("saved task-force requested cache absent") }
+        let own = "$label.task_force.${record.derive.hex(unit.reference)}"
+        let .Some(rate) = unit.rate_raw else { fail oracle.invalid("fuel demand task-force cache unavailable") }
+        report.equal({ => "$own.requested" }, rate, oracle.raw(demand.requested) ?? 0)
+        report.equal({ => "$own.fleet" }, unit.parent, saved.fleet)
+        compare_name_if_any(unit.name, saved.name, "$own.name", mut report)?
+        compare_owners(unit.owners, saved.roster_owner, saved.logical_owner, saved.expeditionary_owner, countries, own, mut report)?
+    }
+}
+priv fn compare_fleets(pack: record.tables.domains.economy.FuelDemandRead, save: content.save.Save, label: str, mut report: oracle.Report) fails { record.Invalid } {
+    for fleet in pack.fleets {
+        let .Some(saved) = save.fleets.get_view(fleet.reference) else { fail oracle.invalid("fuel demand fleet absent from save") }
+        let .Some(name) = oracle.lent(saved.name) else { fail oracle.invalid("saved fleet name missing") }
+        report.equal_text({ => "$label.fleet.${record.derive.hex(fleet.reference)}.name" }, captured_name(fleet.name)?.view_of(), name.view_of())
+    }
+}
+priv fn compare_groups(pack: record.tables.domains.economy.FuelDemandRead, plans: content.save.plans.Tables, groups: std.BTreeMap<u64, content.save.naval_history.OrdersGroup>, label: str, mut report: oracle.Report) fails { record.Invalid } {
+    for group in pack.groups {
+        let .Some(name) = plans.group_names.get_view(group.reference) else { fail oracle.invalid("fuel demand command absent from save") }
+        let own = "$label.group.${record.derive.hex(group.reference)}"
+        compare_name_if_any(group.name, name, "$own.name", mut report)?
+        let .Some(saved) = groups.get_view(group.reference) else { fail oracle.invalid("fuel demand command topology absent from save") }
+        report.equal({ => "$own.members" }, group.members.view_of(), saved.members.view_of())
+        report.equal({ => "$own.children" }, group.children.view_of(), saved.children.view_of())
+        report.equal({ => "$own.army_group" }, group.army_group != 0, saved.is_army_group)
+    }
+}
+
+/// The name that the recorder read, or a refusal when it could not.
+priv fn captured_name(name: Option<Vec<u8>>) -> view Vec<u8> from { name } fails { record.Invalid } {
+    let .Some(read) = oracle.lent(name) else { fail oracle.invalid("fuel demand stored-name capture failed") }
+    read
+}
+/// A name that the save leaves out when it is empty.
+priv fn compare_name_if_any(actual: Option<Vec<u8>>, saved: Option<Vec<u8>>, label: str, mut report: oracle.Report) fails { record.Invalid } {
+    let read = captured_name(actual)?
+    let prefix = content.parser.c_string(read.view_of())
+    if prefix.len() < read.len() { report.limitation("native text serialization ends at the first NUL; captured trailing name bytes are not save-comparable", label.clone()) }
+    let name: Option<Vec<u8>> = .None
+    if !read.is_empty() { name = .Some(prefix.to_vec()) }
+    report.equal({ => label.clone() }, name, saved)
+}
+/// `actual` has the country that lists the unit, the one it fights for as a volunteer, and the one it belongs to.
+priv fn compare_owners(actual: Option<[u32; 3]>, roster: Vec<u8>, logical: Vec<u8>, expeditionary: Option<Vec<u8>>, countries: oracle.Countries, label: str, mut report: oracle.Report) fails { record.Invalid } {
+    let .Some(owners) = actual else { fail oracle.invalid("fuel demand owner words unavailable") }
+    report.equal({ => "$label.roster" }, countries.tag(owners[0])?, oracle.present(roster))
+    report.equal({ => "$label.logical" }, countries.tag(owners[2])?, oracle.present(logical))
+    let volunteer: Option<view Vec<u8>> = if owners[1].to_i32() <= 0 { .None } else { countries.tag(owners[1])? }
+    report.equal({ => "$label.expeditionary" }, volunteer, oracle.lent(expeditionary))
+}
+
+priv fn compare_wings(pack: record.tables.domains.economy.FuelDemandRead, save: content.save.Save, countries: oracle.Countries, label: str, mut report: oracle.Report) fails { record.Invalid } {
+    for site in pack.sites {
+        if !site.reason.is_empty() { fail oracle.invalid("fuel demand air site has a capture refusal") }
+        for wing in site.wings {
+            let .Some(saved) = save.air_wings.get_view(wing.reference) else { fail oracle.invalid("fuel demand wing absent from save") }
+            let own = "$label.wing.${record.derive.hex(wing.reference)}"
+            compare_wing_owner(wing, saved, countries, own, mut report)?
+            let .Some(name) = oracle.lent(saved.name) else { fail oracle.invalid("saved wing name missing") }
+            report.equal_text({ => "$own.name" }, captured_name(wing.name)?.view_of(), name.view_of())
+            let .Some(inputs) = oracle.there(wing.inputs) else { fail oracle.invalid("fuel demand wing has a capture refusal") }
+            if inputs.mission_first == 0 {
+                report.equal({ => "$own.mask" }, inputs.mask, saved.mission_mask)
+                if inputs.reached { report.equal({ => "$own.planes" }, inputs.planes, saved.planes) }
+            }
+            if inputs.reached { report.equal({ => "$own.region" }, inputs.area, saved.mission_region) }
+            // The rate itself is not saved; only that it can be worked out is asked.
+            let _ = record.derive.economy.wing_rate(pack, wing)?
+        }
+    }
+}
+/// The country that pays for a wing: the one that has taken it over, or its own.
+priv fn compare_wing_owner(wing: record.tables.domains.economy.FuelDemandWing, saved: content.save.units.AirWing, countries: oracle.Countries, label: str, mut report: oracle.Report) fails { record.Invalid } {
+    if !wing.owner_reason.is_empty() { fail oracle.invalid("fuel demand wing selected owner unavailable") }
+    let .Some(owner) = wing.owner else { fail oracle.invalid("fuel demand wing selected owner unavailable") }
+    let .Some(taken_over_by) = wing.country_override else { fail oracle.invalid("fuel demand wing owner selection unavailable") }
+    if taken_over_by > 0 { report.equal({ => "$label.override_owner" }, owner, taken_over_by.to_u32()) }
+    let .Some(tag) = countries.tag(owner)? else {
+        report.limitation("the game saves the raw-zero database tag; its literal is not recorded by CountryLinks and is not assumed", "$label.selected_owner")
+        return
+    }
+    let payer: view Vec<u8> = if taken_over_by > 0 { saved.country_override } else { saved.owner }
+    report.equal({ => "$label.selected_owner" }, tag, payer)
+}

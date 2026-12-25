@@ -8,9 +8,10 @@ priv fn text_or(bytes: [u8], what: str) -> str fails { content.Failure } {
     match read { .Ok(text) => text.clone(), .Err(refused) => fail invalid("$what is ${refused.why()}") }
 }
 
+/// The button in the window itself, or else in the containers in it.
 priv fn window_button(guis: content.gui.native.Guis, window: str, button: str, mut warnings: Vec<str>) -> view content.gui.native.Element from { guis } fails { content.Failure } {
     let element = kept_container_window(guis, window, mut warnings)?
-    let .Some(child) = element.find(.Button, button) else { fail invalid("$window has no $button button") }
+    let .Some(child) = element.find_recursive(.Button, button) else { fail invalid("$window has no $button button") }
     let refusals = texts(element.refusals())
     for own in texts(child.refusals()) { refusals.push(own.clone()) }
     if refusals.len() > 0 { fail invalid("$window.$button: ${refusals.len()} GUI refusals: ${std.text.join(refusals, "; ")}") }

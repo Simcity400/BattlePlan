@@ -1,0 +1,73 @@
+/// Characters and their roles (Rust: `character_changes.rs`). The hooks lie in the unit of characters (K6, family `advisor_changes`): each calls the function here
+/// that is named like it, before the game's own, and has nothing else to say about these watches.
+///
+/// A character is known by his address.
+namespace collector.observe.changes.characters
+
+const ONLY: u64 = collector.observe.changes.ONLY
+
+/// His roles, traits and advisers' parts.
+pub const CHARACTERS: collector.timing.Watch = collector.timing.Watch.of(.Characters)
+/// His name and who he is.
+pub const IDENTITIES: collector.timing.Watch = collector.timing.Watch.of(.CharacterIdentities)
+/// Whether any head of state got another ideology. The effect names no character.
+pub const LEADER_IDEOLOGIES: collector.timing.Watch = collector.timing.Watch.of(.LeaderIdeologies)
+
+priv fn touch(watch: collector.timing.Watch, character: Option<u64>) needs { collector.timing.Marking } {
+    if character is .Some(one) { watch.touch_also(one) } else { watch.touch_every() }
+}
+/// The character that a role belongs to.
+priv fn owner_of(role: u64, offset: u64) -> Option<u64> needs { engine.memory.Memory } {
+    let character = engine.memory.read<u64>(role.wrapping_add(offset))?
+    if character == 0 { .None } else { .Some(character) }
+}
+priv fn role_changed(character: Option<u64>) needs { collector.observe.changes.Naming } {
+    touch(CHARACTERS, character)
+    collector.observe.changes.countries.role_changed(character)
+}
+
+/// `country_leader_modifiers`, `country_leader_destroy`: the function is given the role of a head of state.
+pub fn leader_role_changed(leader: u64) needs { collector.observe.changes.Naming } { role_changed(owner_of(leader, engine.parts.CountryLeader.CHARACTER.offset)) }
+/// `country_leader_map_insert`: it is given the character's map of such roles.
+pub fn leader_role_inserted(map: u64) needs { collector.observe.changes.Naming } {
+    role_changed(.Some(map.saturating_sub(engine.equipment.Character.LEADER_MAP_HEAD.offset)))
+    collector.observe.changes.rosters.ROLE_CENSUS.touch_also(ONLY)
+}
+/// `country_leader_create`: the character is its second argument.
+pub fn leader_role_created(character: u64) needs { collector.observe.changes.Naming } { role_changed(.Some(character)) }
+/// `advisor_modifiers`: it is given the role of an adviser.
+pub fn advisor_role_changed(advisor: u64) needs { collector.observe.changes.Naming } { role_changed(owner_of(advisor, engine.equipment.Advisor.CHARACTER.offset)) }
+/// `country_leader_ideology`.
+pub fn leader_ideology_changed() needs { collector.observe.changes.Naming } {
+    LEADER_IDEOLOGIES.touch_also(ONLY)
+    collector.observe.changes.countries.role_changed(.None)
+}
+/// `character_name`.
+pub fn renamed(character: u64) needs { collector.observe.changes.Naming } {
+    CHARACTERS.touch_also(character)
+    IDENTITIES.touch_also(character)
+    collector.observe.changes.countries.character_identity_changed(character)
+}
+/// `character_repair`.
+pub fn repaired(character: u64) needs { collector.observe.changes.Naming } {
+    renamed(character)
+    collector.observe.changes.rosters.CHARACTER_ROSTER.touch_also(ONLY)
+}
+
+/// What becomes of the map in which a character keeps his advisers' parts.
+@derive(Copy, Eq)
+pub enum AdvisorMapChange {
+    /// `construct`, `destroy`, `set_idea`, `read_role`, `clear_map`: one of the parts.
+    Part
+    /// `insert_map`, `insert_map_value`, `erase_map`: who has such a part.
+    Members
+    /// `merge_character`, `read_character`, `destroy_character`: the whole character.
+    Character
+}
+/// For the eleven other hooks of that family, each with the address of the map. 0: it can't be told.
+pub fn advisor_map_changed(map: u64, change: AdvisorMapChange) needs { collector.timing.Marking } {
+    let character: Option<u64> = if map == 0 { .None } else { .Some(map.saturating_sub(engine.equipment.Character.ADVISOR_MAP_HEAD.offset)) }
+    touch(CHARACTERS, character)
+    if change == .Character { touch(IDENTITIES, character) }
+    if change != .Part { collector.observe.changes.rosters.ROLE_CENSUS.touch_also(ONLY) }
+}

@@ -1,0 +1,221 @@
+/// Which modules fit where, and the planes with which wings can be made: each armed for what it is for with the best weapon of its year.
+namespace simulator.lab
+
+/// The modules that a hull or a plane has from the start, by their slots.
+fn default_modules(own: simulator.loadout.Content, equipment: content.names.equipment.Equipment) -> std.BTreeMap<str, str> fails { content.Refused } {
+    let modules: std.BTreeMap<str, str> = std.BTreeMap.new()
+    for (slot, module) in own.library.equipment.default_modules(equipment)? { modules.insert(content.script.native.lossy(slot), lower(module)) }
+    modules
+}
+
+/// All modules of the files, by what decides where they fit. All names are in small letters.
+struct Modules {
+    by_category: Map<Vec<u8>, Vec<str>>
+    grants: Vec<Grant>
+}
+/// A module of the category `from` lets the slot take modules of `category` too.
+@derive(Eq)
+priv struct Grant { from: Vec<u8>, slot: Vec<u8>, category: Vec<u8> }
+fn Modules.of(equipment: content.names.equipment.Database) -> Modules {
+    let modules = Modules { by_category: Map.new(), grants: [] }
+    for one in equipment.all_module_designs() {
+        let from = content.parser.lower(one.design.category)
+        for allowed in one.design.allowed_module_categories {
+            let grant = Grant { from: from.clone(), slot: content.parser.lower(allowed.0), category: content.parser.lower(allowed.1) }
+            if !modules.grants.contains(grant) { modules.grants.push(grant) }
+        }
+        let names = modules.by_category.remove(from) ?? []
+        names.push(lower(one.name.view_of()))
+        modules.by_category.insert(from, names)
+    }
+    modules
+}
+/// What the slot at this place can take: the modules of its own categories, then those that a module in another slot allows there. Whether
+/// that other module is there is not asked.
+fn Modules.allowed(modules: Modules, equipment: content.names.equipment.Equipment, slot: u64) -> Vec<str> {
+    let categories: Vec<Vec<u8>> = []
+    if slot < equipment.module_slot_rules.len() {
+        for category in equipment.module_slot_rules[slot].categories {
+            let own = content.parser.lower(category)
+            if !categories.contains(own) { categories.push(own) }
+        }
+    }
+    let name = content.parser.lower(equipment.module_slots[slot])
+    for grant in modules.grants { if grant.slot == name && !categories.contains(grant.category) && takes_elsewhere(equipment, slot, grant.from) { categories.push(grant.category.clone()) } }
+    let found: Vec<str> = []
+    for category in categories { if modules.by_category.get_view(category) is .Some(names) { for one in names.view_of() { found.push(one.clone()) } } }
+    found
+}
+priv fn takes_elsewhere(equipment: content.names.equipment.Equipment, slot: u64, category: [u8]) -> bool {
+    for at in 0..equipment.module_slot_rules.len() {
+        if at == slot { continue }
+        for own in equipment.module_slot_rules[at].categories { if content.parser.same_word(own, category) { return true } }
+    }
+    false
+}
+
+/// A plane ready to be put into a wing, and the technology that brings it.
+struct ReadyPlane { task: simulator.loadout.Task, technology: Option<str>, plane: naval.setup.Plane }
+struct Ready {
+    planes: Vec<ReadyPlane>
+    /// Those that could not be made, a sentence each.
+    notes: Vec<str>
+}
+/// What planes are made with.
+@derive(Copy)
+priv struct Works { own: view simulator.loadout.Content, tree: view Tree, modules: view Modules }
+/// A plane that somebody can have, and what it is for. `equipment` is its number.
+@derive(Copy)
+priv struct Drawn { equipment: u64, task: simulator.loadout.Task }
+
+fn Ready.read(own: simulator.loadout.Content, tree: Tree, modules: Modules, wording: Wording) -> Ready needs { content.Reading } fails { content.Refused } {
+    let works = Works { own, tree, modules }
+    let list: Vec<Drawn> = []
+    for at in 0..own.library.equipment.equipment.len() { if works.task_of(at)? is .Some(task) { list.push(Drawn { equipment: at, task }) } }
+    let made = std.tasks.par_map(list) { one => works.made(one) }
+    let ready = Ready { planes: [], notes: [] }
+    let at: u64 = 0
+    // A name counts as taken only by a plane that could be made, so names are given one after the other.
+    for group in move made {
+        let equipment: view content.names.equipment.Equipment = own.library.equipment.equipment[list[at].equipment]
+        let task = list[at].task
+        at += 1
+        let key = lower(equipment.name)
+        let name = ready.name_for(wording, key, content.script.native.lossy(equipment.derived_variant_name), task)
+        match move group {
+            .Ok(wing) => {
+                let (technology, year) = tree.origin(key)
+                let icon = facts.shared.hull_picture(key, technology, .None, false, "").handle
+                let item = naval.setup.Named { key, name: name.clone(), detail: [], icon: .Some(icon) }
+                ready.planes.push(ReadyPlane { task, technology, plane: naval.setup.Plane { item, year, group: naval.setup.AirGroup { name, ..wing } } })
+            }
+            .Err(refused) => ready.notes.push("$name: ${refused.why}")
+        }
+    }
+    ready.planes.sort_by_key { one => (!one.plane.group.carrier, one.task, year_order(one.plane.year), one.plane.item.key.clone()) }
+    ready
+}
+/// A year as a number, with nothing before all years.
+fn year_order(year: Option<i32>) -> i64 { if year is .Some(known) { known.to_i64() } else { std.i64.MIN } }
+/// Fighters go by the name of what they are derived from, all others by their own, as long as no plane has that name.
+priv fn Ready.name_for(ready: Ready, wording: Wording, key: str, derived: str, task: simulator.loadout.Task) -> str {
+    let names = if task == .Fighter { [derived.clone(), key.clone()] } else { [key.clone(), derived.clone()] }
+    for name in names { if wording.text(name) is .Some(text) && !ready.planes.any({ one => one.plane.item.name == text }) { return text } }
+    wording.name(key)
+}
+fn Ready.plane(ready: Ready, key: str) -> Option<view naval.setup.Plane> from { ready } {
+    for at in 0..ready.planes.len() { if ready.planes[at].plane.item.key == key { return .Some(ready.planes[at].plane) } }
+    .None
+}
+
+/// None for what is no plane, for one that nobody can have, and for a dive bomber that flies from land.
+priv fn Works.task_of(works: Works, at: u64) -> Option<simulator.loadout.Task> fails { content.Refused } {
+    let equipment: view content.names.equipment.Equipment = works.own.library.equipment.equipment[at]
+    if equipment.is_archetype || !works.tree.open(lower(equipment.name)) { return .None }
+    let kind = works.own.library.equipment.primary_category(equipment)
+    for task in simulator.loadout.Task.ALL {
+        if kind & task.mask(works.own)? == 0 { continue }
+        return if task == .DiveBomber && !works.own.flies_from_carriers(equipment) { .None } else { .Some(task) }
+    }
+    .None
+}
+priv fn Works.made(works: Works, one: Drawn) -> Result<naval.setup.AirGroup, content.Refused> {
+    let equipment: view content.names.equipment.Equipment = works.own.library.equipment.equipment[one.equipment]
+    let (_, year) = works.tree.origin(lower(equipment.name))
+    if one.task == .Patrol { try works.sighted(equipment, year) } else { try works.armed_group(equipment, one.task, year) }
+}
+priv fn Works.armed_group(works: Works, equipment: content.names.equipment.Equipment, task: simulator.loadout.Task, year: Option<i32>) -> naval.setup.AirGroup fails { content.Refused } {
+    let (_, group) = works.armed(equipment, task, year)?
+    group
+}
+/// A wing of this plane with these modules, without a name and planes.
+priv fn Works.plain(works: Works, key: str, modules: std.BTreeMap<str, str>) -> naval.setup.AirGroup fails { content.Refused } {
+    let upgrades: std.BTreeMap<str, u8> = std.BTreeMap.new()
+    works.own.air_group("", simulator.loadout.Drawing { key, modules, upgrades, bonuses: [], designer: [] }, false)?
+}
+
+/// The plane with the weapon that serves its task best, of all that are there by its year; if none is, of those of the first year that has
+/// one. A plane that is born with its weapon keeps it.
+priv fn Works.armed(works: Works, equipment: content.names.equipment.Equipment, task: simulator.loadout.Task, year: Option<i32>) -> (std.BTreeMap<str, str>, naval.setup.AirGroup) fails { content.Refused } {
+    let key = lower(equipment.name)
+    let modules = default_modules(works.own, equipment)?
+    let weapon = works.weapon_slot(equipment)?
+    let slot = if weapon is .Some(at) { content.script.native.lossy(equipment.module_slots[at]) } else { "" }
+    if weapon is .None || modules.contains(slot) {
+        let group = works.plain(key, modules)?
+        return (modules, group)
+    }
+    let wanted = task.mask(works.own)?
+    let choices: Vec<(i32, str)> = []
+    for module in works.modules.allowed(equipment, weapon ?? 0) {
+        if (works.own.library.equipment.module_category(module) ?? 0) & wanted == 0 { continue }
+        if works.tree.source(module) is .Some(research) && research.year is .Some(known) { choices.push((known, module.clone())) }
+    }
+    let first = std.i32.MAX
+    for one in choices { first = std.num.min(first, one.0) }
+    let limit = std.num.max(year ?? first, first)
+    let best: Option<(std.BTreeMap<str, str>, naval.setup.AirGroup)> = .None
+    let most = std.i64.MIN
+    for (known, module) in move choices {
+        if known > limit { continue }
+        let fitted = modules.clone()
+        fitted.insert(slot.clone(), module)
+        let group = works.plain(key, fitted)?
+        let score = worth(group, task)
+        // Of equals the first.
+        if best is .None || score > most {
+            most = score
+            best = .Some((fitted, group))
+        }
+    }
+    best ?? fail content.Refused { why: "$key has no weapon for its role" }
+}
+/// The place of the slot that decides what the plane is, by itself, its parents or its archetype.
+priv fn Works.weapon_slot(works: Works, equipment: content.names.equipment.Equipment) -> Option<u64> fails { content.Refused } {
+    for held in works.own.library.equipment.lineage(equipment)? {
+        if held.type_override.is_empty() { continue }
+        let deciding: [u8] = held.type_override
+        return equipment.module_slots.find_index({ slot => content.parser.same_word(slot, deciding) })
+    }
+    .None
+}
+@overflow(wrap)
+priv fn worth(group: naval.setup.AirGroup, task: simulator.loadout.Task) -> i64 { if task == .Fighter { group.air_attack } else { group.strike_attack / 100 * (group.strike_targeting / 100) } }
+
+/// A patrol plane with whatever lets it see most, slot by slot, of what is there by its year.
+priv fn Works.sighted(works: Works, equipment: content.names.equipment.Equipment, year: Option<i32>) -> naval.setup.AirGroup fails { content.Refused } {
+    let key = lower(equipment.name)
+    let (modules, best) = works.armed(equipment, .Patrol, year)?
+    let .Some(limit) = year else { return best }
+    for at in 0..equipment.module_slots.len() {
+        let slot = content.script.native.lossy(equipment.module_slots[at])
+        if modules.contains(slot) { continue }
+        let chosen: Option<std.BTreeMap<str, str>> = .None
+        for module in works.modules.allowed(equipment, at) {
+            let is_there = if works.tree.source(module) is .Some(research) && research.year is .Some(known) { known <= limit } else { false }
+            if !is_there { continue }
+            let fitted = modules.clone()
+            fitted.insert(slot.clone(), module.clone())
+            // Whether the modules go together costs far more to find out than what they do, so it is only asked where they would help.
+            let tried = try works.plain(key, fitted)
+            if tried is .Ok(group) && seen_by(group) <= seen_by(best) { continue }
+            if !works.go_together(equipment, fitted)? { continue }
+            match move tried {
+                .Ok(group) => { best = group }
+                .Err(refused) => fail refused
+            }
+            chosen = .Some(fitted)
+        }
+        if move chosen is .Some(fitted) { modules = fitted }
+    }
+    best
+}
+@overflow(wrap)
+priv fn seen_by(group: naval.setup.AirGroup) -> i64 { group.surface_detection + group.submarine_detection }
+/// Whether the designer has nothing against these modules but that some are still missing.
+priv fn Works.go_together(works: Works, equipment: content.names.equipment.Equipment, modules: std.BTreeMap<str, str>) -> bool fails { content.Refused } {
+    let assigned: Vec<content.names.equipment.validity.Assignment> = []
+    modules.for_each { slot, module => assigned.push(content.names.equipment.validity.Assignment { slot: std.bytes.of_str(slot), module: std.bytes.of_str(module), active: true }) }
+    let validity = works.own.library.equipment.validate_modules(equipment, assigned)?
+    validity.problems.all({ problem => problem is .RequiredEmpty { .. } })
+}

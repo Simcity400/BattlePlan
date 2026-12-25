@@ -1,6 +1,6 @@
 Unit S2: pkg/script/texts, the game's texts filled in, and the names and rules that only texts need
 commit       7ec599e4e0, on blood/S2: blood/S1 (5db1674240), blood/for-merged (4563080d76) and t3/rewrite-repo-in-blood-1 (a61bb3884d) are merged;
-             after it only the list of wrong values in compare.py and the record were changed
+             after it only compare.py and the record were changed, and t3/rewrite-repo-in-blood-1 at 49c4bfd6cd was merged (0e932ab42f)
 reference    19f46a0997 through the branch blood-reference (7270d3776a); the Rust side is oracle.rs, laid into it by reference.py after S1's, built on
              Boat; it calls the app's own functions for every answer
 compiler     v0.0.19; the patched one accepts the same folders and passes the same tests. The compared program was built with --final, from an empty store
@@ -26,7 +26,21 @@ Each hour and each part of it begins anew:
 A "thing" is one text of the language, one name or one block of conditions at one hour, asked in up to nine ways. Two runs had to be made again: the
 one of campaign-german was first asked without the texts about what the hour has, so its 27548 answers of that kind counted as missing; and the two
 hours each of campaign, uk and modded that begin anew were ended by the machine after 70 s, all three at once, when its memory was out (exit 137).
-uk in Russian is not compared: the Rust side did not finish one hour within half an hour under Wine.
+Russian is not compared. With uk8 the Rust side never ended, in no group of texts; it does not in English either once the stack of uk is mounted from its
+folder (--stack) and not from the recording, so it is not the language. With long8 it read the Russian texts and wrote its list of them, then its hour was
+ended once by the time and once by the machine's memory (exit 137). The case is out of compare.py; German and French are compared.
+
+AGAIN WITH THE JOINED BRANCH MERGED (0e932ab42f; pkg/script is byte for byte that of 7ec599e4e0), one new program, everything kept from hour to hour:
+    campaign: 10 hours, 805266 things asked, 25086 rules with made-up numbers, 2194654 texts told, 119879 refused with a reason, 0 differ
+    campaign-german: 10 hours, 830817 things asked, 25088 rules with made-up numbers, 2093937 texts told, 278595 refused with a reason, 0 differ
+    vanilla: 10 hours, 832606 things asked, 25085 rules with made-up numbers, 2224558 texts told, 152713 refused with a reason, 0 differ
+The lead ended the rest of this second run (uk, modded, the cases that begin anew) as not needed. Rust's answers were the kept ones.
+
+THE COMMAND ITSELF was mended after the second review. In the cases called -kept the Rust side wrote the made-up numbers and ours was told to leave them
+out, so 25,000 rules counted as missing: both sides get the same groups now, from one place. Cases behind the options, as the head of compare.py writes
+them, were refused by its own reading of the arguments. The Rust side was started with the data folder of whoever ran it; it gets one below DIR now. What
+both sides are started with was looked at for all cases. A run of the command from end to end was begun and not finished: the Rust side of campaign-kept
+was killed (signal 9, most likely the machine's memory, as for Russian in the same minutes), the others were ended on the lead's word.
 
 THE UNITS WHOSE FOLDERS WERE CHANGED
 S1's own comparison at 7ec599e4e0, two hours each: campaign 209652 blocks, uk 208894, modded 329866, 0 differ.
@@ -51,6 +65,8 @@ hour has other modifiers, a text without the battle of its trigger. The other wr
 way that changes no answer, and 3, 13, 15 and 27, whose files each have another one that is found.
 
 TESTS
+With the joined branch merged (0e932ab42f): 178 of 178 of pkg/script and pkg/record/derive with PATCHED=1, BLOOD_RT_SCRUB=1, --guard and BLOOD_CPU=generic in
+one run; check of both and of the comparison's program: no refusal.
 pkg/script and pkg/record/derive at 7ec599e4e0: 178 of 178 with PATCHED=1, BLOOD_RT_SCRUB=1, --guard and BLOOD_CPU=generic. Plain, pkg/script/texts with
 pkg/record/derive: 113 of 114 at 9697edb185, and the last one, whose made-up game lacked a word, in the 3 of 3 of its folder at 7ec599e4e0.
 check: no refusal, patched too. lint of the changed folders at 7ec599e4e0: 12 warnings, 10 of them in the comparison's own program; the 2 in script/texts stand in notes/later/S2.md

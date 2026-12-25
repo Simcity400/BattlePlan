@@ -1,0 +1,219 @@
+/// What the collector would find in the file of a game, without running it.
+///
+///     parity_z4 sites HOI4.EXE HOOKS.DEF
+///     parity_z4 capitals RECORDING HOUR
+///     parity_z4 traced TRACE
+///     parity_z4 players HOI4.EXE PROCESS BASE         who plays in a game that runs, read from its memory
+///     parity_z4 players-traced HOI4.EXE TRACE         the same from a recorded run of the game
+///     parity_z4 players-recorded RECORDING HOUR       the same from a recording of today's app
+///
+/// `sites` writes one line for each line of hooks.def that has a site: where it lies in this build, what the hook would change
+/// there, in how many pieces its function lies, and in which functions it ends. Then the same in numbers for every site the table
+/// knows, for the units whose hooks come later. It ends with 1, and names them, when a hook of ours can't be placed or a line has
+/// a form that nobody here knows.
+namespace parity_z4
+
+priv const BASE: u64 = 0x1_4000_0000
+
+priv struct Problem { why: str }
+
+/// The program as Windows would lay it out in memory.
+priv fn laid_out(file: [u8]) -> Vec<u8> fails { Problem } {
+    let pe = std.bytes.load_u32_le(file, 0x3c).to_u64()
+    if pe + 0x108 > file.len() || std.bytes.load_u32_le(file, pe) != 0x4550 { fail Problem { why: "this is no program for Windows" } }
+    let count = std.bytes.load_u16_le(file, pe + 6).to_u64()
+    let table = pe + 24 + std.bytes.load_u16_le(file, pe + 20).to_u64()
+    let image: Vec<u8> = Vec.filled(std.bytes.load_u32_le(file, pe + 80).to_u64(), 0)
+    let head = std.bytes.load_u32_le(file, pe + 84).to_u64()
+    sys.bytes.copy(mut image[..head], file[..head])
+    for i in 0..count {
+        let row = table + 40 * i
+        let size = std.num.min(std.bytes.load_u32_le(file, row + 8), std.bytes.load_u32_le(file, row + 16)).to_u64()
+        let to = std.bytes.load_u32_le(file, row + 12).to_u64()
+        let from = std.bytes.load_u32_le(file, row + 20).to_u64()
+        if from + size > file.len() || to + size > image.len() { fail Problem { why: "a section lies outside of the program" } }
+        sys.bytes.copy(mut image[to..to + size], file[from..from + size])
+    }
+    image
+}
+
+/// A line of the joined hooks.def that has a site of its own. `checked`: how many bytes from the site on have to be the game's own. They are
+/// 16, or fewer where the line says `WITHIN(site, bytes)` because another hook changes what follows (`WITHIN` in apps/collector/native/shells.c,
+/// `place_of` in collector/core/places.blood).
+priv struct Line { name: str, kind: collector.hook.Kind, duty: str, site: u64, checked: u64 }
+
+priv const ALL_BYTES: u64 = 16
+/// These lines have no site.
+priv const NO_SITE: [str; 3] = ["FAMILY", "MARKS", "NOTE"]
+
+priv fn number(text: str) -> Option<u64> {
+    let digits = if text.starts_with("0x") { text[2..] } else { return .None }
+    let at: u64 = 0
+    let value = (try std.bytes.parse_u64(digits, 16, mut at)).ok()
+    if at == digits.len() { value } else { .None }
+}
+
+/// A field without the brackets that end its line.
+priv fn bare(field: str) -> view str {
+    let end = field.len()
+    while field[..end].ends_with(")") { end -= 1 }
+    field[..end]
+}
+
+/// `.None` when nobody here knows the line's form.
+priv fn line_of(row: str) -> Option<Line> {
+    let word = row.split("(")[0]
+    let kind: collector.hook.Kind = match word {
+        "HOOK" | "COUNTED" => .Inline
+        "PUSH_FRAME" => .PushFrame
+        "CALL" | "CALL_SEEN" | "COUNTED_CALL" => .Call
+        "INDIRECT" => .IndirectCall
+        "TAP" => .Tap
+        _ => return .None
+    }
+    let fields = row.split(",")
+    if fields.len() < 6 { return .None }
+    let place = game.text.trim(fields[5])
+    let is_within = place.starts_with(WITHIN)
+    if is_within && fields.len() < 7 { return .None }
+    let .Some(site) = number(bare(place[if is_within { WITHIN.len() } else { 0 }..])) else { return .None }
+    let checked = if is_within { (try std.num.parse_u64(bare(game.text.trim(fields[6])))).ok() ?? 0 } else { ALL_BYTES }
+    if checked == 0 || checked > ALL_BYTES { return .None }
+    .Some(Line { name: "${game.text.trim(fields[0][word.len() + 1..])}", kind, duty: "${game.text.trim(fields[3])}", site, checked })
+}
+priv const WITHIN: str = "WITHIN("
+
+/// Every line that has a site, and as they stand those whose form nobody here knows: a hook that nobody looks at must not go by in silence.
+priv fn lines_of(text: str) -> (Vec<Line>, Vec<str>) {
+    let lines: Vec<Line> = []
+    let unknown: Vec<str> = []
+    for line in text.split("\n") {
+        let row: str = "${game.text.trim(line)}"
+        if row == "" || row.starts_with("/*") || NO_SITE.any({ word => row.starts_with("$word(") }) { continue }
+        match line_of(row) {
+            .Some(found) => lines.push(move found)
+            .None => unknown.push(move row)
+        }
+    }
+    (lines, unknown)
+}
+
+priv fn hexadecimal(value: u64) -> str { "0x${std.text.fmt_hex_u64(value, 0)}" }
+
+/// What can be said about the place of one hook.
+priv struct Found { place: u64, changed: u64, pieces: u64, helpers: Vec<u64>, is_open: bool, is_entry: bool, is_moved: bool }
+
+priv fn examine(located: exe.sites.Located, functions: collector.core.Functions, site: exe.Rva, kind: collector.hook.Kind, checked: u64) -> Found needs { engine.memory.Memory } fails { Problem } {
+    let code = located.code(site) catch { exe.Withheld { part, reason } => fail Problem { why: "$part withheld: $reason" } }
+    let bytes = code.sentinel(checked) catch { exe.Withheld { part, reason } => fail Problem { why: "$part withheld: $reason" } }
+    let sixteen: [u8; 16] = [0; 16]
+    let _ = std.slice.copy_bytes(mut sixteen[..checked], bytes)
+    let whole = functions.whole(code.address)
+    let is_entry = !whole.is_empty()
+    let .Some(fitting) = kind.at(is_entry, sixteen) else { fail Problem { why: "it isn't the beginning of a function, nor a call of it" } }
+    let changed = collector.hook.examine(fitting, code.address, sixteen, checked) catch { collector.hook.Refused { why } => fail Problem { why } }
+    let reach = if is_entry { functions.reach(code.address, []) catch { collector.core.Unreadable {} => fail Problem { why: "its code is unreadable" } } } else { collector.core.Reach { code: [], helpers: [], is_open: false } }
+    Found { place: code.address - BASE, changed, pieces: whole.len(), helpers: [helper - BASE for helper in reach.helpers], is_open: reach.is_open, is_entry, is_moved: fitting != kind }
+}
+
+/// Answers what is wrong, in names: the hooks that have no place in this build, and the lines nobody can read.
+priv fn sites(path: str, table: str) -> Vec<str> needs { std.sys.Fs, std.sys.Stdio } fails { Problem, std.sys.IoError, std.Malformed } {
+    let file = std.sys.Fs.read(path)?
+    let identity = exe.build.Identity.of(file)
+    let located = exe.sites.Located.from_file(file, identity.sha256, BASE) catch { exe.Withheld { part, reason } => fail Problem { why: "$part: $reason" } }
+    let image = laid_out(file)?
+    let wrong: Vec<str> = []
+    provide { engine.memory.Memory.Recorded(engine.memory.Image.at(BASE, move image)) } {
+        let functions = collector.core.Functions.of(BASE) catch { collector.core.Unreadable {} => fail Problem { why: "the table of functions is unreadable" } }
+        let (lines, unknown) = lines_of(std.sys.Fs.read_text(table)?)
+        for line in lines {
+            let found = try examine(located, functions, exe.Rva { at: line.site }, line.kind, line.checked)
+            let said = match found {
+                .Ok(f) => {
+                    let ends = if f.helpers.is_empty() { "" } else { ", ends in ${std.text.join([hexadecimal(helper) for helper in f.helpers], " ")}" }
+                    let moved = if f.is_moved { ", over the one call of it" } else { "" }
+                    let open = if f.is_open { ", ends where nobody can tell" } else { "" }
+                    "${hexadecimal(line.site)} is ${hexadecimal(f.place)}, changes ${f.changed} bytes, ${f.pieces} pieces$moved$ends$open"
+                }
+                .Err(problem) => {
+                    wrong.push(line.name.clone())
+                    "REFUSED: ${problem.why}"
+                }
+            }
+            let within = if line.checked == ALL_BYTES { "" } else { ", only ${line.checked} bytes are its own" }
+            std.sys.Stdio.write_out("${line.name} (${line.duty}): $said$within\n")?
+        }
+        for row in unknown {
+            std.sys.Stdio.write_out("REFUSED, nobody knows the form of this line: $row\n")?
+            wrong.push(row.clone())
+        }
+        // Every site of the table that lies elsewhere in this build, which are nearly all.
+        let entries: u64 = 0
+        let with_tail: u64 = 0
+        let open: u64 = 0
+        let split: u64 = 0
+        let refused: u64 = 0
+        for (site, _) in located.moved() {
+            let code = (try located.code(site)).ok()
+            let .Some(code) = code else { continue }
+            if code.address != code.function { continue }
+            let found = try examine(located, functions, site, .Inline, ALL_BYTES)
+            match found {
+                .Ok(f) => {
+                    entries += 1
+                    if !f.helpers.is_empty() || f.is_open { with_tail += 1 }
+                    if f.is_open { open += 1 }
+                    if f.pieces > 1 { split += 1 }
+                }
+                .Err(problem) => {
+                    refused += 1
+                    std.sys.Stdio.write_out("can't be hooked: ${exe.sites.name(site)}: ${problem.why}\n")?
+                }
+            }
+        }
+        std.sys.Stdio.write_out("all sites: $entries functions can be hooked at their entry and $refused can't; $split lie in several pieces; $with_tail end in a jump into another function, and of $open of these nobody can tell into which\n")?
+    }
+    wrong
+}
+
+priv fn whole_number(text: str) -> u64 fails { Problem } { std.num.parse_u64(text) ?? { fail Problem { why: "$text is no number" } } }
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let why = try {
+            let arguments = std.os.args()
+            let verb = if arguments.is_empty() { "" } else { arguments[0].clone() }
+            let words: u64 = match verb {
+                "traced" => 2
+                "players" => 4
+                "sites" | "capitals" | "players-traced" | "players-recorded" => 3
+                _ => 0
+            }
+            if arguments.len() != words || words == 0 {
+                fail Problem { why: "parity_z4 takes sites HOI4.EXE HOOKS.DEF, capitals RECORDING HOUR, traced TRACE, players HOI4.EXE PROCESS BASE, players-traced HOI4.EXE TRACE or players-recorded RECORDING HOUR" }
+            }
+            let why = ""
+            match verb {
+                "traced" => traced(arguments[1])?
+                "players" => provide { Windows } { players_now(arguments[1], whole_number(arguments[2])?.to_u32(), whole_number(arguments[3])?)? }
+                "players-traced" => players_traced(arguments[1], arguments[2])?
+                "sites" => {
+                    let wrong = sites(arguments[1], arguments[2])?
+                    if !wrong.is_empty() { why = "can't be placed in this build: ${std.text.join(wrong, "; ")}" }
+                }
+                _ => {
+                    let hour = whole_number(arguments[2])?.to_i32()
+                    provide { std.tasks.PoolTasks, codec.zstd.Library } { if verb == "capitals" { capitals(arguments[1], hour)? } else { recorded_players(arguments[1], hour)? } }
+                }
+            }
+            why
+        } catch {
+            Problem { why } => why.clone()
+            std.sys.IoError { .. } => "a file could not be read"
+            std.Malformed { .. } => "hooks.def is no text"
+        }
+        if why == "" { return 0 }
+        std.sys.Stdio.eprintln(why)
+    }
+    1
+}

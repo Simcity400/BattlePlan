@@ -1,0 +1,20 @@
+{
+ "about": "The countries of a widget are chosen from a list that stays open and stays in its place, are counted on a button, and one that is not there at this date is told",
+ "from": ["acceptance.rs a_multi_country_widget_picker_shows_chosen_list_and_a_count_chip_and_stays_open"],
+ "recordings": {"campaign": "two-days"},
+ "steps": [
+  {"pages": {"custom": [{"view": "factories/lines", "id": 2, "cell": ["0", 0, "2/3", 10], "options": {"countries": {"Countries": ["ZZX"]}}}, {"view": "factories/lines", "id": 1, "cell": ["0", 10, "2/3", 10]}]}},
+  {"play": [{"opened": "$(campaign)"}, {"resize": [1280, 600]}, [2, "settle", 2], {"snapshot": "usual"}, {"app": {"Frames": {"Open": [1, "Countries"]}}}, 2, {"snapshot": "opened"}, {"press": "Choose"}, [2, "settle", 2], {"snapshot": "choosing"}, {"press": "Add Country"}, [2, "settle", 2], {"text": "ZZA Zed"}, 2, {"snapshot": "filtered"}, {"press": "Clear Search"}, 20, {"snapshot": "results"}, {"press": "Zedland (ZZA)"}, [2, "settle", 2], {"snapshot": "single"}, {"press": "Bexmark (ZZB)"}, [2, "settle", 2], {"snapshot": "two"}, {"press": "Remove Zedland"}, [2, "settle", 2], {"snapshot": "removed"}, {"press": "Top"}, [2, "settle", 2], {"app": {"Frames": "Close"}}, 2, {"app": {"Frames": {"Open": [2, "Countries"]}}}, 2, {"press": "Add Country"}, 20, "settle", 2, {"snapshot": "unavailable"}, {"press": "Remove ZZX"}, 20, {"snapshot": "available"}, {"press": "Groups"}, 20, "settle", 2, {"snapshot": "groups"}, {"press": "Human Players"}, 20, "settle", 2],
+   "so": [
+    "chip = lambda seen: [part['value'] for part in parts(seen, 1, 'Button') if part.name and part.name.endswith(': choose countries')][0]",
+    "[chip(seen) for seen in (usual, single, two, removed, it)] == ['Top 10', 'Zedland', '2 Countries', 'Bexmark', 'Top 10']",
+    "opened.popover == 1 and all(on(opened, name) for name in ('Choose', 'Top', 'Groups')) and not on(opened, 'Zedland (ZZA)')",
+    "on(choosing, 'Add Country') and not on(choosing, 'Zedland (ZZA)') and on(filtered, 'Zedland (ZZA)') and not on(filtered, 'Bexmark (ZZB)')",
+    "single.popover == 1 and two.popover == 1 and on(single, 'Remove Zedland') and on(two, 'Remove Zedland') and on(two, 'Remove Bexmark')",
+    "not on(removed, 'Remove Zedland') and on(removed, 'Remove Bexmark')",
+    "row = lambda seen: box(seen, 'Bexmark (ZZB)')",
+    "row(results)[1] < widget(results, 1).rect[1] and all(row(seen) == row(results) for seen in (single, two, removed))",
+    "node(unavailable, 'Not At This Date, 1 Chosen').role == 'Status' and not on(available, 'Not At This Date, 1 Chosen') and row(available) == row(unavailable)",
+    "box(it, 'Human Players') == box(groups, 'Human Players')"]}
+ ]
+}

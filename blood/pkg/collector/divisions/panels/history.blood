@@ -1,0 +1,218 @@
+/// What divisions have lived through: two lists for each, its career and its medals, and a row for each entry.
+namespace collector.divisions.panels
+
+/// The history of a division, as it was read last. It is kept with its rows, for the table has to be told whole after a gap.
+struct History {
+    is_read: bool
+    /// Why it couldn't be read. Then it has no entries, and one row that says so.
+    refusal: Option<str>
+    /// Where the medals lie, 0 when that isn't known.
+    store: u64
+    amount: i32
+    career: Vec<Lived>
+    awards: Vec<Lived>
+    /// The look at which it said something else than before, and from which entry on in each of the two lists.
+    at: u32
+    from: [u64; 2]
+}
+struct Lived { address: u64, row: record.tables.domains.land.DivisionHistoryRow }
+fn History.new() -> History { History { is_read: false, refusal: .None, store: 0, amount: 0, career: [], awards: [], at: 0, from: [0, 0] } }
+
+/// Which entries the game has written over since the last look, rising. `.None`: nobody can say.
+fn edits_since(since: u32) -> Option<Vec<u64>> needs { collector.timing.Marking } {
+    let edits: Vec<u64> = []
+    if since == 0 || !collector.observe.changes.divisions.HISTORY_EDITS.touched(since, mut edits) { return .None }
+    edits.sort()
+    .Some(move edits)
+}
+priv fn has(sorted: [u64], wanted: u64) -> bool {
+    let place = sorted.partition_point({ one => one < wanted })
+    place < sorted.len() && sorted[place] == wanted
+}
+priv fn History.has_edited(history: History, edits: [u64]) -> bool {
+    if edits.is_empty() { return false }
+    history.career.any({ one => has(edits, one.address) }) || history.awards.any({ one => has(edits, one.address) })
+}
+
+/// **Vouched for by** `UNIT_HISTORIES` at the history and at the store of its medals, and by `HISTORY_EDITS` for entries that were written over. No hook tells when the last entry of a career gets another
+/// province, so how many it has is looked at every hour, for all divisions together.
+///
+/// Entries are only ever added, so after a touch the lists are read from the last known entry of the career on, and from the first new medal.
+fn read_histories(mut kept: [Kept], seeds: [engine.army.DivisionSeed], hour: Hour, edits: Option<[u64]>) needs { collector.core.Reading } {
+    let vtables = engine.land.SeedVtables.resolve()
+    let torn: Vec<u64> = []
+    let asked: Vec<u64> = []
+    for i in 0..seeds.len() {
+        if !kept[i].history.stands(seeds[i], vtables, hour.since, edits) { torn.push(i) } else if !kept[i].history.career.is_empty() { asked.push(i) }
+    }
+    let last: Vec<u64> = []
+    let known: Vec<u64> = []
+    for i in asked {
+        let career: view Vec<Lived> = kept[i].history.career
+        last.push(career[career.len() - 1].address)
+        known.push(career[career.len() - 1].row.provinces.len())
+    }
+    let counts = engine.land.UnitHistory.province_counts(last)
+    for n in 0..asked.len() { if !(counts[n] is .Ok(count) && count.to_u64() == known[n]) { torn.push(asked[n]) } }
+    let texts: Vec<u8> = []
+    for i in torn { kept[i].history.renew(seeds[i], hour.at.look, edits, mut texts) }
+}
+/// Whether nobody has touched it. One that couldn't be read stands as well, until somebody touches it.
+priv fn History.stands(history: History, seed: engine.army.DivisionSeed, vtables: engine.land.SeedVtables, since: u32, edits: Option<[u64]>) -> bool needs { collector.timing.Marking } {
+    let watch = collector.observe.changes.divisions.UNIT_HISTORIES
+    if !history.is_read || !is_same(watch, seed.pointer.wrapping_add(engine.parts.UnitHistory.DIVISION_HISTORY.offset), since) { return false }
+    if history.store != 0 && !is_same(watch, history.store, since) { return false }
+    if history.refusal.is_some() { return true }
+    let .Some(edited) = edits else { return false }
+    !history.has_edited(edited) && (try engine.land.UnitHistory.validate_seed_with(vtables, seed)).is_ok()
+}
+priv fn History.renew(mut history: History, seed: engine.army.DivisionSeed, look: u32, edits: Option<[u64]>, mut texts: Vec<u8>) needs { engine.memory.Game } {
+    // What it said before, so that nothing is told when it says the same again.
+    let refusal = history.refusal.clone()
+    let amount = history.amount
+    let was_read = history.is_read
+    let read = try history.read(seed, edits, mut texts)
+    history.is_read = true
+    match read {
+        .Ok(changed) => {
+            history.refusal = .None
+            if was_read && refusal.is_none() && history.amount == amount && changed.is_none() { return }
+            history.from = changed ?? [history.career.len(), history.awards.len()]
+        }
+        .Err(refused) => {
+            history.refusal = .Some(refused.why.clone())
+            history.amount = 0
+            history.career = []
+            history.awards = []
+            if was_read && history.refusal == refusal { return }
+            history.from = [0, 0]
+        }
+    }
+    history.at = look
+}
+/// Answers from which entry on each of its lists says something else, `.None` when neither does.
+priv fn History.read(mut history: History, seed: engine.army.DivisionSeed, edits: Option<[u64]>, mut texts: Vec<u8>) -> Option<[u64; 2]> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let store = history.store
+    history.store = 0
+    let roots = engine.land.UnitHistory.roots(seed)?
+    history.store = roots.store
+    history.amount = roots.amount
+    // What of the old lists still counts, when somebody vouches for it.
+    let goes_on = history.is_read && history.refusal.is_none() && store == roots.store && edits is .Some(some) && !has(some, roots.history)
+    let has_awards = goes_on && edits is .Some(some) && !has(some, roots.store)
+    let edited: [u64] = if edits is .Some(some) { some } else { [] }
+    let career = std.mem.take(mut history.career)
+    let awards = std.mem.take(mut history.awards)
+    let first = read_list(roots, false, goes_on, seed.division, edited, mut career, mut texts)?
+    let second = read_list(roots, true, has_awards, seed.division, edited, mut awards, mut texts)?
+    history.career = move career
+    history.awards = move awards
+    if first.is_none() && second.is_none() { return .None }
+    .Some([first ?? history.career.len(), second ?? history.awards.len()])
+}
+/// Reads what may be new in a list. Answers from which entry on it says something else, `.None` when it says the same.
+priv fn read_list(roots: engine.land.UnitHistoryRoots, awards: bool, goes_on: bool, division: u64, edits: [u64], mut lived: Vec<Lived>, mut texts: Vec<u8>) -> Option<u64> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    // The last entry of a career still grows.
+    let start = if !goes_on || lived.len() > roots.count(awards) { 0 } else if awards || lived.is_empty() { lived.len() } else { lived.len() - 1 }
+    let changed: Option<u64> = .None
+    if !edits.is_empty() {
+        for i in 0..start {
+            if !has(edits, lived[i].address) { continue }
+            let entry = engine.land.UnitHistory.entry(lived[i].address)?
+            lived[i].row = row_of(division, awards, i.to_u32(), entry, mut texts)?
+            if changed.is_none() { changed = .Some(i) }
+        }
+    }
+    let fresh: Vec<Lived> = []
+    roots.visit_range(awards, start.to_u32()) { ordinal, address, entry =>
+        let row = row_of(division, awards, ordinal, entry, mut texts)?
+        fresh.push(Lived { address, row: move row })
+    }?
+    if changed.is_none() {
+        let from = start
+        while from < lived.len() && from - start < fresh.len() && lived[from].row == fresh[from - start].row { from += 1 }
+        if from != lived.len() || from - start != fresh.len() { changed = .Some(from) }
+    }
+    lived.truncate(start)
+    lived.append_move(move fresh)
+    changed
+}
+
+/// A row without anything in it, of the list that sums a history up.
+priv fn blank(division: u64) -> record.tables.domains.land.DivisionHistoryRow {
+    record.tables.domains.land.DivisionHistoryRow {
+        division, list: record.tables.domains.land.DivisionHistoryRow.SUMMARY, ordinal: 0, available: 0, reason: [], amount: 0, name: [], custom_name: [], kind: 0, target_country: 0, hour: 0, medal_token: .None, medal_definition: .None
+        medal_count: 0, inherit: 0, multiplier: 0, orders: 0, provinces: [], sunk_ship: .None, medal_enabled: 0
+    }
+}
+priv fn row_of(division: u64, awards: bool, ordinal: u32, entry: engine.land.UnitHistoryEntry, mut texts: Vec<u8>) -> record.tables.domains.land.DivisionHistoryRow needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let row = blank(division)
+    row.list = if awards { record.tables.domains.land.DivisionHistoryRow.AWARDS } else { record.tables.domains.land.DivisionHistoryRow.CAREER }
+    row.ordinal = ordinal
+    row.available = 1
+    row.name = entry.name.clone()
+    row.custom_name = entry.custom_name.clone()
+    row.kind = entry.kind
+    row.target_country = entry.target_country
+    row.hour = entry.hour
+    if entry.medal is .Some(medal) {
+        row.medal_token = .Some(medal.0)
+        row.medal_definition = .Some(medal.1)
+    }
+    row.medal_enabled = entry.medal_enabled
+    row.medal_count = entry.medal_count
+    row.inherit = entry.inherit
+    row.multiplier = entry.multiplier
+    row.orders = entry.orders
+    row.provinces = entry.provinces.clone()
+    if entry.sunk_ship is .Some(pointer) { row.sunk_ship = .Some(ship_at(pointer, mut texts)?) }
+    row
+}
+priv fn ship_at(pointer: u64, mut texts: Vec<u8>) -> record.tables.base.SunkShipEntry needs { engine.memory.Game } fails { engine.memory.Refused } {
+    texts.clear()
+    let ship = engine.naval.SunkShipInfo.read_one(pointer, mut texts)?
+    record.tables.base.SunkShipEntry {
+        ship_name: ship.ship_name.of(texts).to_vec()
+        attribution_name: ship.attribution_name.of(texts).to_vec()
+        class_name: ship.class_name.of(texts).to_vec()
+        attribution_class_name: ship.attribution_class_name.of(texts).to_vec()
+        victim_country: ship.victim_country
+        attacker_country: ship.attacker_country
+        sink_hour: ship.sink_hour
+        class_token: ship.class_token
+        attribution_class_token: ship.attribution_class_token
+        attribution_class_present: ship.attribution_class_present
+        model_level: ship.model_level
+        victim_equipment_variant: ship.victim_equipment_variant
+        damage_source_reference: ship.damage_source_reference
+        province: ship.province
+        province_present: ship.province_present
+        battle: ship.battle
+        cause_record: ship.cause_record
+        assisted_kill: ship.assisted_kill
+    }
+}
+
+/// Pushes the rows of a history, of each list those from `from` on. The row that sums it up is always there.
+fn History.push_rows(history: History, division: u64, from: [u64; 2], mut rows: Vec<record.tables.domains.land.DivisionHistoryRow>) {
+    let sum = blank(division)
+    if history.refusal is .Some(why) { sum.reason = std.bytes.of_str(why) } else {
+        sum.available = 1
+        sum.amount = history.amount
+    }
+    rows.push(move sum)
+    for one in history.career.view_of()[from[0]..] { rows.push(one.row.clone()) }
+    for one in history.awards.view_of()[from[1]..] { rows.push(one.row.clone()) }
+}
+/// The keys of the rows that `push_rows` gives for this division, and of all that may have stood there.
+fn push_covers(division: u64, from: [u64; 2], mut covers: Vec<collector.projection.Range>) {
+    let summary = history_key(division, record.tables.domains.land.DivisionHistoryRow.SUMMARY, 0)
+    covers.push(collector.projection.Range.one(summary))
+    for list in 0u64..2 {
+        let number = (list + 1).to_u8()
+        covers.push(collector.projection.Range { first: history_key(division, number, from[list].to_u32()), last: history_key(division, number, std.u32.MAX) })
+    }
+}
+priv fn history_key(division: u64, list: u8, ordinal: u32) -> uint.U128 {
+    uint.U128.from_u64(division).shl(34).bit_or(uint.U128.from_u64(list.to_u64() << 32 | ordinal.to_u64()))
+}

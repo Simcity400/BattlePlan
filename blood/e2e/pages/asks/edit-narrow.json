@@ -1,0 +1,21 @@
+{
+ "about": "A page is edited in a narrow window: what is dropped stays where it was seen, no widget gets smaller than it can be, and the wide page keeps its grid",
+ "from": ["acceptance.rs editing_a_wrapped_page_keeps_the_visible_grid_and_respects_the_resize_minimum"],
+ "recordings": {"campaign": "two-days"},
+ "steps": [
+  {"pages": {"fixture": ["army-size/lines", "army-size/mix", "army-size/race", {"view": "army-size/table", "cell": ["0", 8, "2/3", 8]}, {"view": "factories/country", "cell": ["2/3", 8, "1/3", 8]}]}},
+  {"play": [{"opened": "$(campaign)"}, {"snapshot": "wide"}, {"resize": [820, 680]}, 20], "points": true,
+   "so": [
+    "probe = it",
+    "title = widget(it, 1).name",
+    "pitch = entry(it, 2).rect.x - entry(it, 1).rect.x"]},
+  {"play": [{"opened": "$(campaign)"}, {"resize": [820, 1200]}, 20, {"press": "Edit Layout"}, 20, {"app": {"Pages": {"Move": [2, "1/2", 8]}}}, 18, {"snapshot": "edit"}, {"down-on": "Resize “$(title)”"}, 1, {"move-by": {"dx": 0, "dy": 32}}, 18, {"snapshot": "preview"}, "up-here", 18, {"snapshot": "resized"}, {"key": "ctrl+Z"}, 18, {"down-on": "Move “$(title)”"}, 1, {"move-by": {"dx": "$(pitch)", "dy": 0}}, 15, "up-here", 18, {"press": "Done"}, 18, "settle", {"snapshot": "swapped"}, {"resize": [1280, 800]}, 20, {"snapshot": "restored"}, {"resize": [820, 680]}, 20, {"press": "Edit Layout"}, 20, {"down-on": "Resize “$(title)”"}, 1, {"move-by": {"dx": -300, "dy": -180}}, 15, {"snapshot": "held"}, "up-here", 18, {"snapshot": "dropped"}, {"press": "Done"}, 18, "settle"], "points": true,
+   "so": [
+    "edit.app.page.widgets == probe.app.page.widgets and edit.app.page.unsaved is False",
+    "entry(resized, 1).cell.h == 9",
+    "all(widget(preview, number).shown == widget(resized, number).shown for number in range(1, 6))",
+    "all(entry(swapped, number).cell == entry(probe, slot).cell and entry(restored, number).cell == entry(wide, slot).cell for number, slot in ((1, 2), (2, 1), (3, 3), (4, 4)))",
+    "widget(held, 1).shown == widget(dropped, 1).shown",
+    "dropped.app.page.widgets == it.app.page.widgets"]}
+ ]
+}

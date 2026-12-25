@@ -108,6 +108,54 @@ pub fn Container.epochs_between(container: Container, column: ColumnDirectory, r
     places
 }
 
+/// Every epoch of a column, in the order of the file, or why its list cannot be read.
+pub fn Container.every_epoch(container: Container, column: ColumnDirectory, mut unpacker: Unpacker) -> Vec<EpochPlace> needs { Reading } fails { Refused } {
+    let places: Vec<EpochPlace> = []
+    for year in 0..column.years.len() {
+        if year < column.held.len() && column.held[year] is .Some(page) {
+            match page {
+                .Epochs(list) => list.places(mut places)
+                .Refused(refused) => fail refused.clone()
+            }
+            continue
+        }
+        container.epochs_written(column, year, std.u64.MAX, mut unpacker)?.places(mut places)
+    }
+    column.recent.places(mut places)
+    places
+}
+
+/// The first hours of a column's epochs, as far as the pages of its finished years are held.
+pub fn ColumnDirectory.first_hours(column: ColumnDirectory, mut hours: Vec<i32>) {
+    for page in column.held { if page is .Some(held) && held is .Epochs(list) { for entry in list.entries { hours.push(entry.first) } } }
+    for entry in column.recent.entries { hours.push(entry.first) }
+}
+
+priv fn EpochList.places(list: EpochList, mut places: Vec<EpochPlace>) { for entry in list.entries { places.push(EpochPlace { entry, parts: list.parts_of(entry).to_vec() }) } }
+
+/// Puts the epochs together whose first parts lie in one section, by their places in the list, those with the most to read first. So each
+/// section is unpacked once, and threads that take one group after the other end at about the same time.
+pub fn by_section(places: [EpochPlace]) -> Vec<Vec<u32>> {
+    let order: Vec<u32> = Vec.from_fn(places.len()) { at => at.to_u32() }
+    order.sort_by { a, b => places[a.to_u64()].parts[0].section.extent.offset.cmp(places[b.to_u64()].parts[0].section.extent.offset).then(a.cmp(b)) }
+    let groups: Vec<(u64, Vec<u32>)> = []
+    let offset: Option<u64> = .None
+    for at in order {
+        let place: view EpochPlace = places[at.to_u64()]
+        if offset != .Some(place.parts[0].section.extent.offset) {
+            offset = .Some(place.parts[0].section.extent.offset)
+            groups.push((0, []))
+        }
+        let last = groups.len() - 1
+        groups[last].0 += place.entry.changes.to_u64() + place.entry.keys.to_u64()
+        groups[last].1.push(at)
+    }
+    groups.sort_by { a, b => b.0.cmp(a.0) }
+    let out: Vec<Vec<u32>> = []
+    for (_, group) in move groups { out.push(group) }
+    out
+}
+
 /// Adds every section that holds a part of the column. A page that is not held, or that can't be read, adds nothing: whoever
 /// asks for its hours is told why.
 pub fn ColumnDirectory.sections(column: ColumnDirectory, mut wanted: Vec<Extent>) {
@@ -123,55 +171,72 @@ priv fn EpochList.sections(list: EpochList, mut wanted: Vec<Extent>) {
     }
 }
 
-/// A table of a run whose pages are to be read.
+/// A page of a finished year that nobody holds yet.
 @derive(Copy)
-struct TableOfRun {
-    run: u64
-    table: u64
-}
+priv struct PageDue { run: u32, table: u32, column: u32, year: u32, coding: Coding, extent: Extent }
 
-/// Whether there is still something to read: also of a page that could not be read the last time.
+/// Whether there is still something to read.
 priv fn is_wanting(page: Option<HeldPage>) -> bool { !(page is .Some(held) && held is .Epochs(_)) }
 
-/// Reads the pages of all finished years that are not held yet. From then on no question reads the directory.
+/// Reads the pages of all finished years that are not held yet, also of those that could not be read the last time. From then on no question reads
+/// the directory. A map's campaign has tens of thousands of them, which lie side by side in the file.
 pub fn Container.hold_epochs(container: Container, mut runs: Vec<Run>) needs { Reading, std.tasks.Tasks } {
-    let jobs: Vec<TableOfRun> = []
+    let due: Vec<PageDue> = []
     for run in 0..runs.len() {
         for table in 0..runs[run].directory.tables.len() {
-            if runs[run].directory.tables[table].columns.any({ column => column.held.len() < column.years.len() || column.held.any({ page => is_wanting(page) }) }) { jobs.push(TableOfRun { run, table }) }
+            let number: u32 = 0
+            for column in mut runs[run].directory.tables[table].columns {
+                column.name_pages_due(run.to_u32(), table.to_u32(), number, mut due)
+                number += 1
+            }
         }
     }
-    let read = std.tasks.par_map_dynamic(jobs, 1) { job => container.pages_of(runs[job.run].directory.tables[job.table]) }
-    let next: u64 = 0
-    for pages in move read {
-        let job = jobs[next]
-        next += 1
-        let column: u64 = 0
-        for held in move pages {
-            runs[job.run].directory.tables[job.table].columns[column].held = move held
-            column += 1
+    if due.is_empty() { return }
+    due.sort_by { a, b => a.extent.offset.cmp(b.extent.offset) }
+    let sections = [page.extent for page in due]
+    let stretches = stretches_of(sections)
+    let next = std.sync.Atomic.new(0u64)
+    let read = std.tasks.run_workers(readers_for(raw_bytes_of(sections), stretches.len())) { _worker => container.read_pages(due, stretches, next) }
+    let _ = std.sync.Atomic.into_inner(move next)
+    for own in move read {
+        for (at, page) in move own {
+            let one = due[at.to_u64()]
+            runs[one.run.to_u64()].directory.tables[one.table.to_u64()].columns[one.column.to_u64()].held[one.year.to_u64()] = .Some(move page)
         }
     }
 }
 
-/// The pages of every column of a table. Those that hold their epochs already are kept.
-priv fn Container.pages_of(container: Container, table: TableDirectory) -> Vec<Vec<Option<HeldPage>>> needs { Reading } {
+priv fn ColumnDirectory.name_pages_due(mut column: ColumnDirectory, run: u32, table: u32, number: u32, mut due: Vec<PageDue>) {
+    for year in 0..column.years.len() {
+        if year == column.held.len() { column.held.push(.None) }
+        if !is_wanting(column.held[year]) { continue }
+        if column.years[year] is .Some(extent) { due.push(PageDue { run, table, column: number, year: year.to_u32(), coding: column.coding, extent }) } else { column.held[year] = .Some(.Epochs(EpochList.new())) }
+    }
+}
+
+/// Takes one stretch of the file after the other until none is left.
+priv fn Container.read_pages(container: Container, due: Vec<PageDue>, stretches: Vec<FileStretch>, next: std.sync.Atomic<u64>) -> Vec<(u32, HeldPage)> needs { Reading } {
     let unpacker = container.unpacker()
     defer unpacker.close()
-    let columns: Vec<Vec<Option<HeldPage>>> = Vec.with_capacity(table.columns.len())
-    for column in table.columns {
-        let pages: Vec<Option<HeldPage>> = Vec.with_capacity(column.years.len())
-        for year in 0..column.years.len() {
-            if year < column.held.len() && !is_wanting(column.held[year]) {
-                pages.push(column.held[year].clone())
-                continue
-            }
-            let read = try { HeldPage.Epochs(container.epochs_written(column, year, std.u64.MAX, mut unpacker)?) } catch { refused => HeldPage.Refused(refused) }
-            pages.push(.Some(move read))
+    let (read, room): (Vec<(u32, HeldPage)>, Vec<u8>) = ([], [])
+    loop {
+        let at = next.fetch_add(1, .Relaxed)
+        if at >= stretches.len() { return read }
+        let own = stretches[at]
+        container.read_ahead(own.from, own.until, mut unpacker)
+        for place in own.first..own.last {
+            let page = try container.page_of(due[place], mut unpacker, mut room)
+            read.push((place.to_u32(), match move page {
+                .Ok(list) => HeldPage.Epochs(list)
+                .Err(refused) => HeldPage.Refused(refused)
+            }))
         }
-        columns.push(move pages)
     }
-    columns
+}
+
+priv fn Container.page_of(container: Container, due: PageDue, mut unpacker: Unpacker, mut room: Vec<u8>) -> EpochList needs { Reading } fails { Refused } {
+    container.section_into(due.extent, mut unpacker, mut room)?
+    decode_year_page(room.view_of()[..due.extent.raw.to_u64()], due.coding)?
 }
 
 /// Takes over the pages that an older directory of the same run holds, where this one names the same ones.

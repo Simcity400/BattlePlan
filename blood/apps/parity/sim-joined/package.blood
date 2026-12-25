@@ -1,0 +1,11 @@
+/// The Naval Simulator's engine, loadout and battles, asked as `navy` asks the pull request's own (blood/apps/parity/NS1/oracle).
+Package {
+    name: "parity_simulator"
+    entry: "parity_simulator.main"
+    caps: [.Clock, .Env, .Fs, .Random, .Stdio, .Scheduler]
+    deps: [
+        Dep { name: "simulator", caps: [.Env, .Fs, .Scheduler], allow_ffi: true }, Dep { name: "naval", allow_ffi: true }, Dep { name: "content", caps: [.Fs, .Scheduler] }
+        Dep { name: "record", caps: [.Fs, .Scheduler], allow_ffi: true }, Dep { name: "exe", caps: [.Fs, .Scheduler] }, Dep { name: "game" }, Dep { name: "lua", allow_ffi: true }
+        Dep { name: "codec", allow_ffi: true }, Dep { name: "sys", allow_ffi: true }
+    ]
+}

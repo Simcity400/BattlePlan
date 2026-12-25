@@ -1,0 +1,107 @@
+/// `parity_t1_made LIST`: writes recordings with our own writer. The Rust app's own tests made what they hold (tools/blood/made.py),
+/// and each is told here hour by hour as a recorder would tell it, so the file is written by our writer from its first byte on.
+namespace parity_t1_made
+
+struct Failed { message: str }
+
+const USAGE: str = "parity_t1_made LIST
+
+LIST holds one line for each recording, its words apart by tabs:
+    anew FROM INTO           writes what FROM holds into the new file INTO, hour by hour, and compares every cell of both
+    tight FROM INTO          the same, and packs it as small as it gets
+    damaged FROM INTO TABLE  the same, and spoils every section that only this table uses"
+
+/// 0 when all of them were written, 1 when one was not, 2 when it was called wrongly.
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
+    let args = std.os.args()
+    if args.len() != 1 {
+        std.sys.Stdio.eprintln(USAGE)
+        return 2
+    }
+    let read: Option<str> = try std.sys.Fs.read_text(args[0])
+    let .Some(list) = read else {
+        std.sys.Stdio.eprintln("${args[0]} can't be read")
+        return 2
+    }
+    let status: u8 = 0
+    let out = std.bytes.Bytes.new()
+    provide { std.tasks.PoolTasks, codec.zstd.Library } {
+        for line in list.lines() {
+            if line.is_empty() { continue }
+            let words: Vec<str> = [word.clone() for word in line.split("\t")]
+            try {
+                let told = write_one(words)?
+                out.push_str("$told\n")
+            } catch { Failed { message } => {
+                out.push_str("failed $line: $message\n")
+                status = 1
+            } }
+        }
+    }
+    std.sys.Stdio.write_out(out) catch { std.sys.IoError { .. } => return 1 }
+    status
+}
+
+priv fn write_one(words: [str]) -> str needs { record.write.Writing } fails { Failed } {
+    if words.len() < 3 { fail Failed { message: "too few words" } }
+    let from = words[1]
+    let into = words[2]
+    match words[0] {
+        "anew" => write_anew(from, into, .ByReader)?
+        "tight" => {
+            let loose = "$into.loose"
+            write_anew(from, loose, .ByReader)?
+            let done = try pack_tight(loose, into)
+            let _ = try std.sys.Fs.remove(loose)
+            (move done)?
+        }
+        "damaged" => {
+            if words.len() != 4 { fail Failed { message: "which table?" } }
+            // Only sections of one table can be spoilt alone.
+            write_anew(from, into, .ByTable)?
+            spoil(into, words[3])?
+        }
+        other => fail Failed { message: "nobody knows $other" }
+    }
+    let written = open(into)?
+    let size = written.length
+    written.close()
+    "wrote $into: $size bytes"
+}
+
+fn refused(why: record.write.NotWritten) -> Failed { Failed { message: why.text() } }
+
+fn unread(why: record.file.Refused) -> Failed { Failed { message: why.text() } }
+
+fn open(path: str) -> record.file.Container needs { record.file.Reading } fails { Failed } {
+    record.file.Container.open(path, .Today) catch { why => fail unread(why) }
+}
+
+/// An empty file at a place where there may be an older one.
+fn fresh(path: str) -> std.os.Fd needs { std.sys.Fs } fails { Failed } {
+    let _ = try std.sys.Fs.remove(path)
+    std.sys.Fs.open(path, .ReadWriteCreate) catch { error => fail Failed { message: "$path: ${std.text.show(error)}" } }
+}
+
+priv fn write_anew(from: str, into: str, groups: record.write.Grouping) needs { record.write.Writing } fails { Failed } {
+    let container = open(from)?
+    defer container.close()
+    let fd = fresh(into)?
+    let writer = record.write.Writer.create(move fd, record.write.LIVE_RULES) catch { why => fail refused(why) }
+    let done = try tell_all(container, mut writer, into, groups)
+    writer.close()
+    (move done)?
+    let written = open(into)?
+    defer written.close()
+    record.write.tells_the_same(container, written, record.write.Stop.new()) catch { why => fail refused(why) }
+}
+
+priv fn pack_tight(from: str, into: str) needs { record.write.Writing } fails { Failed } {
+    let container = open(from)?
+    defer container.close()
+    let fd = fresh(into)?
+    record.write.tighten(container, move fd, record.write.Stop.new()) catch { why => fail refused(why) }
+    let packed = open(into)?
+    defer packed.close()
+    record.write.holds_the_same(container, packed, record.write.Stop.new()) catch { why => fail refused(why) }
+}

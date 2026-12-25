@@ -71,7 +71,6 @@ impl Read {
     pub fn load(&self, assets: &Assets) -> io::Result<(GuiResources, Vec<GuiSource>)> {
         let (mut gui, mut images) = (self.gui(), Vec::new());
         gui.load(&self.layers, assets, &mut images)?;
-        // Letters are joined only once their shader is known.
         for effect in gui.effects() { effect.warm() }
         Ok((gui, images))
     }
@@ -80,7 +79,6 @@ impl Read {
     }
 }
 
-/// Lays a window out as it stands at a time.
 pub fn lay(root: &native::Element, assets: &GuiAssets<'_>, time: f32) -> Result<native_gui::Layout, String> {
     let mut own = Instance::construct(root, VIEW, assets)?;
     let _ = own.gui_show(root, root);
@@ -93,7 +91,6 @@ pub fn lay(root: &native::Element, assets: &GuiAssets<'_>, time: f32) -> Result<
     }
 }
 
-/// The windows that are compared: every one of `step`, so that all have a turn with step 1.
 pub fn windows(read: &Read, step: usize) -> Vec<&native::Element> {
     let mut names = BTreeSet::new();
     for path in read.layers.paths().unwrap().filter(|path| path.starts_with(b"interface/") && path.ends_with(b".gui")) { if let Ok(bytes) = read.layers.read_path(path) { for own in native::read_at(&bytes, VIEW).templates() { names.insert(own.name_bytes().to_vec()); } } }
@@ -134,7 +131,6 @@ pub fn one(teller: &Teller<'_>, name: &str, origin: [i32; 2], parts: &[Part], as
     out.extend(teller.batch(&batch));
 }
 
-/// Parts of a sprite as a window would draw it, some turned, scaled, cut and tinted.
 pub fn made_parts(name: &[u8], assets: &GuiAssets<'_>, dice: &mut Dice) -> Vec<Part> {
     let Some(info) = assets.gui.sprite(name) else { return Vec::new() };
     let Ok(effect) = info.effect.clone() else { return Vec::new() };
@@ -193,7 +189,6 @@ pub fn made_parts(name: &[u8], assets: &GuiAssets<'_>, dice: &mut Dice) -> Vec<P
     out
 }
 
-/// Texts of a font: letters by hand, a picture between them, and one baked behind a sprite.
 pub fn made_texts(font: &[u8], assets: &GuiAssets<'_>, icon: Option<&[u8]>, back: Option<&[u8]>, dice: &mut Dice) -> Vec<Part> {
     let Some(own) = assets.gui.font(font) else { return Vec::new() };
     let Ok(effect) = assets.gui.text_effect() else { return Vec::new() };
@@ -238,10 +233,8 @@ pub fn made_texts(font: &[u8], assets: &GuiAssets<'_>, icon: Option<&[u8]>, back
 trait EffectOf { fn effect_of(&self, sprite: &[u8]) -> Result<Arc<shader_pipeline::library::Effect>, String>; }
 impl EffectOf for GuiAssets<'_> { fn effect_of(&self, sprite: &[u8]) -> Result<Arc<shader_pipeline::library::Effect>, String> { self.gui.sprite(sprite).ok_or("none")?.effect?.compiled.ok_or_else(|| "none".into()) } }
 
-/// The names of the made-up mods of compare.py.
 fn own_name(name: &[u8]) -> bool { name.starts_with(b"GFX_m12_") }
 
-/// Of every kind all sprites, or an even choice of them when there are many.
 pub fn chosen(read: &Read, most: usize) -> Vec<Vec<u8>> {
     let mut kinds: BTreeMap<String, Vec<Vec<u8>>> = BTreeMap::new();
     for name in read.names() {

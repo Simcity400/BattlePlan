@@ -1,0 +1,28 @@
+/// The list of all characters, the scientists, and which roles there are (Rust: `roster_changes.rs`, `census_changes.rs`).
+namespace collector.observe.changes.rosters
+
+const ONLY: u64 = collector.observe.changes.ONLY
+
+/// Whether the list of all characters changed: who stands in it, where, and with which number.
+pub const CHARACTER_ROSTER: collector.timing.Watch = collector.timing.Watch.of(.CharacterRoster)
+/// Whether any scientist changed: his role or his traits.
+pub const SCIENTISTS: collector.timing.Watch = collector.timing.Watch.of(.Scientists)
+/// Whether any character got or lost a role, or a country.
+pub const ROLE_CENSUS: collector.timing.Watch = collector.timing.Watch.of(.RoleCensus)
+
+pub fn roster_push_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { CHARACTER_ROSTER.touch_also(ONLY); true }
+pub fn roster_clear_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { CHARACTER_ROSTER.touch_also(ONLY); true }
+pub fn scientist_build_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Naming } { SCIENTISTS.touch_also(ONLY); collector.observe.changes.countries.scientist_role_changed(call.arguments[1]); true }
+pub fn scientist_attach_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Naming } { SCIENTISTS.touch_also(ONLY); ROLE_CENSUS.touch_also(ONLY); collector.observe.changes.countries.scientist_role_changed(call.arguments[0]); true }
+pub fn scientist_clear_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Naming } { SCIENTISTS.touch_also(ONLY); ROLE_CENSUS.touch_also(ONLY); collector.observe.changes.countries.scientist_role_changed(call.arguments[0]); true }
+pub fn scientist_trait_add_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Naming } { SCIENTISTS.touch_also(ONLY); collector.observe.changes.countries.scientist_traits_changed(call.arguments[0]); true }
+pub fn scientist_trait_remove_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Naming } { SCIENTISTS.touch_also(ONLY); collector.observe.changes.countries.scientist_traits_changed(call.arguments[0]); true }
+pub fn scientist_trait_reset_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Naming } { SCIENTISTS.touch_also(ONLY); collector.observe.changes.countries.scientist_traits_changed(call.arguments[0]); true }
+pub fn census_set_country_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { ROLE_CENSUS.touch_also(ONLY); true }
+pub fn census_create_army_role_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { ROLE_CENSUS.touch_also(ONLY); true }
+pub fn census_create_navy_role_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { ROLE_CENSUS.touch_also(ONLY); true }
+pub fn census_clear_unit_role_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { ROLE_CENSUS.touch_also(ONLY); true }
+pub fn census_add_country_leader_role_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { ROLE_CENSUS.touch_also(ONLY); true }
+pub fn census_erase_leader_roles_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { ROLE_CENSUS.touch_also(ONLY); true }
+pub fn census_add_scientist_role_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { ROLE_CENSUS.touch_also(ONLY); true }
+pub fn census_set_operative_reference_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { ROLE_CENSUS.touch_also(ONLY); true }

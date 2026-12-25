@@ -48,6 +48,25 @@ pub struct Layout {
     priv widths: Vec<Option<ItemWidths>>
     priv heights: Vec<f32>
     priv shown: Vec<u64>
+    /// What else it was laid out by, this hour's and the next one's, and what it said of itself: for one that is the same.
+    priv tops: Vec<CardTop>
+    priv list: widget.core.ListState
+    priv said: widget.core.BodyLaid
+}
+/// A card without its rows and rules.
+@derive(Eq)
+priv struct CardTop { flag: Option<value.Art>, profile: Option<Profile>, heroes: Vec<Hero> }
+priv fn top_of(card: Card) -> CardTop { CardTop { flag: card.flag.clone(), profile: card.profile.clone(), heroes: card.heroes.clone() } }
+priv fn is_top_of(top: CardTop, card: Card) -> bool { top.flag == card.flag && top.profile == card.profile && top.heroes == card.heroes }
+/// Whether a layout of this is the last one again, line by line: nothing that it depends on has changed.
+priv fn is_resting(last: Layout, given: Given, room: widget.core.BodyGiven) -> bool {
+    if last.is_folding || last.body != room.rect || last.is_open != given.is_expanded || last.folds != given.folds || !last.list.is_drawn_as(room.list) || last.around != given.around { return false }
+    if last.form != given.now.meters.form || last.spec != given.now.spec || !is_top_of(last.tops[0], given.now) || !widget.family.are_same(last.rows, given.now.rows) { return false }
+    if given.next is .Some(next) {
+        let .Some(was) = last.next_form else { return false }
+        return was.0 == next.meters.form && was.1 == next.spec && is_top_of(last.tops[1], next) && widget.family.are_same(last.next_rows, next.rows)
+    }
+    last.next_form is .None
 }
 /// What still holds of the last layout. `is_steady`: it was laid out by the same rules in the same place; `is_next_steady`: the
 /// rules of the next hour are the same.
@@ -323,6 +342,12 @@ priv fn into_columns(mut slots: Vec<CardSlot>, card: Card, end: f32, shift: f32)
 
 /// Lays the body out. `earlier`: the last layout, as long as it counts.
 pub fn lay_card(given: Given, room: widget.core.BodyGiven, move earlier: Option<Layout>, cx: widget.core.Cx) -> (widget.core.BodyLaid, Layout) needs { draw.text.Measure, draw.icons.Atlas, value.missing.Met } {
+    let held = held_layout(move earlier)
+    if held.len() > 0 { if is_resting(held[0], given, room) { if held.try_pop() is .Some(l) {
+        l.stamp = given.stamp
+        let laid = widget.core.BodyLaid { list: .Some(room.list.settled(Rows { given, laid: l })), is_same: true, hour: .Some(given.now.hour), ..l.said.clone() }
+        return (laid, l)
+    } } }
     let st = cx.styles.card
     let card = given.now
     let n = card.rows.len()
@@ -331,7 +356,6 @@ pub fn lay_card(given: Given, room: widget.core.BodyGiven, move earlier: Option<
     let head = lay_head(given, body, column, room.list, cx)
     let is_summary_only = given.is_expanded && n == 0 && head.profile is .None && head.flag is .None
     let head_top = if is_summary_only { st.hero_gap } else { st.pad_top }
-    let held = held_layout(move earlier)
     let old = seen_beside(held, given, body)
     let is_same = old.is_steady && old.now.all_same && held[0].folds == given.folds
     let turn = draw.marks.Stamp.of((given.stamp.bits, body, room.list.hover, room.list.focus)).bits
@@ -410,14 +434,17 @@ pub fn lay_card(given: Given, room: widget.core.BodyGiven, move earlier: Option<
         stamp: given.stamp
         folds: given.folds.clone(), body, g, head, head_top, slots, starts, viewport, window, extent, scroll, visible, is_folding, hits, row_slots
         turn, is_open: given.is_expanded, spec: card.spec.clone(), around: given.around.clone(), form: card.meters.form, rows: [], next_rows: [], next_form: .None, shared, plain, widths, heights, shown
+        tops: [top_of(card)], list: room.list.clone(), said: widget.core.BodyLaid { natural: .None }
     }
+    if given.next is .Some(next) { l.tops.push(top_of(next)) }
     l.rows = if old.is_steady { widget.family.renewed(std.mem.replace(mut held[0].rows, []), card.rows, old.now) } else { card.rows.clone() }
     if given.next is .Some(next) {
         l.next_rows = if old.is_steady { widget.family.renewed(std.mem.replace(mut held[0].next_rows, []), next.rows, old.next) } else { next.rows.clone() }
         l.next_form = .Some((next.meters.form, next.spec.clone()))
     }
-    let laid = widget.core.BodyLaid { list: .Some(room.list.settled(Rows { given, laid: l })) }
+    let laid = widget.core.BodyLaid { natural: .None, list: .Some(room.list.settled(Rows { given, laid: l })) }
     if !is_blank(card) { laid.natural = .Some(widget.core.Natural { width: .Some(st.pad_x + lanes + st.pad_x), height: .Some(end + st.pad_bottom) }) }
+    l.said = laid.clone()
     (laid, l)
 }
 /// Where the same row is at the next hour.

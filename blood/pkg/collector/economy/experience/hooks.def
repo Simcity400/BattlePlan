@@ -1,0 +1,7 @@
+FAMILY(experience_gains, "experience_gains", OPTIONAL)
+TAP(experience_gain_army, experience_gains, NO_MARKS, LOOKS, NOTICE, 0x13363bf)
+TAP(experience_gain_navy, experience_gains, NO_MARKS, LOOKS, NOTICE, 0x133664a)
+TAP(experience_gain_air, experience_gains, NO_MARKS, LOOKS, NOTICE, 0x1336246)
+TAP(experience_added_army, experience_gains, NO_MARKS, LOOKS, NOTICE, 0x1337f60)
+TAP(experience_added_navy, experience_gains, NO_MARKS, LOOKS, NOTICE, 0x133805f)
+TAP(experience_added_air, experience_gains, NO_MARKS, LOOKS, NOTICE, 0x1338152)

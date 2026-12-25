@@ -28,7 +28,7 @@ priv fn named_task_force(text: [u8]) -> MadeGame {
     made.put_u64(SHIP_AT, TaskForce.VTABLE_RVA.at)
     made.put_u64(SHIP_AT + TaskForce.SECONDARY_BASE.offset, TaskForce.SECONDARY_VTABLE_RVA.at)
     made.put_u64(SHIP_AT + engine.army.Unit.HANDLE.offset, TASK_REFERENCE)
-    put_name(mut made, SHIP_AT + TASK_NAME.offset, HEAP_AT, text)
+    put_name(mut made, SHIP_AT + TaskForce.CACHED_NAME.offset, HEAP_AT, text)
     made
 }
 /// The name behind three bytes that were there before.
@@ -73,15 +73,15 @@ test "a task force's name is only read from the task force that was meant" {
         made.put_u8(SHIP_AT + offset, 1)
         assert is_refused(name_of(made, false, TASK_REFERENCE), "task-force cached name identity changed or invalid")
     }
-    for (at, why) in [(SHIP_AT + 24, "task-force cached name identity unreadable"), (SHIP_AT + TASK_NAME.offset + 24, "task-force cached name header unreadable")] {
+    for (at, why) in [(SHIP_AT + 24, "task-force cached name identity unreadable"), (SHIP_AT + TaskForce.CACHED_NAME.offset + 24, "task-force cached name header unreadable")] {
         let made = named_task_force(b"Stored")
         made.take_away(at, 8)
         assert is_refused(name_of(made, false, TASK_REFERENCE), why)
     }
     let lost = named_task_force(b"This requires heap storage")
-    lost.put_u64(SHIP_AT + TASK_NAME.offset, 0)
+    lost.put_u64(SHIP_AT + TaskForce.CACHED_NAME.offset, 0)
     assert is_refused(name_of(lost, false, TASK_REFERENCE), "task-force cached name pointer unreadable or null")
     let narrow = named_task_force(b"Stored")
-    narrow.put_u64(SHIP_AT + TASK_NAME.offset + 24, 1)
+    narrow.put_u64(SHIP_AT + TaskForce.CACHED_NAME.offset + 24, 1)
     assert is_refused(name_of(narrow, false, TASK_REFERENCE), "task-force cached name header invalid")
 }

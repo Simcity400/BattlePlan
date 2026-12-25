@@ -66,8 +66,9 @@ test "the divisions in view, by where they stand" {
     with_movement(mut hand, [])
     with_battle(mut hand, 9)
     hand.table(.DivisionStatus, [50])
-    for (field, value) in [("entrenchment", 3i64), ("entrenchment_cap", 5), ("supply_ratio", 80), ("attrition_value", 5), ("attrition_threshold", 2), ("exercising", 0), ("has_order", 1), ("invalid_orders", 0), ("strength_factor", 100_000)] { hand.all(.DivisionStatus, field, value) }
-    hand.unread(.DivisionStatus, "supply_ratio_exact", false)
+    for (field, value) in [("entrenchment", 3i64), ("entrenchment_cap", 5), ("exercising", 0), ("has_order", 1), ("invalid_orders", 0), ("strength_factor", 100_000)] { hand.all(.DivisionStatus, field, value) }
+    hand.look_of(.Crate, [2])
+    hand.look_of(.Attrition, [1])
     hand.table(.DivisionPanelStats, [50])
     hand.all(.DivisionPanelStats, "status_maxima[0]", 4)
     hand.all(.DivisionPanelStats, "status_maxima[1]", 2)
@@ -104,11 +105,11 @@ test "the divisions in view, by where they stand" {
         // Nobody recorded the orders of its group.
         assert own.parent_branch is .None && own.defending_area is .None
         let signs = made.signs_of(standing_)
-        assert signs[0].supply_ratio == .Interval([80_000, 80_999]) || signs[0].supply_ratio == .Exact(80_000)
+        assert signs[0].supply == .Some(.Frame(0))
         assert signs[0].attrition && signs[0].entrenchment == 3 && signs[0].exercising == .Some(false) && signs[0].has_order == .Some(true) && signs[0].grouped && signs[0].own && signs[0].naval_transfer == .Some(false)
         let (other, others) = (fighters[1], made.signs_of(fighting))
         assert other.owner == 2 && other.shares == .Some(false) && other.side == .Some(.Enemy) && !other.status_recorded && !other.bars && other.hp == 0 && !other.separate && other.commander == .Some(.None) && other.parent_branch == .Some(false)
-        assert (try other.action()) is .Err(.NoDivision) && others[1].supply_ratio == .Missing && others[1].exercising is .None && !others[1].own
+        assert (try other.action()) is .Err(.NoDivision) && others[1].supply is .None && others[1].exercising is .None && !others[1].own
         // The battle that names it says that somebody else attacks.
         let defender = fighters[0]
         assert defender.id == 51 && defender.ordinal == 0 && defender.action()? == 2 && made.route_of(defender) is .Some(route) && route.combat_count == 1 && route.path.is_empty()
@@ -215,10 +216,11 @@ test "guns of a table that lacks some are not shown" {
 }
 
 priv const TEST_RULES: map.counters.base.LandBattleRules = map.counters.base.LandBattleRules {
-    colours: [[0.0f32, 1.0f32, 0.0f32, 1.0f32], [1.0f32, 0.0f32, 0.0f32, 1.0f32], [1.0f32, 1.0f32, 0.0f32, 1.0f32]], scores: map.reads.combat.ScoreDefines { avoid_with_defence: 90_000, avoid_without_defence: 60_000, organisation_die: 4 }
+    colours: [[0.0f32, 1.0f32, 0.0f32, 1.0f32], [1.0f32, 0.0f32, 0.0f32, 1.0f32], [1.0f32, 1.0f32, 0.0f32, 1.0f32]]
 }
 
-test "the icons of battles" {
+/// Three battles, of which `colour` is the first one's look.
+priv fn battles_shown(colour: i64) -> (HandHour, LandMarkers) fails { map.hour.Withheld, record.file.Refused, record.Invalid } {
     let hand = HandHour.new()
     with_divisions(mut hand)
     with_movement(mut hand, [])
@@ -227,6 +229,7 @@ test "the icons of battles" {
     hand.numbers(.LandCombats, "province", [10, 10, 10])
     hand.bytes(.LandCombats, "attackers", [eight_bytes([52]), eight_bytes([52]), eight_bytes([])])
     hand.bytes(.LandCombats, "defenders", [eight_bytes([51]), eight_bytes([]), eight_bytes([])])
+    hand.look_of(.Colour, [colour, 0, 0])
     hand.table(.LandCombatSides, [70, 71])
     hand.numbers(.LandCombatSides, "indicator", [1, 0])
     hand.bytes(.LandCombatSides, "flags", [laid<[u32; 2]>([0x800, 0])?, laid<[u32; 2]>([0, 0])?])
@@ -241,21 +244,33 @@ test "the icons of battles" {
     engagements.read(hand.look(), viewer, .None)?
     let made = LandMarkers.nothing()
     made.read(hand.look(), engagements, eyes(), viewer, TEST_RULES, .None, { _ => true }, { province => province == 10 })?
+    (hand, made)
+}
+
+test "the icons of battles" {
+    // The attackers are behind and we, who defend, are ahead.
+    let (hand, made) = battles_shown(record.looks.BEHIND | record.looks.AHEAD << 2)?
     assert made.markers.len() == 2 && made.battles == [70, 71, 72]
     let own = made.markers[0]
-    assert own.id == 70 && own.seen && own.attacker == .Some((10u32, map.base.DEFENDING)) && own.frame == .Some(1) && own.bombardment && own.tint is .None
+    assert own.id == 70 && own.seen && own.attacker == .Some((10u32, map.base.DEFENDING)) && own.frame == .Some(1) && own.bombardment && own.tint == .Some(TEST_RULES.colours[0])
     // 52 has 40,000 of organisation left and 51 has 20,000. We defend, so what is shown is our share.
     let share = record.derive.combat.land_progress([52], [51], { division => if division == 52 { .Some(40_000) } else { .Some(20_000) } })
     assert share is .Ok(theirs) && own.progress == .Some((100_000 - theirs) * 100)
     let far = made.markers[1]
     assert far.id == 71 && !far.seen && far.progress is .None && far.tint == .Some([1.0f32, 1.0f32, 1.0f32, 1.0f32]) && far.frame is .None && !far.bombardment
     let gaps = made.told_gaps(hand.look())
-    assert gaps.len() == 2 && gaps[0].0 == "icon omitted (it exists only while both sides' country lists are non-empty): the LandCombatSides table has no row for the combat" && gaps[0].1 == [72]
-    assert gaps[1].0 == "plate and wedge omitted (survival estimate): the LandCombatDetails table is unavailable (not read), so the combat is unknown" && gaps[1].1 == [70]
+    assert gaps.len() == 1 && gaps[0].0 == "icon omitted (it exists only while both sides' country lists are non-empty): the LandCombatSides table has no row for the combat" && gaps[0].1 == [72]
     let limits = made.told_limits(hand.look())
     assert limits.len() == 2 && limits[0].1 == [70, 71, 72] && limits[1].1 == [71] && limits[1].0.starts_with("frame index not from history")
+    // Nobody knows how it goes for us.
+    let (dark, unknown) = battles_shown(record.looks.BEHIND | record.looks.UNKNOWN << 2)?
+    assert unknown.markers[0].tint is .None && unknown.markers[0].progress == own.progress
+    let told = unknown.told_gaps(dark.look())
+    assert told.len() == 2 && told[1].0 == "plate and wedge omitted (survival estimate): the LandCombatDetails table is unavailable (not read), so the combat is unknown" && told[1].1 == [70]
     // Nothing of it in another part of the map.
-    made.read(hand.look(), engagements, eyes(), viewer, TEST_RULES, .None, { _ => true }, { _ => false })?
+    let viewer = map.reads.Viewer.nothing()
+    viewer.read(hand.look(), .Recorded, false)?
+    made.read(hand.look(), map.reads.Engagements.nothing(), eyes(), viewer, TEST_RULES, .None, { _ => true }, { _ => false })?
     assert made.markers.is_empty() && made.told_gaps(hand.look()).is_empty() && made.told_limits(hand.look()).is_empty()
 }
 

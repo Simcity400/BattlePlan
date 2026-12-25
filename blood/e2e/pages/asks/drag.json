@@ -1,0 +1,30 @@
+{
+ "about": "A widget is dragged to another place and made larger by its corner: it follows the pointer, changes once when it is let go, and Escape takes it back",
+ "from": ["acceptance.rs a_widget_drags_to_a_cell_and_resizes_by_its_corner_with_one_change_each_and_escape_cancels"],
+ "recordings": {"campaign": "two-days"},
+ "steps": [
+  {"pages": {"fixture": "usual"}},
+  {"play": [{"opened": "$(campaign)"}, {"press": "Edit Layout"}, 3], "points": true,
+   "so": [
+    "title = widget(it, 1).name",
+    "probe = it",
+    "wide = size(box(it, 'Move or Resize “' + title + '”'))[0]",
+    "grip = middle(box(it, 'Move “' + title + '”'))",
+    "corner = middle(box(it, 'Resize “' + title + '”'))",
+    "began = widget(it, 1).shown",
+    "sent = lambda seen: len([each for each in seen.pagesSent if each.startswith(('Move', 'Resize'))])"]},
+  {"play": [[{"opened": "$(campaign)"}, {"press": "Edit Layout"}, 3], [{"down": "$(grip)"}, 1, {"move": "$([grip[0] + wide * 1 / 4, grip[1] + 0 * 1 / 4])"}, 1, {"move": "$([grip[0] + wide * 2 / 4, grip[1] + 0 * 2 / 4])"}, 1, {"move": "$([grip[0] + wide * 3 / 4, grip[1] + 0 * 3 / 4])"}, 1, {"move": "$([grip[0] + wide * 4 / 4, grip[1] + 0 * 4 / 4])"}, 1, {"key": "Escape"}, 1, {"up": "$([grip[0] + wide, grip[1] + 0])"}, 30, {"snapshot": "settled"}, 10]], "points": true,
+   "so": [
+    "sent(it) == 0 and entry(it, 1).cell == entry(probe, 1).cell"]},
+  {"play": [[{"opened": "$(campaign)"}, {"press": "Edit Layout"}, 3], [{"down": "$(grip)"}, 1, {"move": "$([grip[0] + wide * 1 / 4, grip[1] + 0 * 1 / 4])"}, 1, {"move": "$([grip[0] + wide * 2 / 4, grip[1] + 0 * 2 / 4])"}, 1, {"move": "$([grip[0] + wide * 3 / 4, grip[1] + 0 * 3 / 4])"}, 1, {"move": "$([grip[0] + wide * 4 / 4, grip[1] + 0 * 4 / 4])"}, 1, 30, {"snapshot": "held"}, {"up": "$([grip[0] + wide, grip[1] + 0])"}, 30, {"snapshot": "settled"}, 10], {"shot": "dropped"}], "points": true,
+   "so": [
+    "abs(widget(held, 1).shown[0] - began[0] - wide) <= 1 and abs(widget(held, 1).shown[1] - began[1]) <= 1",
+    "widget(settled, 1).shown == widget(it, 1).shown and sent(it) == 1",
+    "cell(it, 1).x > cell(probe, 1).x"]},
+  {"play": [[{"opened": "$(campaign)"}, {"press": "Edit Layout"}, 3], [{"down": "$(corner)"}, 1, {"move": "$([corner[0] + wide / 2 * 1 / 4, corner[1] + wide / 2 * 1 / 4])"}, 1, {"move": "$([corner[0] + wide / 2 * 2 / 4, corner[1] + wide / 2 * 2 / 4])"}, 1, {"move": "$([corner[0] + wide / 2 * 3 / 4, corner[1] + wide / 2 * 3 / 4])"}, 1, {"move": "$([corner[0] + wide / 2 * 4 / 4, corner[1] + wide / 2 * 4 / 4])"}, 1, 30, {"snapshot": "held"}, {"up": "$([corner[0] + wide / 2, corner[1] + wide / 2])"}, 30, {"snapshot": "settled"}, 10]], "points": true,
+   "so": [
+    "abs(widget(held, 1).shown[2] - began[2] - wide / 2) <= 1 and abs(widget(held, 1).shown[3] - began[3] - wide / 2) <= 1",
+    "widget(settled, 1).shown == widget(it, 1).shown and sent(it) == 1",
+    "cell(it, 1).w > cell(probe, 1).w and cell(it, 1).h > cell(probe, 1).h"]}
+ ]
+}

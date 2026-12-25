@@ -1,0 +1,262 @@
+/// Reading templates and what each country has chosen for them, behind the closed gate. What is read here goes into rows only after it.
+///
+/// A walk over the game's lists of templates decides for each by itself whether it is read. So the countries can be shared out among the readers' crew: each job has what is known of its own countries, and who was touched.
+namespace collector.designs.templates
+
+/// A country, with its deployment and its occupation by their addresses, and its templates as places in `Templates.order`.
+struct Nation {
+    country: engine.memory.Country
+    manager: u64
+    occupation: u64
+    first: u64
+    count: u64
+    row: record.tables.domains.land.CountryTemplateStateRow
+    /// Why the row can't be told, and with it the whole table.
+    refusal: Option<str>
+}
+fn is_among(keys: Vec<u64>, key: u64) -> bool { (try keys.binary_search(key)).is_ok() }
+
+priv fn pointer_at(address: u64) -> u64 needs { engine.memory.Memory } { engine.memory.read<u64>(address) ?? 0 }
+priv fn manager_of(country: engine.memory.Country) -> u64 needs { engine.memory.Memory } { pointer_at(country.pointer.wrapping_add(engine.country.Country.DEPLOYMENT_MANAGER.offset)) }
+priv fn occupation_status(country: engine.memory.Country) -> u64 needs { engine.memory.Memory } { pointer_at(country.pointer.wrapping_add(engine.country.Country.OCCUPATION_STATUS.offset)) }
+
+/// What a country has chosen. Without the garrisons, if those can't be read, the row stays.
+fn read_nation(country: engine.memory.Country, countries: Result<engine.country.CountryReader, engine.memory.Refused>) -> Nation needs { engine.memory.Game } {
+    let row = record.tables.domains.land.CountryTemplateStateRow { country: country.id, selected_staff: 0, lock_all: 0, garrisons: .Value(.None), next_hq_order: 0, garrison_priority: .Value(.None) }
+    let nation = Nation { country, manager: manager_of(country), occupation: occupation_status(country), first: 0, count: 0, row: move row, refusal: .None }
+    match (try engine.research.DeploymentStatus.template_state(country)) {
+        .Err(refused) => {
+            nation.refusal = .Some(refused.why.clone())
+            return nation
+        }
+        .Ok(state) => {
+            nation.row.selected_staff = state.selected_staff
+            nation.row.next_hq_order = state.next_hq_order
+            nation.row.lock_all = state.lock_all
+        }
+    }
+    if nation.occupation == 0 { return nation }
+    if (try read_garrisons(country, countries)) is .Ok((priority, chosen)) {
+        nation.row.garrison_priority = .Value(.Some(priority))
+        nation.row.garrisons = .Value(.Some(chosen.clone()))
+    }
+    nation
+}
+priv fn read_garrisons(country: engine.memory.Country, countries: Result<engine.country.CountryReader, engine.memory.Refused>) -> (i32, Vec<record.tables.domains.land.GarrisonTemplateSelection>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let priority = engine.projects.CountryOccupationStatus.template_priority(country.pointer)?
+    let found: Vec<engine.projects.TemplateSelection> = []
+    match countries {
+        .Ok(reader) => engine.projects.CountryOccupationStatus.push_template_selections(country, reader, mut found)?
+        .Err(refused) => fail engine.memory.Refused { why: refused.why.clone() }
+    }
+    (priority, Vec.from_fn(found.len()) { i => record.tables.domains.land.GarrisonTemplateSelection { occupied: found[i].occupied, state: found[i].state, template: found[i].template } })
+}
+
+/// A template that is known from an earlier hour, and where it lies in `Templates.shelf`.
+@derive(Copy)
+struct Known { template: u64, pointer: u64, place: u32, is_whole: bool }
+/// The known templates of one country.
+@derive(Copy)
+struct Group { owner: u32, manager: u64, first: u64, count: u64 }
+/// A template of the game's lists, in their order. One that isn't kept has been read, also if it is a known one.
+@derive(Copy)
+struct Pick { template: u64, pointer: u64, place: Option<u32>, is_kept: bool }
+
+/// Says for each template whether it is read. It stands if nobody has touched it nor its country, and if its country's battalions weren't touched, for their widths and names go into its rows.
+struct Picking {
+    /// Rising. Whoever the watches told of; nothing is kept when they don't vouch for the others.
+    touched: Vec<u64>
+    resets: Vec<u64>
+    is_vouched: bool
+    known: Vec<Known>
+    groups: Vec<Group>
+    /// The group that most likely comes next, and of the country at hand its known templates, the one that most likely comes next, and whether any of them may be kept.
+    group: u64
+    first: u64
+    end: u64
+    next: u64
+    may_keep: bool
+    picks: Vec<Pick>
+    /// How many picks there were before each country.
+    starts: Vec<u64>
+}
+fn Picking.new(touched: Vec<u64>, resets: Vec<u64>, is_vouched: bool) -> Picking {
+    Picking { touched: touched.clone(), resets: resets.clone(), is_vouched, known: [], groups: [], group: 0, first: 0, end: 0, next: 0, may_keep: false, picks: [], starts: [] }
+}
+/// The group of a country, or the number of groups.
+priv fn Picking.group_of(picking: Picking, owner: u32) -> u64 {
+    for i in picking.group..picking.groups.len() { if picking.groups[i].owner == owner { return i } }
+    for i in 0..std.num.min(picking.group, picking.groups.len()) { if picking.groups[i].owner == owner { return i } }
+    picking.groups.len()
+}
+/// Where a template of the country at hand stands in `known`, or the end of all. Mostly it is the next one.
+priv fn Picking.find(picking: Picking, template: u64, pointer: u64) -> u64 {
+    for i in picking.next..picking.end { if picking.known[i].template == template && picking.known[i].pointer == pointer { return i } }
+    for i in picking.first..picking.next { if picking.known[i].template == template && picking.known[i].pointer == pointer { return i } }
+    picking.known.len()
+}
+impl engine.equipment.DetailPolicy for Picking {
+    fn before_country(mut own: Picking, country: u32, deployment: Option<u64>) {
+        own.starts.push(own.picks.len())
+        let at = own.group_of(country)
+        own.may_keep = false
+        own.first = 0
+        own.end = 0
+        if at < own.groups.len() {
+            let group = own.groups[at]
+            own.group = at + 1
+            own.first = group.first
+            own.end = group.first + group.count
+            own.may_keep = own.is_vouched && deployment == .Some(group.manager) && !is_among(own.touched, country.to_u64()) && !is_among(own.resets, group.manager)
+        }
+        own.next = own.first
+    }
+    fn demand(mut own: Picking, _country: u32, pointer: u64, template: u64, _ordinal: u32) -> engine.equipment.ReferencedDivisionTemplateAcquire {
+        let at = own.find(template, pointer)
+        let place: Option<u32> = .None
+        let is_kept = false
+        if at < own.known.len() {
+            place = .Some(own.known[at].place)
+            is_kept = own.may_keep && own.known[at].is_whole && !is_among(own.touched, pointer)
+            own.next = at + 1
+        }
+        own.picks.push(Pick { template, pointer, place, is_kept })
+        if is_kept { .Held } else { .Read { details: true } }
+    }
+    /// The walk lays a row down for each template. For one that is kept nobody looks at it.
+    fn held(mut own: Picking, template: u64) -> Option<engine.equipment.IconCore> {
+        let _ = own.next
+        .Some(engine.equipment.IconCore { row: blank_row(template), bytes: [], counts: [], variants: [], names: [] })
+    }
+}
+priv fn blank_row(template: u64) -> engine.equipment.IconRow {
+    let none = engine.equipment.ReferencedDivisionTemplateSpan {}
+    engine.equipment.IconRow {
+        manpower_exile: false, names_group: .None, template, pointer: 0, owner: 0, unit_type: 0, unit_type_failure: .None, priority_unit: 0, priority_unit_name: none, custom_icon: 0, custom_icon_nato: 0
+        formation_division_count: .None, display_name: .None, name_key: .None, representative: engine.equipment.SubunitCount {}, counts: none, grids: [none; 3], cells: [none; 3], grid_dimensions: [0; 3]
+        details_fresh: false, details_failure: .None
+        settings: engine.equipment.ReferencedDivisionTemplateSettings {
+            roster_ordinal: 0, priority: 0, is_army_hq: 0, locked: 0, obsolete: 0, obsolete_change_date: 0, force_allow_recruiting: 0, allow_new_equipment: 0, allow_foreign_equipment: 0, parent: 0, creator_country: 0
+            origin_type: 0, fake_intel: 0, division_cap: .None, equipment_niche: 0, role: .None, ai_role: .None, ai_role_fallback: 0, total_manpower: 0, command_power_cost: 0, training_time: 0
+        }
+        forbidden_equipment: none, equipment_failure: .None, country: 0, foreign_country: 0, model_category: .None, model_entity: none, excluded_variants: none, model_failure: .None
+    }
+}
+
+/// A country that nobody has touched, and its place in `Templates.nations`. It is read all the same if its deployment or its occupation lies somewhere else now.
+@derive(Copy)
+struct Standing { country: engine.memory.Country, manager: u64, occupation: u64, place: u64 }
+/// A country of the game's list. `nation` is `.None` when it is kept.
+struct NationFound { country: engine.memory.Country, place: Option<u64>, nation: Option<Nation> }
+
+/// One job: the countries in the slots from `first` to before `end`.
+struct Errand { game: u64, first: u32, end: u32, picking: Picking, standing: Vec<Standing> }
+/// What a walk has found. For each pick there is a row, which counts only if it was read, and in `beside` one for each that was.
+struct Found {
+    refused: Option<str>
+    picks: Vec<Pick>
+    starts: Vec<u64>
+    rows: Vec<engine.equipment.IconRow>
+    lists: Lists
+    beside: Vec<Beside>
+    nations: Vec<NationFound>
+    withheld: collector.memory.Withheld
+}
+fn Found.nothing() -> Found { Found { refused: .None, picks: [], starts: [], rows: [], lists: Lists.new(), beside: [], nations: [], withheld: collector.memory.Withheld.nothing() } }
+
+fn read_part(move errand: Errand) -> Found needs { engine.memory.Game } {
+    let Errand { game, first, end, picking, standing } = move errand
+    let found = Found.nothing()
+    let countries = try engine.country.CountryReader.new(game)
+    let states = collector.memory.Withheld.nothing()
+    let own = collector.memory.Withheld.nothing()
+    let rows: Vec<engine.equipment.IconRow> = []
+    let bytes: Vec<u8> = []
+    let counts: Vec<engine.equipment.SubunitCount> = []
+    let variants: Vec<u64> = []
+    let names: Vec<u8> = []
+    let nations: Vec<NationFound> = []
+    let walk = own.reading(.DivisionTemplateIcons, { =>
+        engine.equipment.ReferencedDivisionTemplate.walk_icons_range(game, first, end, mut rows, mut bytes, mut counts, mut variants, mut names, { country =>
+            nations.push(states.reading(.CountryTemplateState, { => visit_nation(country, standing, countries) }))
+        }, mut picking)
+    })
+    let Picking { picks, starts, .. } = move picking
+    found.lists = Lists { bytes: move bytes, counts: move counts, variants: move variants, names: move names, speed_keys: [] }
+    found.rows = move rows
+    found.nations = move nations
+    found.picks = move picks
+    found.starts = move starts
+    found.withheld.add(own)
+    found.withheld.add(states)
+    if walk.outcome is .Unavailable(why) { found.refused = .Some(why.clone()) } else { found.read_beside() }
+    found
+}
+priv fn visit_nation(country: engine.memory.Country, standing: [Standing], countries: Result<engine.country.CountryReader, engine.memory.Refused>) -> NationFound needs { engine.memory.Game } {
+    let at = std.slice.partition_point(standing) { one => one.country.canonical_slot < country.canonical_slot }
+    if at < standing.len() && standing[at].country == country && standing[at].manager == manager_of(country) && standing[at].occupation == occupation_status(country) { return NationFound { country, place: .Some(standing[at].place), nation: .None } }
+    NationFound { country, place: .None, nation: .Some(read_nation(country, countries)) }
+}
+/// What a row lacks: the modifiers of the template's speed, and its names if they couldn't be read with it.
+priv fn Found.read_beside(mut found: Found) needs { engine.memory.Game } {
+    let own = collector.memory.Withheld.nothing()
+    let daily = collector.memory.Withheld.nothing()
+    let speed_keys: Vec<u32> = []
+    let names = std.mem.replace(mut found.lists.names, [])
+    let beside: Vec<Beside> = []
+    for i in 0..found.picks.len() {
+        if found.picks[i].is_kept { continue }
+        let pointer = found.rows[i].pointer
+        let start = speed_keys.len()
+        let read = try own.reading(.DivisionTemplateIcons, { => engine.army.Army.movement_speed_keys(pointer, mut speed_keys)? })
+        let span: Option<engine.equipment.ReferencedDivisionTemplateSpan> = if read.is_ok() { .Some(engine.equipment.ReferencedDivisionTemplateSpan { start, len: speed_keys.len() - start }) } else { .None }
+        let again: Option<Result<[engine.equipment.ReferencedDivisionTemplateSpan; 2], engine.memory.Refused>> = .None
+        // A template without a kind takes the whole table away, so nobody asks for its names.
+        if found.rows[i].unit_type_failure.is_none() && (found.rows[i].display_name.is_none() || found.rows[i].name_key.is_none()) {
+            again = .Some(try daily.reading(.DivisionTemplates, { => engine.equipment.ReferencedDivisionTemplate.copy_names(pointer, mut names)? }))
+        }
+        beside.push(Beside { speed_keys: span, again: move again })
+    }
+    found.lists.names = move names
+    found.lists.speed_keys = move speed_keys
+    found.beside = move beside
+    found.withheld.add(own)
+    found.withheld.add(daily)
+}
+
+/// A template to be read by itself: its place on the shelf, and where the game lists it.
+@derive(Copy)
+struct Wanted { place: u32, slot: u32, ordinal: u32 }
+/// Reads a few, when the game's lists are what they were.
+fn read_some(game: u64, wanted: [Wanted], nations: [(u64, engine.memory.Country)]) -> Found needs { engine.memory.Game } {
+    let found = Found.nothing()
+    let own = collector.memory.Withheld.nothing()
+    let states = collector.memory.Withheld.nothing()
+    let countries = try engine.country.CountryReader.new(game)
+    for (place, country) in nations { found.nations.push(NationFound { country, place: .Some(place), nation: .Some(states.reading(.CountryTemplateState, { => read_nation(country, countries) })) }) }
+    let rows: Vec<engine.equipment.IconRow> = []
+    let lists = Lists.new()
+    for one in wanted {
+        let walk = own.reading(.DivisionTemplateIcons, { => engine.equipment.ReferencedDivisionTemplate.read_icon_occurrence(game, one.slot, one.ordinal, true, mut rows, mut lists.bytes, mut lists.counts, mut lists.variants, mut lists.names) })
+        if walk.outcome is .Unavailable(why) {
+            found.refused = .Some(why.clone())
+            break
+        }
+        let row: view engine.equipment.IconRow = rows[rows.len() - 1]
+        found.picks.push(Pick { template: row.template, pointer: row.pointer, place: .Some(one.place), is_kept: false })
+    }
+    found.rows = move rows
+    found.lists = move lists
+    found.withheld.add(own)
+    found.withheld.add(states)
+    if found.refused.is_none() { found.read_beside() }
+    found
+}
+
+/// The door for the crew's threads. Each finds the sites for itself.
+@c_fn("collector_templates_part")
+fn read_errand(job: u64) -> u32 {
+    provide { collector.slots.Native, engine.memory.Native, engine.memory.Memory.Live } {
+        collector.core.LOCATED.look { found => provide { exe.sites.Sites.Installed(found.sites, found.words), engine.memory.Known.Nothing } { collector.workers.work<Errand, Found>(job, { move errand => read_part(move errand) }) } } ?? 0
+    }
+}

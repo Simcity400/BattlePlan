@@ -56,11 +56,16 @@ test "the end of a way" {
 
 test "supply signs of a stack" {
     let limits = SupplyThresholds { very_low: 10_000, low: 50_000, show: 90_000 }
-    assert supply_frame_for(.Exact(5_000), limits) == .Frame(2) && supply_frame_for(.Exact(95_000), limits) == .Hidden && supply_frame_for(.Interval([40_000, 60_000]), limits) == .Uncertain && supply_frame_for(.Missing, limits) == .Uncertain
+    assert supply_shown(5_000, limits) == .Frame(2) && supply_shown(95_000, limits) == .Hidden
+    // The look counts from the lowest supply, the game's picture from the highest.
+    assert supply_frame_of(.Some(0)) == .Some(.Frame(2)) && supply_frame_of(.Some(2)) == .Some(.Frame(0)) && supply_frame_of(.Some(3)) == .Some(.Hidden) && supply_frame_of(.Some(record.looks.UNDECIDED)) == .Some(.Uncertain) && supply_frame_of(.None) is .None
     let (hungry, sailing) = (Member.plain(), Member.plain())
-    hungry.supply_ratio = .Exact(20_000)
+    hungry.supply = .Some(.Frame(1))
     sailing.naval_transfer = .Some(true)
     assert stack_supply_frame([hungry, sailing], limits) == .Frame(1) && stack_supply_frame([sailing], limits) == .Hidden
+    let unknown = Member.plain()
+    unknown.supply = .None
+    assert stack_supply_frame([unknown], limits) == .Uncertain
     let lost = Member.plain()
     lost.grouped = true
     lost.own = true

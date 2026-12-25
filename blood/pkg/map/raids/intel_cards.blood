@@ -1,0 +1,185 @@
+/// The cards of the entries in the mode of operatives (crates/viewer-raids/src/map/intel_icons/tooltips.rs). The Rust app writes them for every entry
+/// at every hour; here one is made when somebody points at an entry.
+namespace map.raids
+
+/// The rows of a card, each table read when the first one asks for it.
+@derive(Copy)
+struct IntelDesk { own: RaidDesk, rules: view IntelRules, now: i32 }
+
+/// Writes the card of an entry. A part that cannot be told is counted, the rest stands.
+fn RaidDesk.intel_card(own: RaidDesk, mut pen: RaidPen, subject: IntelSubject) -> map.base.Tooltip needs { sys.maths.C64 } fails { content.Refused } {
+    let words = IntelDesk { own, rules: own.hour.raids.intel_rules()?, now: own.hour.frame.hour }
+    let tip = map.base.Tooltip.default()
+    match subject {
+        .More => ()
+        .Shield(slot) => words.shield_card(mut tip, mut pen, slot)
+        .Operative { country, id } => {
+            let row: record.tables.domains.intelligence.OperativeMissionRow = map.cards.present(map.cards.told(try own.desk.frame().find(record.file.Key { high: country.to_u64(), low: id }))?, "the operative is not among this hour's missions")?
+            words.operative_card(mut tip, mut pen, row)
+        }
+        .Operation(reference) => {
+            let rows: Vec<record.tables.domains.intelligence.OperationRow> = own.desk.all()?
+            let at = map.cards.present(rows.find_index({ row => row.id == reference }), "the operation has no recorded Operations row")?
+            words.operation_card(mut tip, mut pen, rows[at])
+        }
+        .Offer { definition, country } => words.offer_card(mut tip, mut pen, definition, country)
+    }
+    tip
+}
+
+fn IntelDesk.slot(words: IntelDesk, mut pen: RaidPen, number: u32) -> Option<u32> { words.own.hour.given.world.slot(mut pen.e.notes, number) }
+/// The first row of a country in a table that is read once for a card.
+fn IntelDesk.strategic(words: IntelDesk, mut pen: RaidPen, slot: u32) -> Option<record.tables.domains.intelligence.StrategicOperativeRow> fails { content.Refused } {
+    let rows: Vec<record.tables.domains.intelligence.StrategicOperativeRow> = words.own.desk.all()?
+    if rows.find_index({ row => words.slot(mut pen, row.country) == .Some(slot) }) is .Some(at) { .Some(rows[at].clone()) } else { .None }
+}
+fn IntelDesk.guard(words: IntelDesk, mut pen: RaidPen, slot: u32, absent: str) -> record.tables.domains.projects.RaidIntelInputRow fails { content.Refused } {
+    let rows: Vec<record.tables.domains.projects.RaidIntelInputRow> = words.own.desk.all()?
+    let at = map.cards.present(rows.find_index({ row => words.slot(mut pen, row.country) == .Some(slot) }), absent)?
+    rows[at].clone()
+}
+fn IntelDesk.counter(words: IntelDesk) -> CounterRules fails { content.Refused } { map.cards.lent(words.rules.counter)?.to_owned() }
+
+priv fn IntelDesk.key_text(words: IntelDesk, key: [u8], what: str) -> str fails { content.Refused } {
+    let text = std.text.from_utf8_slice(key) catch { std.Malformed { .. } => fail refused("$what key is not UTF-8") }
+    words.own.plain(text)?
+}
+/// What a source of a modifier is called and what it gives.
+fn IntelDesk.source_text(words: IntelDesk, definition: record.tables.domains.politics.ModifierDefinitionRow, node: game.values.modifier_breakdown.Node, what: str) -> str fails { content.Refused } {
+    let name = words.own.desk.stored(node.name, "$what source")?
+    let value = script.texts.value_text(definition, node.value, 2, false, false, { key, _ => words.key_text(key, what)? })?
+    if name.is_empty() { value } else { "$name: $value" }
+}
+fn IntelDesk.breakdown(words: IntelDesk, definition: record.tables.domains.politics.ModifierDefinitionRow, nodes: [game.values.modifier_breakdown.Node], what: str) -> str fails { content.Refused } {
+    script.texts.breakdown(nodes, -1, "", "", { node => words.source_text(definition, node, what)? }) catch { record.Invalid { why } => fail refused(why), _ => ? }
+}
+
+/// The agency of a country: what defends it, how well, and how busy it is.
+priv fn IntelDesk.shield_card(words: IntelDesk, mut tip: map.base.Tooltip, mut pen: RaidPen, slot: u32) needs { sys.maths.C64 } {
+    tip.line(false, 0, "agency defense breakdown", worded(try words.defense_text(mut pen, slot)))
+    tip.line(false, 1, "AGENCY_DEFENSE_LEVEL_DESC", worded(try words.rating_text(mut pen, slot)))
+    tip.line(false, 2, "COUNTERINTELLIGENCE_ACTIVITY_LEVEL", worded(try words.activity_text(mut pen, slot)))
+}
+priv fn IntelDesk.rating_text(words: IntelDesk, mut pen: RaidPen, slot: u32) -> str needs { sys.maths.C64 } fails { content.Refused } {
+    let rules = words.counter()?
+    let rating = counter_rating(words.guard(mut pen, slot, "the country has no RaidIntelInputs row")?, rules)?
+    words.own.say("AGENCY_DEFENSE_LEVEL_DESC", [("DEFENSE", .Fixed5(agency_defense(rating, rules)?))])?
+}
+priv fn IntelDesk.activity_text(words: IntelDesk, mut pen: RaidPen, slot: u32) -> str fails { content.Refused } {
+    let limits: view Vec<i64> = map.cards.lent(words.rules.thresholds)?
+    let busy: i64 = 0
+    if words.strategic(mut pen, slot)? is .Some(row) { busy = row.mission_activity.wrapping_add(row.operation_activity) }
+    let level: u64 = 0
+    while level < limits.len() && busy >= limits[level] { level += 1 }
+    "${words.own.plain("COUNTERINTELLIGENCE_ACTIVITY_LEVEL")?}${words.own.plain("COUNTERINTELLIGENCE_ACTIVITY_LEVEL_$level")?}"
+}
+priv fn IntelDesk.defense_text(words: IntelDesk, mut pen: RaidPen, slot: u32) -> str fails { content.Refused } {
+    let row = words.guard(mut pen, slot, "country counterintelligence operands unavailable")?
+    if row.strategic_present == 0 { return "" }
+    let rules = words.counter()?
+    let rating = counter_rating(row, rules)?
+    let out = "${coloured("H", words.own.say("AGENCY_DEFENSE_LEVEL", [("LEVEL", .Fixed5(rating))])?)}\n"
+    if rules.base != 0 { out = "$out${words.own.say("MODIFIER_BASE_VALUE_STR", [("VALUE", .Text(game.values.fixed5.fixed5_to_string(rules.base, 1)))])?}\n" }
+    match row.defense_tree {
+        .NotRecorded => fail refused("country counterintelligence modifier sources were not recorded")
+        .Value(.None) => fail refused("country counterintelligence modifier sources were not captured")
+        .Value(.Some(nodes)) => if !nodes.is_empty() {
+            let definition: record.tables.domains.politics.ModifierDefinitionRow = words.own.desk.row(game.values.modifier_keys.INTELLIGENCE_AGENCY_DEFENSE.to_u64(), "counterintelligence modifier definition unavailable")?
+            out = "$out${words.breakdown(definition, nodes, "counterintelligence")?}"
+        }
+    }
+    let added: i64 = 0
+    for one in counter_contributions(row.operatives, rules)? { added = added.wrapping_add(one.1) }
+    if added > 0 { out = "${map.base.with_newlines(out, 1)}${words.own.plain("MODIFIER_FROM_OPERATIVE")?}: ${coloured("H", game.values.fixed5.fixed5_to_string(added, 1))}\n" }
+    out
+}
+
+/// An operative: who he is, and what he does.
+priv fn IntelDesk.operative_card(words: IntelDesk, mut tip: map.base.Tooltip, mut pen: RaidPen, row: record.tables.domains.intelligence.OperativeMissionRow) {
+    tip.line(false, 0, "OPERATIVE_NAME_AND_CODENAME", worded(try words.operative_name(row.id)))
+    tip.line(false, 2, "operative mission effects", worded(try words.mission_text(mut pen, row)))
+}
+/// The game's number for operatives among the kinds of characters.
+priv const OPERATIVE_KIND: i32 = 3
+priv fn IntelDesk.operative_name(words: IntelDesk, operative: u64) -> str fails { content.Refused } {
+    let rows: Vec<record.tables.domains.intelligence.CharacterOperativeRow> = words.own.desk.all()?
+    let at = map.cards.present(rows.find_index({ row => row.resolved && row.category == OPERATIVE_KIND && row.reference == operative }), "the operative has no linked character")?
+    let held: view Option<Vec<u8>> = rows[at].name.require("CharacterOperatives.name") catch { record.Invalid { why } => fail refused(why) }
+    let .Some(bytes) = held else { fail refused("the operative's name was not captured") }
+    let name = std.text.from_utf8_slice(bytes) catch { std.Malformed { .. } => fail refused("the operative's name is not UTF-8") }
+    let code = words.codename(rows[at])?
+    words.own.say("OPERATIVE_NAME_AND_CODENAME", [("NAME", .Text(name.clone())), ("CODENAME", .Text(code))])?
+}
+priv const CODENAME: str = "operative codename"
+priv fn IntelDesk.codename(words: IntelDesk, row: record.tables.domains.intelligence.CharacterOperativeRow) -> str fails { content.Refused } {
+    let held: view Option<record.tables.base.NameOperands> = row.codename.require(CODENAME) catch { record.Invalid { why } => fail refused(why) }
+    let .Some(own) = held else { fail refused("$CODENAME capture unavailable") }
+    if own.kind != 2 { fail refused("$CODENAME has naming kind ${own.kind}, expected 2") }
+    if own.custom.is_empty() {
+        let group = std.text.from_utf8_slice(own.group) catch { std.Malformed { .. } => fail refused("$CODENAME group is not UTF-8") }
+        return words.own.name_out_of(group, own.order, own.ordered != 0)?
+    }
+    if own.programmatic != 0 { return words.own.desk.stored(own.custom, CODENAME)? }
+    std.text.from_utf8_slice(own.custom) catch { std.Malformed { .. } => fail refused("$CODENAME custom name is not UTF-8") }
+}
+
+/// What the files say of a kind of operation.
+priv fn IntelDesk.definition(words: IntelDesk, mut pen: RaidPen, token: u32) -> view content.military.intelligence.Operation from { words } fails { content.Refused } {
+    let spelled = words.own.hour.spelling(mut pen.e, token, "operation")?
+    let read: view content.military.intelligence.Intelligence = map.cards.lent(words.own.hour.raids.operations)?
+    let .Some(own) = read.operation(spelled)? else { fail refused("operation $spelled is not in the content") }
+    own
+}
+priv fn IntelDesk.operation_card(words: IntelDesk, mut tip: map.base.Tooltip, mut pen: RaidPen, row: record.tables.domains.intelligence.OperationRow) {
+    tip.line(false, 0, "the operation's name", worded(try words.operation_name(mut pen, row.definition_token)))
+    tip.line(false, 1, "the operation's status", worded(try words.operation_status(row)))
+}
+priv fn IntelDesk.operation_name(words: IntelDesk, mut pen: RaidPen, token: u32) -> str fails { content.Refused } {
+    let own = words.definition(mut pen, token)?
+    coloured("H", words.own.plain(own.name)?)
+}
+priv fn IntelDesk.operation_status(words: IntelDesk, row: record.tables.domains.intelligence.OperationRow) -> str fails { content.Refused } {
+    match operation_state(row, words.now) {
+        .Finished => words.own.plain("OPERATION_ONMAP_STATUS_COMPLETED")?
+        .Running { remaining, .. } => {
+            if remaining == 0 { return words.own.plain("OPERATION_ONMAP_STATUS_COMPLETED")? }
+            let date = words.date_text(row.start_hour.wrapping_add(row.duration_days.wrapping_mul(24)))?
+            words.own.say("OPERATION_ONMAP_STATUS_IN_PROGRESS", [("DATE", .Text(date))])?
+        }
+        .Preparing => {
+            let share = preparation(row) catch { refusal => fail refused("its preparation is undecided: ${refusal.why}") }
+            words.own.plain(if share == ONE { "OPERATION_ONMAP_STATUS_READY" } else { "OPERATION_ONMAP_STATUS_NOT_READY" })?
+        }
+    }
+}
+priv const MONTHS: [str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+@overflow(wrap)
+priv fn IntelDesk.date_text(words: IntelDesk, hour: i32) -> str fails { content.Refused } {
+    let elapsed = hour - game.time.HOUR_EPOCH
+    let (year, day) = (elapsed / (365 * 24), elapsed / 24 % 365)
+    for month in 0u64..12 {
+        if day < game.time.MONTH_LENGTHS[month] { return "${day + 1} ${words.own.plain(MONTHS[month])?} $year" }
+        day = day - game.time.MONTH_LENGTHS[month]
+    }
+    fail refused("operation end date has no calendar month")
+}
+
+/// An operation that could be prepared.
+priv fn IntelDesk.offer_card(words: IntelDesk, mut tip: map.base.Tooltip, mut pen: RaidPen, definition: u32, country: u32) {
+    tip.line(false, 0, "operation offer name", worded(try words.offer_name(mut pen, definition)))
+    tip.line(true, 0, "operation offer description", worded(try words.offer_description(mut pen, definition, country)))
+}
+priv fn IntelDesk.offer_name(words: IntelDesk, mut pen: RaidPen, definition: u32) -> str fails { content.Refused } {
+    let own = words.definition(mut pen, definition)?
+    let name = words.own.plain(own.name)?
+    words.own.say("HEADER", [("KEY", .Text(name))])?
+}
+priv fn IntelDesk.offer_description(words: IntelDesk, mut pen: RaidPen, definition: u32, country: u32) -> str fails { content.Refused } {
+    let own = words.definition(mut pen, definition)?
+    let text = words.own.plain(own.description)?
+    if !text.contains("[") { return text }
+    let target = map.cards.present(words.slot(mut pen, country), "operation offer target has no CountryLinks row")?
+    let first = script.triggers.EventScope.of(.Country(words.own.ours))
+    first.r#from = .Scope(1)
+    words.own.desk.spoken()?.expand_in(mut pen.voice.speaker, text, script.triggers.EventScopes.new([first, script.triggers.EventScope.of(.Country(target))]))?
+}

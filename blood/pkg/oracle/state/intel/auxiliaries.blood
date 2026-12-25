@@ -1,0 +1,259 @@
+/// What the game keeps of a network besides its states: the graph, the records of countries, and the parts with their operatives.
+namespace oracle.state.intel
+
+/// One of these things, as `IntelNetworkAuxiliaries` has it. What the numbers mean depends on the kind.
+@derive(Copy, Eq)
+priv struct Entry { kind: u8, subnetwork: u32, ordinal: u64, country: u32, count_a: i32, count_b: i32, count_c: i32, first: i64, second: i64, third: i64 }
+impl oracle.Debug for Entry {
+    fn debug(value: Self, mut out: str) {
+        out.push("Entry { kind: ${value.kind}, subnetwork: ${value.subnetwork}, ordinal: ${value.ordinal}, country: ${value.country}, count_a: ${value.count_a}, count_b: ${value.count_b}, count_c: ${value.count_c}, first: ${value.first}, second: ${value.second}, third: ${value.third} }")
+    }
+}
+/// The kinds.
+priv const NETWORK: u8 = game.values.native.network_auxiliary.NETWORK
+priv const VERTEX: u8 = game.values.native.network_auxiliary.VERTEX
+priv const EDGE: u8 = game.values.native.network_auxiliary.EDGE
+priv const PREVIOUS_SOURCE: u8 = game.values.native.network_auxiliary.PREVIOUS_SOURCE
+priv const QUIET: u8 = game.values.native.network_auxiliary.QUIET
+priv const AN_OPERATIVE: u8 = game.values.native.network_auxiliary.OPERATIVE
+priv const RECORD: u8 = game.values.native.network_auxiliary.RECORD
+priv const SUBNETWORK: u8 = game.values.native.network_auxiliary.SUBNETWORK
+priv const COVERAGE: u8 = game.values.native.network_auxiliary.COVERAGE
+priv const COVERABLE: u8 = game.values.native.network_auxiliary.COVERABLE
+priv const AGGREGATES: u8 = game.values.native.network_auxiliary.AGGREGATES
+priv const MODIFIERS: u8 = game.values.native.network_auxiliary.MODIFIERS
+priv const A_STATE: u8 = game.values.native.network_auxiliary.STATE
+priv const CORE_STATE: u8 = game.values.native.network_auxiliary.CORE_STATE
+priv const UNSELECTED_STRENGTH: u8 = game.values.native.network_auxiliary.UNSELECTED_STRENGTH
+priv const UNSELECTED_TARGET: u8 = game.values.native.network_auxiliary.UNSELECTED_TARGET
+priv const UNSELECTED_QUIET: u8 = game.values.native.network_auxiliary.UNSELECTED_QUIET
+/// `subnetwork` of what belongs to the whole network.
+priv const NATIONAL: u32 = 0xffff_ffff
+priv fn entry(kind: u8, subnetwork: u32, ordinal: u64) -> Entry { Entry { kind, subnetwork, ordinal, country: 0, count_a: 0, count_b: 0, count_c: 0, first: 0, second: 0, third: 0 } }
+priv fn counted(kind: u8, subnetwork: u32, ordinal: u64, count: i32) -> Entry { Entry { count_a: count, ..entry(kind, subnetwork, ordinal) } }
+priv fn is_before(a: Entry, b: Entry) -> std.Ordering { a.kind.cmp(b.kind).then(a.subnetwork.cmp(b.subnetwork)).then(a.ordinal.cmp(b.ordinal)) }
+priv fn flag(is_set: bool) -> i32 { if is_set { 1 } else { 0 } }
+
+/// An entry, and the country that a record is about.
+priv struct Told { entry: Entry, country: Option<Vec<u8>> }
+priv fn plain(entry: Entry) -> Told { Told { entry, country: .None } }
+/// As Rust shows the pair of the two.
+priv fn shown_pair(told: Told) -> (Entry, Option<Vec<u8>>) { (told.entry, told.country.clone()) }
+
+priv fn saved_raw(value: Option<content.parser.Decimal>, name: str) -> i64 fails { record.Invalid } {
+    let .Some(raw) = oracle.raw(value) else { fail oracle.invalid("saved network auxiliary $name absent") }
+    raw
+}
+/// The save writes a count as an amount.
+priv fn whole(raw: i64) -> i32 fails { record.Invalid } {
+    if raw % 100_000 != 0 { fail oracle.invalid("saved network record count has fractional units") }
+    let count = raw / 100_000
+    if count < std.i32.MIN.to_i64() || count > std.i32.MAX.to_i64() { fail oracle.invalid("saved network record count exceeds i32") }
+    count.to_i32()
+}
+/// The records of countries, of the whole network or of a part. Those of the whole have five fields, the others the first two.
+priv const FIELDS: [game.values.fixed_tokens.FixedToken; 5] = [.NetworkRecordWorth, .NetworkRecordStates, .NetworkRecordGainFactor, .NetworkRecordDetectionFactor, .NetworkRecordDetection]
+priv fn add_records(mut out: Vec<Told>, records: [content.save.intel_network_auxiliary.Record], subnetwork: u32, tokens: oracle.Tokens) fails { record.Invalid } {
+    let count: u64 = if subnetwork == NATIONAL { 5 } else { 2 }
+    for ordinal in 0..records.len() {
+        let saved: view content.save.intel_network_auxiliary.Record = records[ordinal]
+        if saved.fields.len() != count { fail oracle.invalid("saved network record operand membership differs from its native writer") }
+        let values: [i64; 5] = [0, 0, 0, 0, 0]
+        for at in 0..count {
+            let .Some(key) = tokens.fixed(FIELDS[at]) else { fail oracle.invalid(FIELDS[at].mismatch()) }
+            let .Some(amount) = saved.fields.get_view(key) else { fail oracle.invalid("saved network record lacks ${oracle.shown(key)}") }
+            values[at] = amount.raw
+        }
+        let row = counted(RECORD, subnetwork, ordinal, whole(values[0])?)
+        row.count_b = whole(values[1])?
+        row.first = values[2]
+        row.second = values[3]
+        row.third = values[4]
+        out.push(Told { entry: row, country: .Some(saved.country.clone()) })
+    }
+}
+/// All that the recording must have of a saved network.
+priv fn expected_of(saved: content.save.intel.IntelNetworkEntry, tokens: oracle.Tokens) -> Vec<Told> fails { record.Invalid } {
+    let all: view content.save.intel_network_auxiliary.Network = saved.auxiliary
+    let out: Vec<Told> = []
+    let states = saved.state_ids.len()
+    if states != 0 && all.vertices.is_none() { fail oracle.invalid("saved network auxiliary vertices absent") }
+    let vertices = all.vertices ?? 0
+    if vertices.to_u64() != states { fail oracle.invalid("saved network vertices and acquired state count differ") }
+    if states != 0 && all.previous_max_depth.is_none() { fail oracle.invalid("saved network auxiliary prev_max_depth absent") }
+    let header = counted(NETWORK, NATIONAL, 0, saved.subnetworks.len().to_i32())
+    if states != 0 { header.count_b = all.previous_max_depth ?? 0 }
+    header.count_c = vertices.to_i32()
+    out.push(plain(header))
+    if states != 0 { add_graph(mut out, saved, all)? }
+    for ordinal in 0..all.operatives.len() {
+        let row = counted(AN_OPERATIVE, NATIONAL, ordinal, all.operatives[ordinal].1)
+        row.first = all.operatives[ordinal].0.to_i64()
+        out.push(plain(row))
+    }
+    add_records(mut out, all.records, NATIONAL, tokens)?
+    if all.subnetworks.len() != saved.subnetworks.len() { fail oracle.invalid("saved subnetwork auxiliary membership differs from subnetwork census") }
+    for ordinal in 0..all.subnetworks.len() { add_subnetwork(mut out, saved, ordinal, tokens)? }
+    out
+}
+/// The graph of a network that has states.
+priv fn add_graph(mut out: Vec<Told>, saved: content.save.intel.IntelNetworkEntry, all: content.save.intel_network_auxiliary.Network) fails { record.Invalid } {
+    if all.depth.len() != saved.state_ids.len() { fail oracle.invalid("saved network auxiliary depth length differs from vertices") }
+    let .Some(count) = all.subnetwork_count else { fail oracle.invalid("saved network auxiliary sub_network_count absent") }
+    out.push(plain(counted(NETWORK, NATIONAL, 1, count)))
+    for ordinal in 0..saved.state_ids.len() {
+        let row = counted(VERTEX, NATIONAL, ordinal, saved.state_ids[ordinal])
+        row.count_b = all.depth[ordinal]
+        out.push(plain(row))
+    }
+    for ordinal in 0..all.edges.len() {
+        let row = entry(EDGE, NATIONAL, ordinal)
+        row.first = all.edges[ordinal].0.to_i64()
+        row.second = all.edges[ordinal].1.to_i64()
+        out.push(plain(row))
+    }
+    for ordinal in 0..all.previous_sources.len() { out.push(plain(counted(PREVIOUS_SOURCE, NATIONAL, ordinal, all.previous_sources[ordinal]))) }
+    for ordinal in 0..saved.local_quiet.len() { out.push(plain(counted(QUIET, NATIONAL, ordinal, flag(saved.local_quiet[ordinal])))) }
+}
+priv fn add_coverage(mut out: Vec<Told>, kind: u8, subnetwork: u32, value: Option<[i32; 3]>, name: str) fails { record.Invalid } {
+    let .Some(counts) = value else { fail oracle.invalid("saved subnetwork $name absent") }
+    let row = counted(kind, subnetwork, 0, counts[0])
+    row.count_b = counts[1]
+    row.count_c = counts[2]
+    out.push(plain(row))
+}
+/// One part of a network.
+priv fn add_subnetwork(mut out: Vec<Told>, network: content.save.intel.IntelNetworkEntry, ordinal: u64, tokens: oracle.Tokens) fails { record.Invalid } {
+    let part: view content.save.intel_network_auxiliary.Subnetwork = network.auxiliary.subnetworks[ordinal]
+    let number = ordinal.to_u32()
+    out.push(plain(entry(SUBNETWORK, number, 0)))
+    add_coverage(mut out, COVERAGE, number, part.coverage, "coverage_stats")?
+    add_coverage(mut out, COVERABLE, number, part.coverable, "total_coverable")?
+    let sums = entry(AGGREGATES, number, 0)
+    sums.first = saved_raw(part.aggregates[0], "strength_sum")?
+    sums.second = saved_raw(part.aggregates[1], "strength_sum_over_cores")?
+    sums.third = saved_raw(part.aggregates[2], "national_coverage")?
+    out.push(plain(sums))
+    let detection = entry(MODIFIERS, number, 0)
+    detection.first = saved_raw(part.detection[0], "own_operative_detection_chance")?
+    detection.second = saved_raw(part.detection[1], "own_operative_detection_chance_factor")?
+    out.push(plain(detection))
+    add_records(mut out, part.records, number, tokens)?
+    for at in 0..part.operatives.len() {
+        let row = entry(AN_OPERATIVE, number, at)
+        row.first = part.operatives[at].to_i64()
+        out.push(plain(row))
+    }
+    for at in 0..part.states.len() {
+        let row = counted(A_STATE, number, at, part.states[at].0)
+        row.first = part.states[at].1.raw
+        out.push(plain(row))
+    }
+    for at in 0..part.core_states.len() { out.push(plain(counted(CORE_STATE, number, at, part.core_states[at]))) }
+    // `IntelNetworks` has these of a part that some state belongs to.
+    if network.selectors.contains(ordinal.to_i32()) { return }
+    let own: view content.save.intel.SavedSubnetwork = network.subnetworks[ordinal]
+    let strength = entry(UNSELECTED_STRENGTH, number, 0)
+    strength.first = own.strength.raw
+    strength.second = own.gain_factor.raw
+    strength.third = own.strength_target.raw
+    out.push(plain(strength))
+    let target = entry(UNSELECTED_TARGET, number, 0)
+    target.first = own.target_from_operatives.raw
+    target.second = own.target_from_counterintelligence.raw
+    out.push(plain(target))
+    out.push(plain(counted(UNSELECTED_QUIET, number, 0, flag(own.quiet))))
+}
+
+/// A recorded row in the same form: the country of a record as its tag, and a flag as 0 or 1.
+priv fn recorded_of(row: record.tables.domains.intelligence.IntelNetworkAuxiliaryRow, countries: oracle.Countries) -> Told fails { record.Invalid } {
+    let own = Entry {
+        kind: row.kind, subnetwork: row.subnetwork, ordinal: row.ordinal, country: row.country, count_a: row.count_a, count_b: row.count_b, count_c: row.count_c, first: row.first, second: row.second, third: row.third
+    }
+    if row.kind == QUIET || row.kind == UNSELECTED_QUIET { own.count_a = flag(row.count_a != 0) }
+    if row.kind != RECORD { return plain(own) }
+    own.country = 0
+    Told { entry: own, country: .Some(countries.required_tag(row.country)?.to_owned()) }
+}
+fn compare_auxiliaries(captured: oracle.Captured, save: content.save.intel.Pack, countries: oracle.Countries, tokens: oracle.Tokens, mut report: oracle.Report) fails { record.Invalid } {
+    let rows: Vec<record.tables.domains.intelligence.IntelNetworkAuxiliaryRow> = captured.frame.complete()?
+    // By the place of the country that has the network, and the tag of the one it is in. The Rust app looks up each row by itself.
+    let held: std.BTreeMap<(u32, Vec<u8>), Vec<Told>> = std.BTreeMap.new()
+    let first: u64 = 0
+    while first < rows.len() {
+        let end = first + 1
+        while end < rows.len() && rows[end].owner == rows[first].owner && rows[end].target == rows[first].target { end += 1 }
+        let .Some(owner) = countries.of_number(rows[first].owner) else { fail oracle.invalid("network auxiliary owner lacks authenticated country identity") }
+        let key = (owner.canonical_slot, countries.required_tag(rows[first].target)?.to_owned())
+        let own = held.remove(key) ?? []
+        for at in first..end { own.push(recorded_of(rows[at], countries)?) }
+        own.sort_by { a, b => is_before(a.entry, b.entry) }
+        for at in 1..own.len() { if is_before(own[at - 1].entry, own[at].entry) == .Equal { fail oracle.invalid("duplicate network auxiliary logical occurrence") } }
+        held.insert(key, own)
+        first = end
+    }
+    let matched: u64 = 0
+    if oracle.there(save.strategic_operatives) is .Some(operatives) {
+        operatives.for_each { _, operative =>
+            for network in operative.networks {
+                let key = (operative.index, network.target.clone())
+                let own = held.remove(key) ?? []
+                let expected = expected_of(network, tokens)?
+                let rest: Vec<Told> = []
+                matched += compare_network(own, expected, "network_auxiliary.${operative.index}.${std.text.from_utf8_lossy(network.target)}", mut rest, mut report)
+                if !rest.is_empty() { held.insert(key, rest) }
+            }
+        }
+    }
+    // What is left no saved network has.
+    held.for_each { key, own =>
+        for at in 0..own.len() {
+            let place = (key.0, key.1.clone(), (own[at].entry.kind, own[at].entry.subnetwork, own[at].entry.ordinal))
+            report.difference("network_auxiliary.${oracle.debugged(place)}", shown_pair(own[at]), "absent saved occurrence")
+        }
+    }
+    report.compared("IntelNetworkAuxiliaries", matched)
+}
+/// `own` rises by `is_before`. Puts what the save lacks into `rest` and answers how many entries both sides have.
+priv fn compare_network(own: [Told], expected: [Told], label: str, mut rest: Vec<Told>, mut report: oracle.Report) -> u64 {
+    let is_taken: Vec<bool> = Vec.filled(own.len(), false)
+    let matched: u64 = 0
+    for at in 0..expected.len() {
+        let wanted = expected[at].entry
+        let place = own.partition_point({ one => is_before(one.entry, wanted) == .Less })
+        let is_there = place < own.len() && !is_taken[place] && is_before(own[place].entry, wanted) == .Equal
+        if is_there {
+            is_taken[place] = true
+            matched += 1
+            report.scalar_checks += 10
+        }
+        if is_there && own[place].entry == wanted && own[place].country == expected[at].country { continue }
+        let field = "$label.(${wanted.kind}, ${wanted.subnetwork}, ${wanted.ordinal})"
+        if is_there { report.difference(field, shown_pair(own[place]), shown_pair(expected[at])) } else { report.difference(field, "absent", shown_pair(expected[at])) }
+    }
+    for at in 0..own.len() { if !is_taken[at] { rest.push(Told { entry: own[at].entry, country: own[at].country.clone() }) } }
+    matched
+}
+
+test "counts of records are whole numbers" {
+    assert whole(300_000)? == 3 && whole(-100_000)? == -1
+    assert (try whole(150_000)) is .Err(part) && part.why == "saved network record count has fractional units"
+    assert (try whole(300_000_000_000_000)) is .Err(large) && large.why == "saved network record count exceeds i32"
+}
+test "a network without states is only its header" {
+    let words = oracle.Tokens { rows: [] }
+    let empty = expected_of(content.save.intel.IntelNetworkEntry.default(), words)?
+    assert empty.len() == 1 && empty[0].entry == entry(NETWORK, NATIONAL, 0)
+    let one = content.save.intel.IntelNetworkEntry { state_ids: [7], ..content.save.intel.IntelNetworkEntry.default() }
+    assert (try expected_of(one, words)) is .Err(bare) && bare.why == "saved network auxiliary vertices absent"
+}
+test "entries are matched by kind, part and place" {
+    let own = [plain(counted(NETWORK, NATIONAL, 0, 1)), plain(counted(VERTEX, NATIONAL, 0, 7)), Told { entry: entry(RECORD, NATIONAL, 0), country: .Some(b"GER".to_vec()) }]
+    let wanted = [plain(counted(NETWORK, NATIONAL, 0, 1)), plain(counted(VERTEX, NATIONAL, 1, 7)), Told { entry: entry(RECORD, NATIONAL, 0), country: .Some(b"POL".to_vec()) }]
+    let report = oracle.Report.new(.None)
+    let rest: Vec<Told> = []
+    assert compare_network(own, wanted, "net", mut rest, mut report) == 2 && report.scalar_checks == 20 && rest.len() == 1 && rest[0].entry.kind == VERTEX
+    let vertex = "(Entry { kind: 1, subnetwork: 4294967295, ordinal: 1, country: 0, count_a: 7, count_b: 0, count_c: 0, first: 0, second: 0, third: 0 }, None)"
+    assert report.differences.len() == 2 && report.differences[0] == "net.(1, 4294967295, 1): replay \"absent\", save $vertex"
+    assert report.differences[1].ends_with("save (Entry { kind: 6, subnetwork: 4294967295, ordinal: 0, country: 0, count_a: 0, count_b: 0, count_c: 0, first: 0, second: 0, third: 0 }, Some([80, 79, 76]))")
+}

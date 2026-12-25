@@ -129,24 +129,38 @@ impl std.Ord for Path {
     fn cmp(a: Path, b: Path) -> Ordering {
         let one: [u8] = a.text
         let other: [u8] = b.text
+        // As far as the texts are the same their parts are too: on from the last separator there.
+        let same = std.bytes.common_prefix_len(one, other)
+        if same > 3 && !is_slash(one[0]) && one[0] != '.' {
+            // A drive and its root take three letters at most, and nothing else can stand in front.
+            while same > 3 && !separates(one[same - 1], false) { same -= 1 }
+            if same > 3 {
+                let rest = Front { prefix: .None, opens: .None, body: same, only_back: false }
+                return compare_parts(one, rest, other, rest)
+            }
+        }
         let (left, right) = (front_of(one), front_of(other))
         if left.prefix is .Some(own) && right.prefix is .Some(against) {
             let order = compare_prefixes(one, own, other, against)
             if !(order is .Equal) { return order }
         }
-        loop {
-            let part = next_part(one, mut left)
-            let against = next_part(other, mut right)
-            let .Some(mine) = part else { return if against.is_some() { .Less } else { .Equal } }
-            let .Some(theirs) = against else { return .Greater }
-            let rank = std.Ord.cmp(mine.rank, theirs.rank)
-            if !(rank is .Equal) { return rank }
-            if !(mine.rank is .Name) { continue }
-            let name = compare_spans(one, mine.span, other, theirs.span)
-            if !(name is .Equal) { return name }
-        }
+        compare_parts(one, left, other, right)
     }
     fn unordered(_x: Path) -> bool { false }
+}
+priv fn compare_parts(one: [u8], own: Front, other: [u8], against: Front) -> Ordering {
+    let (left, right) = (own, against)
+    loop {
+        let part = next_part(one, mut left)
+        let its = next_part(other, mut right)
+        let .Some(mine) = part else { return if its.is_some() { .Less } else { .Equal } }
+        let .Some(theirs) = its else { return .Greater }
+        let rank = std.Ord.cmp(mine.rank, theirs.rank)
+        if !(rank is .Equal) { return rank }
+        if !(mine.rank is .Name) { continue }
+        let name = compare_spans(one, mine.span, other, theirs.span)
+        if !(name is .Equal) { return name }
+    }
 }
 /// Whether the last names differ, as far as their last letters show it. Most files of one folder are told apart by a few letters there;
 /// where it says no, all the parts have to be compared.
@@ -164,7 +178,28 @@ priv fn ends_differ(one: [u8], other: [u8]) -> bool {
 }
 /// The letter before a `:` may name a drive, large or small.
 priv fn ends_name(byte: u8) -> bool { is_slash(byte) || byte == ':' }
-impl std.Eq for Path { fn eq(a: Path, b: Path) -> bool { !ends_differ(a.text, b.text) && (a.text == b.text || std.Ord.cmp(a, b) is .Equal) } }
+impl std.Eq for Path {
+    /// From the last part to the first, because files of one folder, and equal names in several, differ behind.
+    fn eq(a: Path, b: Path) -> bool {
+        let one: [u8] = a.text
+        let other: [u8] = b.text
+        if ends_differ(one, other) { return false }
+        if a.text == b.text { return true }
+        let (left, right) = (front_of(one), front_of(other))
+        let (end, theirs) = (one.len(), other.len())
+        loop {
+            let part = last_part(one, left, mut end)
+            let against = last_part(other, right, mut theirs)
+            let .Some(mine) = part else { return against.is_none() && left.opens == right.opens && are_equal(one, left.prefix, other, right.prefix) }
+            let .Some(its) = against else { return false }
+            if mine.rank != its.rank || (mine.rank is .Name && !(compare_spans(one, mine.span, other, its.span) is .Equal)) { return false }
+        }
+    }
+}
+priv fn are_equal(one: [u8], own: Option<Prefix>, other: [u8], against: Option<Prefix>) -> bool {
+    let .Some(mine) = own else { return against.is_none() }
+    against is .Some(its) && compare_prefixes(one, mine, other, its) is .Equal
+}
 
 impl game.json.Serde for Path {
     fn read(mut r: game.json.Reader, bytes: [u8]) -> Path fails { game.json.Unread } {
@@ -183,6 +218,29 @@ pub fn Path.names(path: Path) -> (Option<view str>, Option<view str>) from { pat
     let last = last_part(bytes, front, mut end)
     let folder: Option<Part> = if last.is_some() { last_part(bytes, front, mut end) } else { .None }
     (name_in(path.text, last), name_in(path.text, folder))
+}
+/// The folders between `root` and the one that holds the file, as they are written: `Path::parent` and `Path::strip_prefix`. Nothing for a
+/// file right in `root` or somewhere else.
+pub fn Path.way_from(path: Path, root: Path) -> Option<view str> from { path } {
+    let bytes: [u8] = path.text
+    let above: [u8] = root.text
+    let end = bytes.len()
+    if last_part(bytes, front_of(bytes), mut end).is_none() { return .None }
+    let folder = bytes[..end]
+    let (own, theirs) = (front_of(folder), front_of(above))
+    if own.prefix is .Some(mine) && theirs.prefix is .Some(against) && !(compare_prefixes(folder, mine, above, against) is .Equal) { return .None }
+    loop {
+        let wanted = next_part(above, mut theirs)
+        let .Some(against) = wanted else { break }
+        let part = next_part(folder, mut own)?
+        if part.rank != against.rank || (part.rank is .Name && !(compare_spans(folder, part.span, above, against.span) is .Equal)) { return .None }
+    }
+    let whole = front_of(folder)
+    let first = next_part(folder, mut own)?
+    // Behind `\\?\C:` the way begins with its separator.
+    let from_ = if first.rank is .Root { whole.body - 1 } else { first.span.from }
+    let to = if last_part(folder, whole, mut end) is .Some(last) { last.span.to } else { whole.body }
+    .Some(path.text[from_..to])
 }
 priv fn name_at(bytes: [u8]) -> Option<Span> {
     let end = bytes.len()

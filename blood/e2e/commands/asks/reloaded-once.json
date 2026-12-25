@@ -1,0 +1,22 @@
+{
+ "about": "A campaign whose save was loaded once more while it was recorded: two branches from one hour, both with whole commands, no hour after a load lacks what was destroyed, fought or sold, and each load says once from where its events are known. It needs such a recording, named in BATTLEPLAN_SHELL_RELOAD_RECORDING. The Rust program of that pull request (#1949) has to pass it, the one of main cannot",
+ "from": ["#1949 reloading_the_same_save_once_starts_one_initialized_branch_and_keeps_both_command_clocks"],
+ "given": {"campaign": "BATTLEPLAN_SHELL_RELOAD_RECORDING"},
+ "steps": [
+  {"run": ["dev", "inspect", "$(campaign)", "--coverage"], "env": {"BATTLEPLAN_CLI_SHIM": "1"},
+   "so": [
+    "exit == 0",
+    "lines = [parsed(line) for line in out.splitlines() if line]",
+    "branches = lines[0].branches",
+    "len(branches) == 2 and branches[0].first == branches[1].first and lines[0].problems == []",
+    "all(branch.commands.recorded is True and branch.commands.lost == 0 for branch in branches)",
+    "hours = [[line for line in lines[1:] if line.branch == branch.id] for branch in branches]",
+    "[line.branch for line in lines[1:] if line.branch is not None] == [branch.id for branch, held in zip(branches, hours) for _ in held]",
+    "all(len(held) > 1 and held[0].hour == branch.first and held[0].tables.GlobalSavedEventTargets.missing == 0 for branch, held in zip(branches, hours))",
+    "opened = [held[0].tables.EventFeedHistory.events.history for held in hours]",
+    "all(each.coverage == 'Partial' and each.counted is True and each.outstanding == 0 and each.reason is None for each in opened)",
+    "watched = ('DestroyedDivisions', 'LandCombatResults', 'LandCombatResultObservers', 'LandCombatEdges', 'LandDivisionDamage', 'DivisionKills', 'CombatEngagementRefreshes', 'BuildingBombingDamage', 'MarketEvents')",
+    "[(line.hour, name) for held in hours for line in held[1:] for name in watched if line.tables[name].missing != 0] == []",
+    "all(line.tables.EventFeedHistory['rows'] == 1 and line.tables.EventFeedHistory.missing == 0 and line.tables.EventFeedHistory.events.history is None for held in hours for line in held[1:])"]}
+ ]
+}

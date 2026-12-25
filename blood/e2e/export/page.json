@@ -1,0 +1,23 @@
+{
+ "about": "The export of a page: as a video, a loop and a picture, its own settings of a widget, the presets, what is on screen",
+ "recording": "long8",
+ "stack": "campaign",
+ "steps": [
+  ["app", "show", "analytics"],
+  ["app", "open", "{recording}", "--hour", "60801000", "--timeout", "600"],
+  ["app", "show", "page:economy", "--timeout", "120"],
+  {"keep": "page"},
+  ["app", "click", "Export Page"],
+  {"keep": "dialog"},
+  ["app", "click", "Loop"],
+  {"keep": "loop"},
+  ["app", "click", "Picture"],
+  {"keep": "picture"},
+  ["app", "click", "Video"],
+  ["app", "click", "Presets"],
+  {"keep": "presets"},
+  ["app", "key", "Escape"],
+  ["app", "key", "Escape"],
+  {"keep": "closed", "against": "dialog"}
+ ]
+}

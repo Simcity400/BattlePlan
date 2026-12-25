@@ -1,0 +1,82 @@
+/// Which battles a unit says it is in. The save has nothing of it, so the recording is held against itself.
+namespace oracle.rest.unit_combat_references
+
+/// Two groups, for divisions and for railway guns.
+pub fn compare(captured: oracle.Captured, mut report: oracle.Report) {
+    // Asked for by the first unit that is in a battle of its kind.
+    let battles = Battles { land: try captured.frame.complete(), naval: try captured.frame.complete(), details: try captured.frame.complete() }
+    let _ = report.attempt("DivisionMovement combat-reference consistency", { mut report => try compare_divisions(captured, battles, mut report) })
+    let _ = report.attempt("RailwayGunCounterInputs combat-reference consistency", { mut report => try compare_guns(captured, battles, mut report) })
+}
+priv struct Battles {
+    land: Result<Vec<record.tables.domains.land.LandCombatRow>, record.Invalid>
+    naval: Result<Vec<record.tables.domains.naval.NavalCombatRow>, record.Invalid>
+    details: Result<Vec<record.tables.domains.land.LandCombatDetailsRow>, record.Invalid>
+}
+priv fn compare_divisions(captured: oracle.Captured, battles: Battles, mut report: oracle.Report) fails { record.Invalid } {
+    let rows: Vec<record.tables.domains.land.DivisionMovementRow> = captured.frame.complete()?
+    for row in rows { compare_packet(captured.frame.hour, battles, row.combat_references, row.combat_count, "DivisionMovement.combat_references", row.division, mut report)? }
+}
+priv fn compare_guns(captured: oracle.Captured, battles: Battles, mut report: oracle.Report) fails { record.Invalid } {
+    let rows: Vec<record.tables.domains.presentation.RailwayGunCounterInputRow> = captured.frame.complete()?
+    for row in rows { compare_packet(captured.frame.hour, battles, row.combat_references, row.combat_count, "RailwayGunCounterInputs.combat_references", row.gun, mut report)? }
+}
+
+/// The kinds of battle: 0 on land, 1 at a border, 2 at sea.
+priv fn compare_packet(hour: i32, battles: Battles, field: record.rows.Recorded<Option<record.tables.base.UnitCombatReferences>>, count: u32, name: str, unit: u64, mut report: oracle.Report) fails { record.Invalid } {
+    let label = "$name ${record.derive.hex(unit)}"
+    let .Some(kept) = report.recorded(field, name, { => label.clone() }) else { return }
+    let .Some(packet) = oracle.there(kept) else {
+        report.difference(label, "unavailable", "required same-hour complete native unit vector")
+        return
+    }
+    if !packet.valid_at(hour, count) {
+        report.difference(label, "stale, malformed or different count", "current-hour exact count and supported authenticated kinds")
+        return
+    }
+    for ordinal in 0..packet.entries.len() {
+        let entry = packet.entries[ordinal]
+        let own = "$label[$ordinal] ${record.derive.hex(entry.combat)}"
+        if !battles.has(entry.combat, entry.kind)? {
+            report.difference(own, "absent from recorded class census", "present")
+            continue
+        }
+        if entry.kind > 1 { continue }
+        let details = record.derive.kept(battles.details)?.view_of()
+        let .Some(at) = oracle.found(details.len(), { place => details[place].combat }, entry.combat) else {
+            report.difference(own, "absent from recorded land class operands", "present")
+            continue
+        }
+        if report.recorded(details[at].border_war, "LandCombatDetails.border_war", { => own.clone() }) is .Some(border) {
+            let kind: u8 = if border.is_some() { 1 } else { 0 }
+            if entry.kind != kind { report.difference("$own.kind", entry.kind, kind) }
+        }
+    }
+    report.limitation(
+        "the unit save writer does not save its combat vector. Order, repeats, kind and handle association are checked only within the recording; saved combat-side participants are a separate comparison and cannot certify this unit-owned vector. A matched-hour independent native witness remains required. The railway gun's saved combat list is a different vector",
+        label
+    )
+}
+priv fn Battles.has(battles: Battles, id: u64, kind: u8) -> bool fails { record.Invalid } {
+    if kind <= 1 {
+        let rows = record.derive.kept(battles.land)?.view_of()
+        return oracle.found(rows.len(), { at => rows[at].id }, id).is_some()
+    }
+    if kind != 2 { return false }
+    let rows = record.derive.kept(battles.naval)?.view_of()
+    oracle.found(rows.len(), { at => rows[at].id }, id).is_some()
+}
+
+test "a unit without its battles is told" {
+    let battles = Battles { land: .Ok([]), naval: .Ok([]), details: .Ok([]) }
+    let report = oracle.Report.new(.None)
+    compare_packet(8, battles, .Value(.None), 0, "x", 0x1f, mut report)?
+    let entry = record.tables.base.UnitCombatReference { combat: 7, kind: 0 }
+    let packet = record.tables.base.UnitCombatReferences { sample_hour: .Host, entries: [entry] }
+    compare_packet(8, battles, .Value(.Some(packet.clone())), 2, "x", 1, mut report)?
+    compare_packet(8, battles, .Value(.Some(packet)), 1, "x", 1, mut report)?
+    assert report.differences == [
+        "x 0x1f: replay \"unavailable\", save \"required same-hour complete native unit vector\""
+        "x 0x1: replay \"stale, malformed or different count\", save \"current-hour exact count and supported authenticated kinds\"", "x 0x1[0] 0x7: replay \"absent from recorded class census\", save \"present\""
+    ]
+}

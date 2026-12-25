@@ -1,0 +1,285 @@
+/// What was worked out once and will be asked for again.
+namespace simulator.loadout
+
+/// What was worked out for settings, countries, admirals and designs, each kept under everything it was made from. A search tries
+/// hundreds of fleets that differ in one thing, against the same enemies: it finds the rest here.
+///
+/// Each task has its own, like the engine's `Room`. It belongs to one `Content`; one that meets another begins anew.
+pub struct Drafts {
+    /// Of the content that all this comes from, and how often `forget_unused` was called.
+    priv digest: [u8; 32]
+    priv round: u64
+    priv rules: Vec<KeptRules>
+    /// Each country gets a number that no other ever had; 0 is none.
+    priv last_country: u64
+    priv countries: Vec<KeptCountry>
+    priv designs: Vec<KeptDesign>
+    /// For each design a hash of what it was made from.
+    priv hashes: Vec<u64>
+    priv admirals: Vec<KeptAdmiral>
+    priv nights: Vec<KeptNight>
+}
+// `used` is the round in which somebody asked for it last. Between two calls of `forget_unused` places in these lists stay the same.
+priv struct KeptRules { changed: Vec<naval.setup.Setting>, rules: simulator.battle.Rules, settings: Vec<naval.setup.Setting>, used: u64 }
+priv struct KeptCountry {
+    id: u64
+    technologies: std.BTreeSet<str>
+    doctrine: naval.setup.Doctrine
+    other_doctrines: Vec<naval.setup.Doctrine>
+    ideas: std.BTreeSet<str>
+    bonuses: std.BTreeMap<str, std.BTreeMap<str, i64>>
+    given: Bonuses
+    /// By the names of planes.
+    planes: Vec<(str, Help)>
+    used: u64
+}
+priv struct KeptDesign {
+    country: u64
+    design: naval.setup.Design
+    /// None if it was refused, and then `why` says why.
+    stats: Vec<i64>
+    why: str
+    /// One, once somebody has asked for the ship.
+    ship: Vec<Sailed>
+    used: u64
+}
+priv struct KeptAdmiral { commander: naval.setup.Commander, terrain: str, attended: i64, task_forces: i64, leading: Leading, admiral: simulator.battle.Admiral, used: u64 }
+priv struct KeptNight { place: Option<[i64; 2]>, game_hour: Option<i32>, start_hour: u8, sunrise: u8, sunset: u8, hours: Vec<i64>, used: u64 }
+
+/// A design of a country as a ship, before terrain, weather and crew.
+struct Sailed {
+    /// The key of the type it sails as.
+    unit: str
+    /// Without the least speed that the rules give.
+    stats: simulator.battle.Stats
+    /// How much of the weather reaches it.
+    exposure: i64
+    offensive: bool
+    parts: Vec<simulator.battle.Part>
+}
+
+pub fn Drafts.new() -> Drafts { Drafts { digest: [0; 32], round: 1, rules: [], last_country: 0, countries: [], designs: [], hashes: [], admirals: [], nights: [] } }
+/// Lets go of what nobody asked for since the last call. A search calls it after each brood, or it keeps every fleet it ever tried.
+///
+///     for side in brood { judge(assemble(own, setup_of(side), mut drafts)?) }
+///     drafts.forget_unused()
+pub fn Drafts.forget_unused(mut drafts: Drafts) {
+    let round = drafts.round
+    drafts.rules.retain { kept => kept.used == round }
+    drafts.countries.retain { kept => kept.used == round }
+    drafts.admirals.retain { kept => kept.used == round }
+    drafts.nights.retain { kept => kept.used == round }
+    let hashes: Vec<u64> = []
+    for at in 0..drafts.designs.len() { if drafts.designs[at].used == round { hashes.push(drafts.hashes[at]) } }
+    drafts.hashes = hashes
+    drafts.designs.retain { kept => kept.used == round }
+    drafts.round = round + 1
+}
+/// Begins anew for another content.
+fn Drafts.meet(mut drafts: Drafts, own: Content) {
+    if drafts.digest == own.ready.digest { return }
+    drafts = Drafts.new()
+    drafts.digest = own.ready.digest
+}
+
+/// All stats of a design of the country with what its technologies, doctrines and spirits add, by the numbers of
+/// `content.script.equipment_stats`, but without the ship type's own and without what the player changed. This is what a ship costs
+/// before a battle is made of it. A look into the kept ones, or as much as a new design in `assemble`.
+///
+///     let stats = drafts.stats(own, nation, at) catch { content.Refused { .. } => return std.f64.MAX }
+///     let cost = stats[content.script.equipment_stats.BUILD_COST_IC_STAT]
+pub fn Drafts.stats(mut drafts: Drafts, own: Content, nation: naval.setup.Nation, design: u64) -> [i64] from { drafts } fails { content.Refused } {
+    if design >= nation.designs.len() { fail content.Refused { why: "a ship has no design" } }
+    let country = drafts.nation(own, nation)
+    drafts.stats_of(own, country, nation.designs[design])?
+}
+/// Finds a country once for all its designs: what it has is compared only here, and the technologies are hundreds. The number is for
+/// `stats_of`; it holds until `forget_unused` or until the drafts meet another content.
+///
+///     let country = drafts.nation(own, nation)
+///     for design in nation.designs { cost(drafts.stats_of(own, country, design)?) }
+pub fn Drafts.nation(mut drafts: Drafts, own: Content, nation: naval.setup.Nation) -> u64 {
+    drafts.meet(own)
+    drafts.country(own, nation)
+}
+/// What `stats` says of a design of this country.
+pub fn Drafts.stats_of(mut drafts: Drafts, own: Content, country: u64, design: naval.setup.Design) -> [i64] from { drafts } fails { content.Refused } {
+    let at = drafts.design(own, .Some(country), design)
+    if !drafts.designs[at].why.is_empty() { fail content.Refused { why: drafts.designs[at].why.clone() } }
+    drafts.designs[at].stats.view_of()
+}
+
+/// The place in `rules` of the settings with these changes.
+fn Drafts.settings(mut drafts: Drafts, own: Content, edits: [naval.setup.Edit]) -> u64 fails { content.Failure } {
+    let changed: Vec<naval.setup.Setting> = []
+    for edit in edits { if edit is .Setting(setting) { changed.push(setting.clone()) } }
+    for at in 0..drafts.rules.len() {
+        if drafts.rules[at].changed == changed {
+            drafts.rules[at].used = drafts.round
+            return at
+        }
+    }
+    let settings: Vec<naval.setup.Setting> = []
+    let rules = simulator.battle.Rules.read_with({ section, key, kind => setting_for(own.defines, changed, section, key, kind, mut settings)? })?
+    drafts.rules.push(KeptRules { changed, rules, settings, used: drafts.round })
+    drafts.rules.len() - 1
+}
+/// What the engine gets for a setting: the last change of the player that has as many values as the files, or what these say. `asked` takes
+/// what they say, whole numbers with their five digits.
+@overflow(wrap)
+priv fn setting_for(defines: content.defines_values.Defines, changed: [naval.setup.Setting], section: str, key: str, kind: simulator.battle.Kind, mut asked: Vec<naval.setup.Setting>) -> Vec<i64> fails { content.Failure } {
+    let held = simulator.battle.authored(defines, section, key, kind)?
+    let unit: i64 = if kind == .Whole { SCALE } else { 1 }
+    asked.push(naval.setup.Setting { section: section.clone(), key: key.clone(), values: [value * unit for value in held] })
+    let at = changed.len()
+    while at > 0 {
+        at -= 1
+        if changed[at].section == section && changed[at].key == key && changed[at].values.len() == held.len() { return [value / unit for value in changed[at].values] }
+    }
+    held
+}
+
+/// The place in `countries`.
+fn Drafts.country(mut drafts: Drafts, own: Content, nation: naval.setup.Nation) -> u64 {
+    for at in 0..drafts.countries.len() {
+        if drafts.countries[at].is_of(nation) {
+            drafts.countries[at].used = drafts.round
+            return at
+        }
+    }
+    drafts.last_country += 1
+    let kept = KeptCountry {
+        id: drafts.last_country, technologies: nation.technologies.clone(), doctrine: nation.doctrine.clone(), other_doctrines: nation.other_doctrines.clone(), ideas: nation.ideas.clone()
+        bonuses: nation.bonuses.clone(), given: nation_bonuses(own, nation), planes: [], used: drafts.round
+    }
+    drafts.countries.push(kept)
+    drafts.countries.len() - 1
+}
+/// Whether the country has all that its bonuses come from. The short lists first, for the technologies are hundreds.
+priv fn KeptCountry.is_of(kept: KeptCountry, nation: naval.setup.Nation) -> bool {
+    kept.doctrine == nation.doctrine && kept.other_doctrines == nation.other_doctrines && kept.ideas == nation.ideas && kept.bonuses == nation.bonuses && kept.technologies == nation.technologies
+}
+/// The place in the country's `planes`.
+fn Drafts.help(mut drafts: Drafts, own: Content, country: u64, plane: str) -> u64 {
+    if drafts.countries[country].planes.find_index({ kept => kept.0 == plane }) is .Some(at) { return at }
+    let help = own.help_for(plane, drafts.countries[country].given)
+    drafts.countries[country].planes.push((plane.clone(), help))
+    drafts.countries[country].planes.len() - 1
+}
+
+/// The place in `designs`. `country` is one in `countries`; without it the stats have nothing that a country adds, nor what a recording says.
+fn Drafts.design(mut drafts: Drafts, own: Content, country: Option<u64>, design: naval.setup.Design) -> u64 {
+    let id: u64 = if country is .Some(at) { drafts.countries[at].id } else { 0 }
+    let hash = hash_of(design, id)
+    for at in 0..drafts.hashes.len() {
+        if drafts.hashes[at] == hash && drafts.designs[at].country == id && is_same(drafts.designs[at].design, design) {
+            drafts.designs[at].used = drafts.round
+            return at
+        }
+    }
+    let kept = KeptDesign { country: id, design: design.clone(), stats: [], why: "", ship: [], used: drafts.round }
+    kept.design.drawn.clear()
+    let worked: Result<Vec<i64>, content.Refused> = if country is .Some(at) { try own.stats_for(design, drafts.countries[at].given) } else { try own.stats(design) }
+    match move worked {
+        .Ok(stats) => { kept.stats = stats }
+        .Err(refused) => { kept.why = refused.why }
+    }
+    drafts.hashes.push(hash)
+    drafts.designs.push(kept)
+    drafts.designs.len() - 1
+}
+fn Content.stats_for(own: Content, design: naval.setup.Design, bonuses: Bonuses) -> Vec<i64> fails { content.Refused } {
+    let lists = bonuses.of_design(own, design)?
+    own.composed(design, lists)?
+}
+/// Whether two designs give the same ship, whatever they are called.
+priv fn is_same(a: naval.setup.Design, b: naval.setup.Design) -> bool {
+    a.hull == b.hull && a.modules == b.modules && a.upgrades == b.upgrades && a.maker == b.maker && a.built_as == b.built_as && a.apart == b.apart
+}
+/// Of all that a design of this country is made from, but not of every number in it: `is_same` decides.
+priv fn hash_of(design: naval.setup.Design, country: u64) -> u64 {
+    let hash = std.hash.Xxh64.new(country)
+    push_word(mut hash, design.hull)
+    design.modules.for_each { slot, module =>
+        push_word(mut hash, slot)
+        push_word(mut hash, module)
+    }
+    design.upgrades.for_each { upgrade, level =>
+        push_word(mut hash, upgrade)
+        let one: [u8; 1] = [level]
+        hash.update(one)
+    }
+    if design.made_by() is .Some(maker) {
+        push_word(mut hash, maker.organisation)
+        maker.traits.for_each { name => push_word(mut hash, name) }
+    }
+    design.apart.for_each { stat, _ => push_word(mut hash, stat) }
+    hash.finish()
+}
+priv fn push_word(mut hash: std.hash.Xxh64, word: str) {
+    hash.update(word)
+    hash.update("\n")
+}
+/// The place in `designs` of one that is a ship: `ship` holds it. The refusals are those of `sails`, then of its stats.
+fn Drafts.ship(mut drafts: Drafts, own: Content, country: u64, design: naval.setup.Design) -> u64 fails { content.Refused } {
+    let at = drafts.design(own, .Some(country), design)
+    if !drafts.designs[at].ship.is_empty() { return at }
+    let unit = own.sails(design)?
+    if !drafts.designs[at].why.is_empty() { fail content.Refused { why: drafts.designs[at].why.clone() } }
+    let stats = own.ship_stats(drafts.designs[at].stats, unit, drafts.countries[country].given.of_unit(unit))?
+    stats.crew = own.crew(design)
+    let exposure = if own.ready.exposure is .Some(place) && place < drafts.designs[at].stats.len() { drafts.designs[at].stats[place] } else { SCALE }
+    drafts.designs[at].ship.push(Sailed { unit: unit.kind.key.clone(), stats, exposure, offensive: own.offensive(design), parts: own.breakable(unit, design.modules) })
+    at
+}
+
+/// The place in `admirals`. `attended` is what the rules leave of an admiral with so many task forces.
+fn Drafts.admiral(mut drafts: Drafts, own: Content, commander: naval.setup.Commander, terrain: str, task_forces: i64, attended: i64) -> u64 {
+    for at in 0..drafts.admirals.len() {
+        let kept: view KeptAdmiral = drafts.admirals[at]
+        if kept.task_forces != task_forces || kept.attended != attended || kept.terrain != terrain || kept.commander != commander { continue }
+        drafts.admirals[at].used = drafts.round
+        return at
+    }
+    let leading = Leading.of(own, commander, terrain, attended)
+    let admiral = leading.admiral(own, commander, task_forces)
+    drafts.admirals.push(KeptAdmiral { commander: commander.clone(), terrain: terrain.clone(), attended, task_forces, leading, admiral, used: drafts.round })
+    drafts.admirals.len() - 1
+}
+
+/// How dark each hour is from the midnight before the battle on. With a place on the map and an hour of the game it is that of a whole
+/// year there, otherwise one day between sunrise and sunset. The place in `nights`.
+fn Drafts.night(mut drafts: Drafts, own: Content, conditions: naval.setup.Conditions) -> u64 fails { content.Failure } {
+    for at in 0..drafts.nights.len() {
+        let kept: view KeptNight = drafts.nights[at]
+        if kept.place != conditions.place || kept.game_hour != conditions.game_hour || kept.start_hour != conditions.start_hour || kept.sunrise != conditions.sunrise || kept.sunset != conditions.sunset { continue }
+        drafts.nights[at].used = drafts.round
+        return at
+    }
+    let hours = darkness(own.defines, conditions)?
+    drafts.nights.push(KeptNight { place: conditions.place, game_hour: conditions.game_hour, start_hour: conditions.start_hour, sunrise: conditions.sunrise, sunset: conditions.sunset, hours, used: drafts.round })
+    drafts.nights.len() - 1
+}
+priv const HOURS_A_YEAR: i32 = 365 * 24
+priv fn darkness(defines: content.defines_values.Defines, conditions: naval.setup.Conditions) -> Vec<i64> fails { content.Failure } {
+    if conditions.place is .Some(place) && conditions.game_hour is .Some(hour) {
+        let sun = record.tables.base.day_night.Defines {
+            gmt_offset: defines.int32("NGraphics", "GMT_OFFSET")?, south_pole_offset: defines.fixed5("NGraphics", "SOUTH_POLE_OFFSET")?, north_pole_offset: defines.fixed5("NGraphics", "NORTH_POLE_OFFSET")?
+            day_night_feather: defines.fixed5("NGraphics", "DAY_NIGHT_FEATHER")?
+        }
+        let clock = record.tables.base.day_night.ProvinceClock.at(place)
+        let first = record.tables.base.day_night.EPOCH.to_i64() + hour.to_i64() - conditions.start_hour.to_i64()
+        // A code can hold any hour; the game's clock ends with its 32 bits.
+        if first > (std.i32.MAX - HOURS_A_YEAR).to_i64() { fail content.Failure.content("the hour of the battle is beyond the game's clock") }
+        let midnight = first.to_i32()
+        let hours: Vec<i64> = Vec.with_capacity(HOURS_A_YEAR.to_u64())
+        for more in 0i32..HOURS_A_YEAR {
+            let now = record.tables.base.day_night.HourOperands.new(midnight + more, sun) catch { game.Refused { why } => fail content.Failure.content(why) }
+            hours.push(clock.update(now).night_factor)
+        }
+        return hours
+    }
+    let sunrise = std.num.min(conditions.sunrise, 23)
+    let sunset = std.num.min(conditions.sunset, 24)
+    [if hour < sunrise || hour >= sunset { SCALE } else { 0i64 } for hour in 0u8..24]
+}

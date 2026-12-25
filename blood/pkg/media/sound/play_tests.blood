@@ -73,9 +73,9 @@ test "a click is read, decoded, mixed and written down, and a silent player open
         assert first && ended && second && !told.any({ line => line.starts_with("Map audio is silent") })
         let lines = log.split("\n")
         assert lines[0].ends_with("\t7\tbrief\tshort\t0.0,0.0,0.0\t1.000") && lines[1].ends_with("\t7\tgone\tlost\t0.0,0.0,0.0\t1.000")
-        // What came later stands later, although nothing was mixed in between.
+        // What came later stands later, although nothing was mixed in between. The times go by whole pieces of sound.
         let last = lines.find({ line => line.contains("\tbrief\t") && line != lines[0] }) ?? ""
-        assert std.num.parse_f64(last.split("\t")[0])? > 0.4
+        assert std.num.parse_f64(last.split("\t")[0])? > 0.3
     }
 }
 test "without a device it says so and goes on" {

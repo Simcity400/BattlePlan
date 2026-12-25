@@ -1,0 +1,12 @@
+{
+ "about": "The last change of the settings is on the disk when a run ends",
+ "from": ["acceptance.rs script_end_persists_the_last_settings_change"],
+ "steps": [
+  {"check": ["light = changed(defaults.settings, 'appearance.scheme', 'Light')", "still = changed(light, 'appearance.motion', 'Reduced')"]},
+  {"play": [1, {"app": {"Settings": "$(light)"}}, {"app": {"Settings": "$(still)"}}],
+   "so": [
+    "disk = read_json(config + '/settings.json').document.appearance",
+    "disk.motion == 'Reduced' and disk.scheme == it.app.settings.appearance.scheme == 'Light'",
+    "it.app.settings.appearance.motion == 'Reduced' and it.app.awaiting == []"]}
+ ]
+}
