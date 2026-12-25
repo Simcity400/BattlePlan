@@ -64,6 +64,43 @@ test "a lexer that is not ready, whose numbers do not fit or that changes is ref
     provide { engine.memory.Memory.Holed(lexer_made(), 0x2800, 1, false), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } { assert is_refused(try words_read(), "lexer token string header unreadable") }
 }
 
+priv fn native_member(site: exe.Rva, start: u64, moved: u64, off: u64) -> Option<u64> {
+    for i in 0..LEXER_MEMBERS.len() { if LEXER_MEMBERS[i] == site { return .Some(start + LexerBlock.ORDERS[1].0[i].to_u64() + (if i == moved { off } else { 0 })) } }
+    .None
+}
+/// The sites of a game whose lexer begins at `start` and has its members in the order of the native game, but for one that lies `off` elsewhere.
+layer exe.sites.Sites.NativeLexer(start: u64, moved: u64, off: u64): exe.sites.Sites {
+    fn find(site: exe.Rva) -> Option<u64> { native_member(site, start, moved, off) }
+    fn resolve(site: exe.Rva) -> u64 fails { exe.Withheld } { native_member(site, start, moved, off) ?? fail exe.sites.missing(site, .Unplaced) }
+    fn code(site: exe.Rva) -> exe.sites.Code fails { exe.Withheld } { fail exe.sites.missing(site, .Unplaced) }
+    fn refusal(site: exe.Rva) -> Option<exe.Withheld> { .Some(exe.sites.missing(site, .Unplaced)) }
+    fn site_at(_address: u64) -> Option<exe.Rva> { .None }
+    fn classify(_address: u64, _candidates: [exe.Rva]) -> Option<exe.Rva> fails { exe.Withheld } { .None }
+    fn is_proven(_token: game.values.fixed_tokens.FixedToken) -> bool fails { exe.Invalid } { false }
+    fn is_postern_1_20_2() -> bool { true }
+    fn taint(_site: exe.Rva) {}
+    fn take_taint() -> Option<exe.Rva> { .None }
+    fn taint_token(_token: game.values.fixed_tokens.FixedToken) {}
+    fn take_tainted_token() -> Option<game.values.fixed_tokens.FixedToken> { .None }
+}
+test "the native game has the same members in another order, and any other order is refused" {
+    let made = Made.with(0x2000, 0x1000)
+    let put = [(LexerBlock.INITIALIZED, 1u32), (LexerBlock.MAXIMUM, 1), (LexerBlock.STATIC_MAXIMUM, 1), (LexerBlock.NAMES, 0x2800), (LexerBlock.CAPACITY, 2)]
+    for (member, value) in put { made.half(0x2000 + LexerBlock.ORDERS[1].0[member].to_u64(), value) }
+    made.half(0x2008, 2)
+    made.text(0x2800, "x")
+    made.text(0x2820, "yz")
+    provide { engine.memory.Memory.Recorded(made.image()), engine.memory.Known.Nothing } {
+        provide { exe.sites.Sites.NativeLexer(0x2000, 0, 0) } {
+            assert LexerBlock.find()? == LexerBlock { address: 0x2000, length: 0x50, order: 1 }
+            assert words_read()? == std.bytes.of_str("oldxyz")
+        }
+        for moved in 1..LEXER_MEMBERS.len() {
+            provide { exe.sites.Sites.NativeLexer(0x2000, moved, 4) } { assert is_refused(try words_read(), "lexer witness members withheld or not one block") }
+        }
+    }
+}
+
 test "a word keeps every byte, and none is cut short" {
     let made = Made.with(0x1000, 128)
     made.put(0x1000, [120u8, 0, 255, 121])

@@ -1,0 +1,168 @@
+namespace collector.hook
+
+/// Where the made-up memory and the made-up game lie.
+priv const OURS: u64 = 0x5555_0000_0000
+priv const THEIRS: u64 = 0x5555_1000_0000
+priv const FRAMES: Frames = Frames { watch: 0x7fff_1234_5678, over_call: 0x7fff_1234_9999 }
+
+priv fn made() -> Crossings { Crossings.new(OURS, 0x2000, FRAMES) }
+priv fn here(at: u64, code: [u8]) -> Crossing { Crossing { place: at, at_place: code.to_vec(), way: .Here, jump: at, at_jump: code.to_vec(), is_beginning: false, lines: [7], shell: 0 } }
+/// The bytes of ours from the start of the first crossing on.
+priv fn first(crossings: Crossings) -> Vec<u8> { crossings.code.view_of()[16..].to_vec() }
+/// What tells line 7 for a crossing that begins at 16, with so many bytes below the stack pointer.
+priv fn watched(below: u8) -> Vec<u8> {
+    let bytes: Vec<u8> = [0x48, 0x8d, 0xa4, 0x24, 0 - below, 0xff, 0xff, 0xff, 0x68, 7, 0, 0, 0, 0xff, 0x15]
+    // From behind the call, which is 19 bytes into the crossing, back to the first eight bytes of all.
+    bytes.push_bytes([0xdd, 0xff, 0xff, 0xff, 0x48, 0x8d, 0xa4, 0x24, 8, 0, 0, 0, 0x48, 0x8d, 0xa4, 0x24, below, 0, 0, 0])
+    bytes
+}
+priv fn jump_to(target: u64) -> Vec<u8> {
+    let bytes = std.bytes.Bytes.new()
+    push_jump(mut bytes, target)
+    bytes.into_vec()
+}
+priv fn together(parts: [Vec<u8>]) -> Vec<u8> {
+    let whole: Vec<u8> = []
+    for part in parts { whole.push_bytes(part) }
+    whole
+}
+/// The five bytes that lead from the game to the first crossing.
+priv fn led(operation: u8, from: u64) -> [u8; 5] {
+    let distance = (OURS + 16).to_i64() - (from + 5).to_i64()
+    let patch: [u8; 5] = [operation, 0, 0, 0, 0]
+    std.bytes.store_u32_le_slice(mut patch, 1, distance.to_u32())
+    patch
+}
+priv fn why(laid: Result<u64, Refused>) -> str { match laid { .Ok(_) => "", .Err(refused) => refused.why.clone() } }
+
+/// `push rbp; mov rbp, rsp; push r15; push r14`
+priv const PROLOGUE: [u8; 8] = [0x55, 0x48, 0x89, 0xe5, 0x41, 0x57, 0x41, 0x56]
+test "a place is told, then runs what our jump lies on, and the game goes on behind it" {
+    let crossings = made()
+    assert crossings.add(here(THEIRS, PROLOGUE))? == OURS + 16 + watched(0x80).len()
+    assert first(crossings) == together([watched(0x80), PROLOGUE[..6].to_vec(), jump_to(THEIRS + 6)])
+    assert crossings.code.view_of()[..8] == [0x78u8, 0x56, 0x34, 0x12, 0xff, 0x7f, 0, 0] && !crossings.is_empty()
+    let change = crossings.changes[0].clone()
+    assert change.at == THEIRS && change.span == 6 && change.before == PROLOGUE[..6].to_vec() && change.after == led(0xe9, THEIRS).to_vec()
+}
+
+test "a function that is entered runs in its shell, which can call it as it was" {
+    let crossings = made()
+    let entered = Crossing { shell: 0x4242, lines: [], ..here(THEIRS, PROLOGUE) }
+    let original = crossings.add(entered)?
+    assert original == OURS + 16 + 14 && first(crossings) == together([jump_to(0x4242), PROLOGUE[..6].to_vec(), jump_to(THEIRS + 6)])
+    // With somebody who watches the entry as well, he comes first.
+    let both = made()
+    assert both.add(Crossing { lines: [7], ..entered })? == OURS + 16 + watched(0x80).len() + 14
+    assert first(both)[..watched(0x80).len() + 14].to_vec() == together([watched(0x80), jump_to(0x4242)])
+}
+
+test "a direct call leads to us from the game's own code, so it comes back there" {
+    // `call THEIRS+0x1005`
+    let call = [0xe8u8, 0, 0x10, 0, 0, 0x90]
+    let crossings = made()
+    assert crossings.add(here(THEIRS, call))? == THEIRS + 0x1005
+    // The way back lies on the stack already, eight of the 128 bytes.
+    assert first(crossings) == together([watched(0x78), jump_to(THEIRS + 0x1005)])
+    assert crossings.changes[0].after == led(0xe8, THEIRS).to_vec() && crossings.changes[0].span == 5
+    let shelled = made()
+    assert shelled.add(Crossing { shell: 0x4242, lines: [], ..here(THEIRS, call) })? == THEIRS + 0x1005 && first(shelled) == jump_to(0x4242)
+}
+
+test "a call that has to be moved comes back to the game all the same" {
+    // `mov rdi, rbx; call [rax+0xf0]`: the low half of the way back, the high one, and a jump in the place of the call.
+    let code = [0x48u8, 0x89, 0xdf, 0xff, 0x90, 0xf0, 0, 0, 0, 0x90]
+    let crossings = made()
+    crossings.add(here(THEIRS, code))?
+    let moved = [0x48u8, 0x89, 0xdf, 0x68, 0x09, 0, 0, 0x10, 0xc7, 0x44, 0x24, 4, 0x55, 0x55, 0, 0, 0xff, 0xa0, 0xf0, 0, 0, 0]
+    assert first(crossings) == together([watched(0x80), moved.to_vec()])
+    // `call [r8]` keeps its prefix, and `mov eax, ebx; call target` has the same way back as a jump.
+    let short = made()
+    short.add(here(THEIRS, [0x90, 0x90, 0x41, 0xff, 0x10]))?
+    assert first(short)[watched(0x80).len()..].to_vec() == [0x90u8, 0x90, 0x68, 5, 0, 0, 0x10, 0xc7, 0x44, 0x24, 4, 0x55, 0x55, 0, 0, 0x41, 0xff, 0x20].to_vec()
+    let direct = made()
+    direct.add(here(THEIRS, [0x89, 0xd8, 0xe8, 0, 1, 0, 0]))?
+    assert first(direct)[watched(0x80).len()..].to_vec() == together([[0x89, 0xd8, 0x68, 7, 0, 0, 0x10, 0xc7, 0x44, 0x24, 4, 0x55, 0x55, 0, 0], jump_to(THEIRS + 7 + 0x100)])
+}
+
+test "what points beside itself points there from our memory too" {
+    // `lea rax, [rip+0x100]; ret`, and `je +0x20` behind `test eax, eax; nop`.
+    let crossings = made()
+    crossings.add(here(THEIRS, [0x48, 0x8d, 0x05, 0, 1, 0, 0, 0xc3]))?
+    let bytes = first(crossings)
+    let at = watched(0x80).len()
+    let behind = OURS + 16 + at + 7
+    assert bytes[at..at + 3] == [0x48u8, 0x8d, 0x05] && behind.wrapping_add(std.bytes.load_i32_le(bytes, at + 3).to_i64().to_u64()) == THEIRS + 7 + 0x100
+    let branch = made()
+    branch.add(here(THEIRS, [0x85, 0xc0, 0x90, 0x74, 0x20, 0x90]))?
+    assert first(branch)[at..].to_vec() == together([[0x85, 0xc0, 0x90, 0x75, 14], jump_to(THEIRS + 5 + 0x20), jump_to(THEIRS + 5)])
+}
+
+test "a jump in front of the place lets what lies between run first" {
+    // `mov eax, 1` and then the place.
+    let crossings = made()
+    let before = Crossing { way: .After, place: THEIRS + 5, at_place: [0x90, 0x90, 0x90, 0x90, 0x90], ..here(THEIRS, [0xb8, 1, 0, 0, 0, 0x90, 0x90, 0x90, 0x90, 0x90]) }
+    assert crossings.add(before)? == 0
+    assert first(crossings) == together([[0xb8, 1, 0, 0, 0], watched(0x80), jump_to(THEIRS + 5)])
+    assert crossings.changes[0].span == 5
+    for wrong in [
+        Crossing { place: THEIRS + 4, ..before }                                                                       // too little room
+        Crossing { place: THEIRS + 6, at_jump: [0x90, 0xb8, 1, 0, 0, 0, 0x90], ..before }                                  // fits: the control below
+        Crossing { at_jump: [0x74, 5, 0x90, 0x90, 0x90, 0x90, 0x90], ..before }                                         // goes elsewhere
+        Crossing { place: THEIRS + 7, at_jump: [0x89, 0xd8, 0xe8, 1, 0, 0, 0, 0x90], ..before }                          // calls behind something else
+        Crossing { shell: 0x4242, ..before }
+    ] {
+        let one = made()
+        let laid = try one.add(wrong)
+        if wrong.place == THEIRS + 6 { assert laid.is_ok() } else { assert laid.is_err() && one.is_empty() && one.code.len() == 16 }
+    }
+}
+
+test "a place right behind a call is told by the frame that makes the call" {
+    let crossings = made()
+    let behind = Crossing { way: .After, place: THEIRS + 5, at_place: [0x90, 0x90], ..here(THEIRS, [0xe8, 0, 0x10, 0, 0, 0x90]) }
+    assert crossings.add(behind)? == 0
+    // `mov r11d, 7; mov r10, THEIRS+0x1005; jmp [the second eight bytes]`, from 22 bytes into the crossing back to 8.
+    let jump = [0xffu8, 0x25, 0xe2, 0xff, 0xff, 0xff]
+    assert first(crossings) == together([[0x41, 0xbb, 7, 0, 0, 0, 0x49, 0xba, 5, 0x10, 0, 0x10, 0x55, 0x55, 0, 0], jump.to_vec()])
+    assert crossings.changes[0].after == led(0xe8, THEIRS).to_vec() && crossings.changes[0].span == 5 && behind.caller() == .Some(THEIRS + 5)
+    assert why(try made().add(Crossing { lines: [7, 8], ..behind })) == "two lines can't be told behind one call"
+}
+
+test "a gap takes the long jump, and two bytes at the place lead to it" {
+    // Two bytes at the place, and fifteen bytes of filler 0x40 further on.
+    let filler = [0x66u8, 0x66, 0x2e, 0x0f, 0x1f, 0x84, 0, 0, 0, 0, 0]
+    let through = Crossing { way: .Padding, jump: THEIRS + 0x40, at_jump: filler.to_vec(), ..here(THEIRS, [0x31, 0xc0, 0x55, 0x90, 0x90]) }
+    let crossings = made()
+    crossings.add(through)?
+    assert first(crossings) == together([watched(0x80), [0x31, 0xc0], jump_to(THEIRS + 2)])
+    assert crossings.changes.len() == 2 && crossings.changes[0].at == THEIRS + 0x40 && crossings.changes[0].after == led(0xe9, THEIRS + 0x40).to_vec()
+    assert crossings.changes[1].at == THEIRS && crossings.changes[1].after == [0xebu8, 0x3e].to_vec() && crossings.changes[1].span == 2
+    assert why(try made().add(Crossing { at_jump: [0x31, 0xc0, 0x90, 0x90, 0x90], ..through })) == "the gap for its jump is no gap"
+    assert why(try made().add(Crossing { jump: THEIRS + 0x90, ..through })) == "the gap for its jump is too far away"
+}
+
+test "two hooks never share bytes, and a refused one leaves nothing behind" {
+    let crossings = made()
+    crossings.add(here(THEIRS, PROLOGUE))?
+    let mark = crossings.mark()
+    assert why(try crossings.add(here(THEIRS + 5, PROLOGUE))) == "another hook changes the same bytes" && crossings.mark() == mark
+    crossings.add(here(THEIRS + 6, PROLOGUE))?
+    assert crossings.changes.len() == 2
+    crossings.back_to(mark)
+    assert crossings.changes.len() == 1 && crossings.mark() == mark
+    // A function that ends too early, one whose call comes back under our jump, and a place that no jump of ours reaches.
+    assert why(try made().add(here(THEIRS, [0xc3, 0x90, 0x90, 0x90, 0x90]))) == "the function ends inside the replaced bytes"
+    assert why(try made().add(here(THEIRS, [0xff, 0x10, 0x90, 0x90, 0x90]))) == "a call comes back into the replaced bytes"
+    assert why(try made().add(here(THEIRS + 0x1_0000_0000, PROLOGUE))) == "the target is more than 2 GiB away"
+    assert why(try made().add(here(THEIRS, [0xff, 0x54, 0x24, 0x08, 0x90, 0x90]))) != ""
+}
+
+test "a callback hears who called, and what is over comes first" {
+    assert here(THEIRS, PROLOGUE).caller() == .Some(THEIRS) && Crossing { is_beginning: true, ..here(THEIRS, PROLOGUE) }.caller().is_none()
+    assert here(THEIRS, [0xe8, 0, 1, 0, 0]).caller() == .Some(THEIRS + 5) && here(THEIRS, [0xff, 0x90, 0xf0, 0, 0, 0]).caller() == .Some(THEIRS + 6)
+    let crossing = here(THEIRS, PROLOGUE)
+    crossing.watch(8, false)
+    crossing.watch(3, true)
+    assert crossing.lines == [3u32, 7, 8].to_vec() && crossing.address() == THEIRS
+}

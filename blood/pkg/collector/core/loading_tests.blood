@@ -1,0 +1,36 @@
+namespace collector.core
+
+priv fn inherited(variable: str, preload: str) -> Option<Inherited> { Inherited.read(variable, preload) }
+
+test "we are the recorder's when it names us and we stand first" {
+    assert inherited("7:8", "/proc/self/fd/8") == .Some(Inherited { link: 7, library: 8, others: [] })
+    assert inherited("7:8", "/proc/self/fd/8:/usr/lib/a b.so") == .Some(Inherited { link: 7, library: 8, others: std.bytes.of_str("/usr/lib/a b.so") })
+    assert inherited("12:104", "/proc/self/fd/104:") == .Some(Inherited { link: 12, library: 104, others: [] })
+    for (variable, preload) in [
+        ("", "/proc/self/fd/8"), ("7", "/proc/self/fd/7"), ("7:", "/proc/self/fd/"), (":8", "/proc/self/fd/8"), ("7:7", "/proc/self/fd/7"), ("2:8", "/proc/self/fd/8"), ("7:1", "/proc/self/fd/1")
+        ("7:8", ""), ("7:8", "/proc/self/fd/80"), ("7:8", "/usr/lib/a.so:/proc/self/fd/8"), ("7:-8", "/proc/self/fd/-8"), ("7:8 ", "/proc/self/fd/8 "), ("7:9999999999", "/proc/self/fd/9999999999")
+    ] { assert inherited(variable, preload).is_none() }
+}
+
+test "a session waits for the end of the one before it, and of several the last one counts" {
+    let orders = Orders.new()
+    assert orders.hear(b"look") == .Nothing && orders.ended() == .Nothing
+    assert orders.hear(b"begin /a b/one") == .Begin("/a b/one") && orders.hear(b"look") == .Look
+    assert orders.hear(b"begin /two") == .Nothing && orders.hear(b"begin /three") == .Nothing
+    assert orders.ended() == .Begin("/three") && orders.hear(b"look") == .Look && orders.ended() == .Nothing
+    assert orders.hear(b"begin /four") == .Begin("/four")
+}
+
+test "what isn't a word of ours means nothing" {
+    let orders = Orders.new()
+    for packet in [b"".to_vec(), b"begin".to_vec(), b"begin ".to_vec(), b"begin here".to_vec(), b"stop".to_vec(), [0xffu8, 0xfe]] { assert orders.hear(packet) == .Nothing }
+    assert orders.hear(b"begin /one") == .Begin("/one")
+}
+
+test "a reason fits into a packet, and no letter is cut in two" {
+    assert refused_word("no") == "refused no"
+    let long = "a".repeat(LONGEST_WORD - 9)
+    assert refused_word(long).len() == LONGEST_WORD - 1
+    let cut = refused_word("$longäb")
+    assert cut.len() == LONGEST_WORD - 1 && cut.ends_with("a")
+}

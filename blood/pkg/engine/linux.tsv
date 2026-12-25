@@ -631,7 +631,7 @@ equipment.Advisor	0x30	0x30	recorder-linux/src/native/game/politics/characters.r
 equipment.Advisor	0x80	0x80	recorder-linux/src/native/game/politics/characters.rs:260
 equipment.Advisor	0xc8	0xc8	recorder-linux/src/native/game/politics/roles.rs:281
 equipment.Advisor	0x1b0	0x1a0	recorder-linux/src/native/game/politics/roles.rs:28
-equipment.Advisor	0x218	0x200	recorder-linux/src/native/game/politics/roles.rs:29
+equipment.Advisor	0x220	0x208	recorder-linux/src/native/game/politics/roles.rs:29
 equipment.AllocationEquipmentRow	0x10	0x10	recorder-linux/src/native/game/air/rosters/launch.rs:93
 equipment.AllocationEquipmentRow.STRIDE	0x18	0x18	recorder-linux/src/native/game/equipment.rs:234
 equipment.BonusSource	0x40	0x40	recorder-linux/src/native/game/equipment/designs/bonuses.rs:123
@@ -1123,6 +1123,15 @@ events.PeaceParticipant	0x60	0xa0	recorder-linux/src/native/game/diplomacy/peace
 events.PeaceParticipant	0x148	0x188	recorder-linux/src/native/game/diplomacy/peace.rs:58
 events.PeaceTakeNavy	0x48	0x48	recorder-linux/src/native/game/diplomacy/peace.rs:44
 events.PeaceTakeNavy	0x50	0x50	recorder-linux/src/native/game/diplomacy/peace.rs:45
+events.PoliticsSites.ACTION_HANDLER_SLOT	0x150	0x158	hoi4:0xaf3920
+events.PoliticsSites.ACTION_TEMPLATE	0x78	0x70	hoi4:0xaf2277
+events.PoliticsSites.COMMAND_CHARACTER	0x28	0x24	hoi4:0x1cf4d64
+events.PoliticsSites.COMMAND_IDEA	0x30	0x28	hoi4:0x1cf32fb
+events.PoliticsSites.COMMAND_LEADER	0x28	0x24	hoi4:0x2552d6b
+events.PoliticsSites.COMMAND_NEW_IDEA	0x38	0x30	hoi4:0x1cf6b4e
+events.PoliticsSites.DAILY_COST_BELOW	0x38	0x150	hoi4:0xf38eb4
+events.PoliticsSites.DAILY_COST_CALLER_AT	0x358	0x8	hoi4:0xf38a80
+events.PoliticsSites.LEADER_POWER_AT	0x1078	0xf78	hoi4:0x14552c5
 events.PowerBalanceManager	0x8	0x8	recorder-linux/src/native/game/politics/balance.rs:71
 events.PowerBalanceRecord	0x8	0x8	recorder-linux/src/native/game/politics/balance.rs:95
 events.PowerBalanceRecord	0x10	0x10	recorder-linux/src/native/game/politics/balance.rs:98

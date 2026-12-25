@@ -51,14 +51,14 @@ test "autonomy, factions, rosters and lists of countries with a torn count ask f
     assert (engine.intel.harmless_lists(rostered().made) { made => let _ = try roster_in(made, STATE, 0) }) == 2
     let seats = seated(2)
     let entries = seats.made.alloc(32)
-    seats.made.put_list(seats.slots + 0xe8 + engine.world.Modifier.ACCUMULATOR.offset, entries, 2)
+    seats.made.put_list(seats.slots + AdvisorSeat.MODIFIER.offset + engine.world.Modifier.ACCUMULATOR.offset, entries, 2)
     let programs = seats.faction + FactionProgramStatus.STATUS.offset
     let rules = seats.faction + FactionRuleStatus.STATUS.offset
     seats.made.put_64(programs, 0x29e2b08)
     seats.made.put_list(programs + 8, entries, 4)
     seats.made.put_64(rules, 0x2a9bb58)
     seats.made.put_64(rules + 8, seats.faction)
-    seats.made.put_list(rules + 0x58, entries, 1)
+    seats.made.put_list(rules + FactionRuleStatus.RULES.offset, entries, 1)
     assert (engine.intel.harmless_lists(seats.made) { made =>
         provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(SMALL_HERE), engine.memory.Known.Nothing } {
             let references: Vec<u64> = []

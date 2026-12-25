@@ -165,11 +165,11 @@ priv fn push_turns(node: HistoryNode, is_settled: bool, mut output: PeaceSettlem
 
 /// A side of the settlement that gets states.
 @derive(Copy)
-priv struct PeaceParticipant {}
+struct PeaceParticipant {}
 priv const PeaceParticipant.COUNTRY: engine.memory.Field<PeaceParticipant, u32> = engine.memory.Field { offset: 0x8 }
-priv const PeaceParticipant.STATES: engine.memory.Field<PeaceParticipant, engine.memory.List> = engine.memory.Field { offset: 0x18 }
+const PeaceParticipant.STATES: engine.memory.Field<PeaceParticipant, engine.memory.List> = engine.memory.Field { offset: 0x18 }
 /// In a winner: the numbers of the states that he keeps.
-priv const PeaceParticipant.AUTOMATIC_STATES: engine.memory.Field<PeaceParticipant, engine.memory.List> = engine.memory.Field { offset: 0x148 }
+const PeaceParticipant.AUTOMATIC_STATES: engine.memory.Field<PeaceParticipant, engine.memory.List> = engine.memory.Field { offset: 0x148 }
 /// In a subject or a new government: whom it has become, and whose subject it is.
 priv const PeaceParticipant.OVERLORD: engine.memory.Field<PeaceParticipant, u32> = engine.memory.Field { offset: 0x58 }
 priv const PeaceParticipant.RESULT: engine.memory.Field<PeaceParticipant, u32> = engine.memory.Field { offset: 0x60 }

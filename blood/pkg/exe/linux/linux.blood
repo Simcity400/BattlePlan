@@ -16,7 +16,8 @@
 ///             layout     KEY is a method table, NATIVE a function that uses the class's fields. In an unknown build the class is only
 ///                        read if this function is unchanged, and nothing at all is read until every class that many readers stand on
 ///                        (`veto` in exe.sites) has such a line and all of them hold
-///     NATIVE  the place in 1.20.2.0
+///     NATIVE  the place in 1.20.2.0. For `data` that the code reaches only from the beginning of a block, `0x45a1700+0x38`: in another build the block is
+///             looked for, and the data lies as far behind its beginning as here
 ///     FROM    where that is known from: a file and a name in #1949, or `file` and what was seen in the program itself
 ///
 /// All other method tables are found by their names and need no line. The places of hooks stand in linux.def (`Entry`).
@@ -104,7 +105,7 @@ priv enum Kind { Function, Inside, Return, Data, Layout }
 pub fn located(file: exe.elf.File, identity: exe.build.Identity, base: u64) -> exe.sites.Located {
     let natives: Vec<u32> = [native for (_, _, native) in SITES]
     let finder = finder_for(file.program, Layout.of(identity), natives)
-    let found = exe.sites.NativeSites { places: [], missing: [], proven: Set.new(), unproven: Set.new(), is_known: finder.layout.is_some() }
+    let found = exe.sites.NativeSites { places: [], missing: [], merged: MERGED.to_vec(), proven: Set.new(), unproven: Set.new(), is_known: finder.layout.is_some() }
     for (key, kind, native) in SITES {
         let place = if kind == .Data { find_data(finder, file.program, native) } else { find_code(finder, file.program, native) }
         if kind == .Layout {

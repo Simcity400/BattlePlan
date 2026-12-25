@@ -93,7 +93,7 @@ test "advisors to choose from have their own order, and their slots are not read
     people.world.made.put_64(list + 8, people.advisors[0])
     people.world.made.put_list(people.objects[0] + AVAILABLE_ADVISORS, list, 2)
     people.world.made.put_list(people.objects[1] + AVAILABLE_ADVISORS, people.lists[1], 1)
-    for advisor in people.advisors { people.world.made.put_64(advisor + engine.equipment.Advisor.SLOT.offset + 16, std.u64.MAX) }
+    for advisor in people.advisors { people.world.made.put_64(advisor + engine.equipment.Advisor.SLOT.offset + engine.memory.Text.LENGTH.offset, std.u64.MAX) }
     let found = available_in(people.world.made, 1, 0)?
     let who = [(row.country, row.ordinal, row.character, row.slot_len) for row in found.rows]
     assert who == [(1, 0, 1451, 0), (1, 1, 1482, 0), (2, 0, 4365, 0)]
@@ -398,12 +398,13 @@ test "a portrait that is cut off anywhere is refused" {
         assert (try CharacterPortraitEntry.read(std.u64.MAX - 47)) is .Err(_)
     }
     for (length, capacity) in [(16u64, 15u64), (257, 511)] {
-        let wrong = made.with_64(entry + CharacterPortraitEntry.IDENTITY.offset + 16, length).with_64(entry + CharacterPortraitEntry.IDENTITY.offset + 24, capacity)
+        let wrong = made.with_64(entry + CharacterPortraitEntry.IDENTITY.offset + engine.memory.Text.LENGTH.offset, length).with_64(entry + CharacterPortraitEntry.IDENTITY.offset + engine.memory.Text.CAPACITY.offset, capacity)
         provide { engine.memory.Memory.Recorded(wrong.image()), exe.sites.Sites.Synthetic(PEOPLE_HERE), engine.memory.Known.Nothing } { assert (try CharacterPortraitEntry.read(entry)) is .Err(_) }
     }
+    let text = made.text_at(entry + CharacterPortraitEntry.IDENTITY.offset) - entry
     for hole in 0..CharacterPortraitEntry.IDENTITY.offset + engine.memory.Text.STRIDE {
-        // What lies between the end of a short text and its length is not needed.
-        if hole >= CharacterPortraitEntry.IDENTITY.offset + 4 && hole < CharacterPortraitEntry.IDENTITY.offset + engine.memory.Text.LENGTH.offset { continue }
+        // Of the 16 bytes for a short text those behind its end are not needed.
+        if hole >= text + 4 && hole < text + 16 { continue }
         provide { engine.memory.Memory.Recorded(made.without(entry + hole, 1).image()), exe.sites.Sites.Synthetic(PEOPLE_HERE), engine.memory.Known.Nothing } { assert (try CharacterPortraitEntry.read(entry)) is .Err(_) }
     }
 }
@@ -464,8 +465,8 @@ test "a long name may point at its own header" {
     let session = Session.new(1)
     let name = session.place(0) + engine.equipment.Human.NAME.offset
     session.made.put_64(name, name)
-    session.made.put_64(name + 16, 40)
-    session.made.put_64(name + 24, 100)
+    session.made.put_64(name + engine.memory.Text.LENGTH.offset, 40)
+    session.made.put_64(name + engine.memory.Text.CAPACITY.offset, 100)
     let found = all_players(session.made)?
     assert found.names == session.made.bytes.slice(name - session.made.base, name - session.made.base + 40)
     assert found.rows[0].name_len == 40
@@ -495,8 +496,8 @@ test "each field of a player that cannot be read has its own reason" {
     let at = session.place(1)
     for (hole, reason) in [
         (at + 4, "player vtable unreadable or mismatch"), (at + engine.equipment.Human.PLAYER_KEY.offset + 2, "player key unreadable"), (at + engine.equipment.Human.COUNTRY_TAG.offset + 2, "player country unreadable"),
-        (at + Human.FLAGS.offset, "player flags unreadable"), (at + engine.equipment.Human.NAME.offset + 20, "player name unreadable"),
-        (at + engine.equipment.Human.PLATFORM_USER.offset + 20, "player account name unreadable"), (session.texts + 0x188, "player string bytes unreadable")
+        (at + Human.FLAGS.offset, "player flags unreadable"), (at + engine.equipment.Human.NAME.offset + engine.memory.Text.LENGTH.offset + 4, "player name unreadable"),
+        (at + engine.equipment.Human.PLATFORM_USER.offset + engine.memory.Text.LENGTH.offset + 4, "player account name unreadable"), (session.texts + 0x188, "player string bytes unreadable")
     ] { assert engine.country.why(try all_players(session.made.without(hole, 1))) == reason }
 }
 

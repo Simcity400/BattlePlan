@@ -1,3 +1,6 @@
 AT(experience_gain_army, 0x1cb00e9, rdi=r15, rbx=rbx)
 AT(experience_gain_navy, 0x1cb02e1, rdi=r15, rbx=rbx)
 AT(experience_gain_air, 0x1cb04a4, rsi=r15, rbx=rbx)
+AT(experience_added_army, 0x1cafca7, rdi=rbp-0x28, rbx=r15)
+AT(experience_added_navy, 0x1cafd97, rdi=rbp-0x38, rbx=r15)
+AT(experience_added_air, 0x1cafe80, rdi=rbp-0x30, rbx=r15)

@@ -94,18 +94,30 @@ pub fn Country.river_crossing_against_with(countries: CountryReader, owner: engi
 /// A hash table of the game's supply with a number for each province.
 @derive(Copy)
 priv struct SupplyTable { data: u64, mask: u32, end: u64, is_wide: bool }
+/// What a country's supply reaches. The hubs of the strategic navy are a table of the same kind in another object, `engine.parts.RailAnchorSelector`.
 @derive(Copy)
-priv struct SupplyOwner {}
-priv const SupplyOwner.DATA: engine.memory.Field<SupplyOwner, u64> = engine.memory.Field { offset: 0x28 }
-priv const SupplyOwner.MASK: engine.memory.Field<SupplyOwner, i32> = engine.memory.Field { offset: 0x34 }
-priv const SupplyOwner.MAX_DISTANCE: engine.memory.Field<SupplyOwner, u8> = engine.memory.Field { offset: 0x38 }
+struct SupplyOwner {}
+const SupplyOwner.DATA: engine.memory.Field<SupplyOwner, u64> = engine.memory.Field { offset: 0x28 }
+const SupplyOwner.MASK: engine.memory.Field<SupplyOwner, i32> = engine.memory.Field { offset: 0x34 }
+const SupplyOwner.MAX_DISTANCE: engine.memory.Field<SupplyOwner, u8> = engine.memory.Field { offset: 0x38 }
 
-/// `is_wide` says that a bucket holds a number of 64 bits, not one of 32: then it is one of `engine.memory.HashBucket`.
-priv fn supply_table(at: engine.memory.Object<SupplyOwner>, is_wide: bool) -> SupplyTable needs { engine.memory.Game } fails { engine.memory.Refused } {
-    if at.address == 0 { return refused("movement supply hash is null")? }
+/// The hubs, in whose buckets lies a number of 64 bits: they are those of `engine.memory.HashBucket`.
+priv fn hub_table(address: u64) -> SupplyTable needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if address == 0 { return refused("movement supply hash is null")? }
+    let at = object<engine.parts.RailAnchorSelector>(address)
+    let data = at.expect(engine.parts.RailAnchorSelector.BUCKETS, UNREADABLE)?
+    let mask = at.expect(engine.parts.RailAnchorSelector.MASK, UNREADABLE)?
+    supply_table(data, mask.to_i32(), at.expect(engine.parts.RailAnchorSelector.MAX_PROBE, UNREADABLE)?, true)?
+}
+/// What a country reaches, with numbers of 32 bits.
+priv fn reach_table(address: u64) -> SupplyTable needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if address == 0 { return refused("movement supply hash is null")? }
+    let at = object<SupplyOwner>(address)
     let data = at.expect(SupplyOwner.DATA, UNREADABLE)?
     let mask = at.expect(SupplyOwner.MASK, UNREADABLE)?
-    let max_distance = at.expect(SupplyOwner.MAX_DISTANCE, UNREADABLE)?
+    supply_table(data, mask, at.expect(SupplyOwner.MAX_DISTANCE, UNREADABLE)?, false)?
+}
+priv fn supply_table(data: u64, mask: i32, max_distance: u8, is_wide: bool) -> SupplyTable fails { engine.memory.Refused } {
     if mask < 0 || (mask.to_u32() + 1) & mask.to_u32() != 0 || data == 0 { return refused("movement supply hash header invalid")? }
     SupplyTable { data, mask: mask.to_u32(), end: mask.to_u64() + max_distance.to_u64() + 1, is_wide }
 }
@@ -243,12 +255,12 @@ priv fn CoreSupplyAccessCache.is_supplied(mut cache: CoreSupplyAccessCache, mut 
     if cache.anchors.is_none() { cache.anchors = .Some(try object<engine.world.GameState>(cache.state).expect(engine.world.GameState.STRATEGIC_NAVY_MANAGER, UNREADABLE)) }
     let anchors = kept(cache.anchors)?
     if members.count == 0 { return false }
-    if cache.anchor_table.is_none() { cache.anchor_table = .Some(try supply_table(object(anchors), true)) }
+    if cache.anchor_table.is_none() { cache.anchor_table = .Some(try hub_table(anchors)) }
     for i in 0..members.count {
         let id = province_number(provinces, pointer_in(members, i)?)?
         let .Some(hub) = kept(cache.anchor_table)?.number_of(id)? else { continue }
         if hub == 0 { continue }
-        if owner.companion_table.is_none() { owner.companion_table = .Some(try supply_table(object(companion), false)) }
+        if owner.companion_table.is_none() { owner.companion_table = .Some(try reach_table(companion)) }
         if kept(owner.companion_table)?.number_of(id)? is .Some(reach) && reach >= 0 { return true }
     }
     false

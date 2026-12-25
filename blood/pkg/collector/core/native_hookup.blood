@@ -1,0 +1,132 @@
+/// Places the hooks in the native Linux game: once, before its `main`, for all sessions that will be recorded in it (`collector.hook`, linux.blood).
+///
+/// A family stands whole or not at all, as in the Windows game (hookup.blood), and one that isn't there is no failure: nearly all writers have no
+/// place yet. What it takes is decided for all families together, because two hooks may have one place, and one jump leads to both. If a place turns
+/// out to be impossible, the families that have it stay out and the rest is laid once more, until nothing is refused any more.
+namespace collector.core
+
+/// A family that stays out of the native game. Each session hears it from `keep_out`.
+@derive(Eq)
+pub struct NativeRefusal { pub family: u32, pub stage: str, pub cause: str }
+
+/// What stands in the native game from now on.
+pub struct NativeStand {
+    pub refusals: Vec<NativeRefusal>
+    /// What `Registers.caller` is where a line is watched, by the line's number for `exe.linux.line_at`. `.None`: the way back, which lies where the
+    /// stack pointer leads.
+    pub callers: Vec<(u32, Option<u64>)>
+}
+
+/// One line of linux.def for a hook that C has.
+priv struct NativeWay { hook: u32, family: u32, entry: exe.linux.Entry, shell: u64 }
+/// A place and the families that go in there.
+priv struct NativeGroup { crossing: collector.hook.Crossing, families: Vec<u32>, hook: Option<u32> }
+/// What a round of laying them all has found: the families that can't stand, or what each shell calls.
+priv enum Round { Refused(Vec<u32>, str, str), Laid(Vec<(u32, u64)>) }
+
+/// Fails without having changed anything when a family is missing without which no hour can be recorded
+/// right, and when the system doesn't let us in.
+pub fn place_native(file: exe.elf.File, located: exe.sites.Located, running: exe.linux.Running, frames: collector.hook.Frames) -> NativeStand needs { Core, collector.hook.Linux } fails { Failure } {
+    let stand = NativeStand { refusals: [], callers: [] }
+    let ways: Vec<NativeWay> = []
+    for family in 0u32..Core.families() {
+        let found = try ways_of(family, file, located)
+        match move found {
+            .Ok(own) => { for way in move own { ways.push(way) } }
+            .Err(withheld) => stay_out(mut stand.refusals, family, withheld.stage, withheld.cause)
+        }
+    }
+    let crossings = collector.hook.Crossings.near(running, ways.len(), frames) catch { collector.hook.Refused { why } => fail Failure { why: "the hooks can't be placed: $why" } }
+    let placed = try settle(mut crossings, mut stand, ways, running)
+    if placed.is_err() { crossings.drop_all() }
+    placed?
+    stand
+}
+priv fn settle(mut crossings: collector.hook.Crossings, mut stand: NativeStand, ways: [NativeWay], running: exe.linux.Running) needs { Core, collector.hook.Linux } fails { Failure } {
+    let begin = crossings.mark()
+    loop {
+        crossings.back_to(begin)
+        stand.callers = []
+        match lay_all(mut crossings, mut stand.callers, ways, stand.refusals, running) {
+            .Laid(originals) => {
+                for refusal in stand.refusals {
+                    if Core.family_essential(refusal.family).is_some() { fail Failure { why: "essential hook family not installed: ${family_name(refusal.family)}: ${refusal.cause}" } }
+                }
+                // Before the first jump lies in the game, for a shell calls through what stands here.
+                for (hook, original) in originals { Core.bind(hook, original) }
+                crossings.publish(running) catch { collector.hook.Refused { why } => fail Failure { why: "the hooks can't be placed: $why" } }
+                return
+            }
+            .Refused(families, stage, cause) => { for family in families { stay_out(mut stand.refusals, family, stage, cause) } }
+        }
+    }
+}
+
+/// Keeps a family out, and with it every family that stands on it.
+priv fn stay_out(mut refusals: Vec<NativeRefusal>, family: u32, stage: str, cause: str) needs { Core } {
+    if is_out(refusals, family) { return }
+    refusals.push(NativeRefusal { family, stage: stage.clone(), cause: cause.clone() })
+    let name = family_name(family)
+    for other in 0u32..Core.families() { if Core.family_needs(other, family) != 0 { stay_out(mut refusals, other, "forwarder", "forwarder $name not installed: $cause") } }
+}
+priv fn is_out(refusals: [NativeRefusal], family: u32) -> bool { refusals.any({ one => one.family == family }) }
+
+/// All places of a family's hooks, or why one of them has none.
+priv fn ways_of(family: u32, file: exe.elf.File, located: exe.sites.Located) -> Vec<NativeWay> needs { Core } fails { Withheld } {
+    let ways: Vec<NativeWay> = []
+    let entry = NO_ENTRY
+    let count: u64 = 0
+    for hook in 0u32..Core.hooks() {
+        let _ = Core.hook(hook, mut entry)
+        if entry.family != family { continue }
+        count += 1
+        let site = exe.Rva { at: entry.site & 0xffff_ffff }
+        // The place of another hook of this family sees what this one would.
+        if exe.linux.spokesman(site).is_some() { continue }
+        let places = exe.linux.entries(file, located, site) catch { exe.Withheld { part, reason } => fail Withheld { stage: "sentinel", cause: "site withheld: $part: $reason" } }
+        for place in move places {
+            let shell = if exe.linux.line_at(place.line).is_entered { entry.entry } else { 0 }
+            ways.push(NativeWay { hook, family, entry: place, shell })
+        }
+    }
+    if count == 0 { fail Withheld { stage: "construction", cause: "it has no hooks" } }
+    ways
+}
+
+/// Lays the places of all families that are still in.
+priv fn lay_all(mut crossings: collector.hook.Crossings, mut callers: Vec<(u32, Option<u64>)>, ways: [NativeWay], refusals: [NativeRefusal], running: exe.linux.Running) -> Round needs { Core, collector.hook.Linux } {
+    let groups: Vec<NativeGroup> = []
+    for way in ways {
+        if is_out(refusals, way.family) { continue }
+        let same: Option<u64> = .None
+        for i in 0..groups.len() { if same.is_none() && groups[i].crossing.is_at(way.entry) { same = .Some(i) } }
+        let at = same ?? groups.len()
+        if same.is_none() { groups.push(NativeGroup { crossing: collector.hook.Crossing.of(way.entry), families: [], hook: .None }) }
+        if !groups[at].families.any({ one => one == way.family }) { groups[at].families.push(way.family) }
+        if way.shell == 0 {
+            groups[at].crossing.watch(way.entry.line, way.entry.is_end)
+            callers.push((way.entry.line, groups[at].crossing.caller()))
+            continue
+        }
+        if groups[at].hook.is_some() { return .Refused([way.family], "construction", "${hook_name(way.hook)} can't be hooked: another hook runs around the same function") }
+        groups[at].crossing.shell = way.shell
+        groups[at].hook = .Some(way.hook)
+    }
+    let originals: Vec<(u32, u64)> = []
+    for group in groups {
+        let mark = crossings.mark()
+        let laid = try crossings.add(group.crossing)
+        let fits = try crossings.check(running, mark)
+        let why = if laid is .Err(refused) { refused.why.clone() } else if fits is .Err(refused) { refused.why.clone() } else { "" }
+        if !why.is_empty() { return .Refused(group.families.clone(), if laid.is_err() { "construction" } else { "sentinel" }, "the place 0x${std.text.fmt_hex_u64(group.crossing.address(), 0)} can't be hooked: $why") }
+        let (.Some(hook), .Ok(original)) = (group.hook, laid) else { continue }
+        // A shell knows one function to call.
+        if originals.any({ one => one.0 == hook && one.1 != original }) { return .Refused(group.families.clone(), "construction", "${hook_name(hook)} can't be hooked: two of its places lead to different functions") }
+        originals.push((hook, original))
+    }
+    .Laid(originals)
+}
+priv fn hook_name(hook: u32) -> str needs { Core } {
+    let entry = NO_ENTRY
+    Core.hook(hook, mut entry).to_str() ?? "a hook"
+}

@@ -15,7 +15,7 @@ pub fn known_source(file: exe.elf.File, identity: exe.build.Identity) -> str nee
     let data: Vec<u32> = []
     for (_, kind, native) in SITES {
         if kind == .Data {
-            data.push(native)
+            data.push(block_of(native))
             continue
         }
         check_place(file.program, layout, kind, native)?
@@ -71,7 +71,7 @@ priv fn check_place(program: exe.program.Program, layout: Layout, kind: Kind, na
     if kind == .Return && !is_behind_call { fail invalid("no call lies in front of ${shown(native)}") }
 }
 
-/// The rows of `KNOWN_USERS`: for each global the shortest functions that use it and that are there only once.
+/// The rows of `KNOWN_USERS`: for each global, or the block it lies in, the shortest functions that use it and that are there only once.
 priv fn data_users(program: exe.program.Program, layout: Layout, data: [u32]) -> Vec<str> needs { std.tasks.Tasks } fails { exe.Invalid } {
     let targets: Vec<u32> = [layout.address(native) for native in data]
     let references = program.references_to_each(targets)

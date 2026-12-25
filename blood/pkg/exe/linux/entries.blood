@@ -20,7 +20,8 @@
 ///                                              `after`: where the result is, or `_`. Several may follow one AT. One that is reached without its
 ///                                              AT does nothing
 ///     JUMP(NAME, PLACE, AFTER, 0x5)            the jump of the AT or END at PLACE is written that many bytes in front of it, because a jump
-///                                              leads to PLACE or too little room is there. What lies between runs first
+///                                              leads to PLACE or too little room is there. What lies between runs first, also if that is a
+///                                              direct call. Whoever comes to PLACE by another way isn't told
 ///     JUMP(NAME, PLACE, PADDING, 0x..)         it is written into the unused gap that lies there, between two pieces of code, and two bytes at
 ///                                              PLACE lead to it
 ///     NONE(NAME, OTHER)                        nothing is placed for it: the place of the hook OTHER, of the same family, sees what both see on
@@ -35,6 +36,10 @@
 /// A sum has at most two registers, each taken once, 2, 4 or 8 times, and one number. A `[..]` may stand wherever a register may, and is eight bytes
 /// long. `&r15` is the address of a copy of the register that we keep until the callback is over, for one that wants to read there. `rsp` is what the
 /// game had. A value that can't be read is never guessed: the callback counts as refused.
+///
+/// tools/blood/join.py works all of this out before the compiler runs: SAME and its two sisters become the registers in the native order, an argument
+/// that is a `u32` in hooks.def its low four bytes, and each value the short list of `Term` that whoever wants it adds up. It refuses a line that
+/// says something else, a hook whose `after` would never be asked, and values that a callback of this kind can't get.
 ///
 /// `Call.caller` is the address behind the place if a call stands there, the way back at a function's entry, and otherwise the place itself. The
 /// instruction under our jump may be a direct call, a jump or one with an operand beside RIP: it is moved with its target. The slot that an INDIRECT
@@ -57,6 +62,8 @@ pub enum Way {
 
 /// An AT or an END.
 pub struct Entry {
+    /// Its number for `line_at`.
+    pub line: u32
     /// The callback sees the game as it is before the instruction here. If `code.address` is `code.function` it is the function's entry.
     pub code: exe.sites.Code
     /// Where the five bytes of the jump go, with the bytes that lie there: the same place for `Here`.
@@ -65,9 +72,73 @@ pub struct Entry {
     pub is_end: bool
 }
 
-/// An AT or END with its JUMP, as places.blood holds it. All three are places of 1.20.2.0 but `site`, which is the hook's in hooks.def.
+/// An AT or END with its JUMP, as places.blood holds it.
 @derive(Copy)
-priv struct Line { site: u32, place: u32, way: Way, jump: u32, is_end: bool }
+pub struct Line {
+    /// The hook's in hooks.def.
+    pub site: u32
+    /// In 1.20.2.0, as `jump`.
+    pub place: u32
+    pub way: Way
+    pub jump: u32
+    pub is_end: bool
+    /// SAME, RESULT_FIRST or RESULT_IN_RAX of a hook that sees the end: a shell runs around the function that is entered here, and no END belongs to it.
+    pub is_entered: bool = false
+    pub only: Only = .Always
+    /// Its rows for `given_at`.
+    pub first: u32 = 0
+    pub givens: u32 = 0
+}
+/// The IF of a line: whether `.Left` has to be `.Right`.
+@derive(Copy, Eq)
+pub enum Only { Always, Equal, Unequal }
+/// What a value is for. A register is named by its number in `collector.core.Register`.
+@derive(Copy, Eq)
+pub enum Into { Argument(u32), Register(u32), Result, Left, Right }
+/// One value of a line: its terms for `term_at`, the last of them the value itself. None at all is a `_`.
+@derive(Copy, Eq)
+pub struct Given { pub into: Into, pub is_short: bool, pub first: u32, pub terms: u32 }
+/// `first * times + second * seconds + number`, or the eight bytes that lie there. What is added up is a register by its number, `STACK`, `ANSWER`,
+/// `VECTORS` and more for XMM0 to XMM15, `EARLIER` and more for a term of this value before, or `NOBODY`. A `.Copy` is where our copy of `first` lies.
+@derive(Copy, Eq)
+pub struct Term { pub kind: Adds, pub first: u8, pub times: i8, pub second: u8, pub seconds: i8, pub number: i64 }
+@derive(Copy, Eq)
+pub enum Adds { Sum, Load, Copy }
+/// No value has more terms: join.py refuses one that does.
+pub const MOST_TERMS: u32 = 4
+pub const STACK: u8 = 16
+/// What the function answered in RAX, where the callback is told an address instead.
+pub const ANSWER: u8 = 17
+pub const VECTORS: u8 = 32
+pub const EARLIER: u8 = 64
+pub const NOBODY: u8 = 255
+
+/// The numbers of the lines of the hook with this site in hooks.def: the first, and the one behind the last.
+pub fn lines_of(site: exe.Rva) -> (u32, u32) {
+    let first = first_line(site.at)
+    let end = first
+    while end < LINES.len() && LINES[end].site.to_u64() == site.at { end += 1 }
+    (first.to_u32(), end.to_u32())
+}
+priv fn first_line(site: u64) -> u64 {
+    let low: u64 = 0
+    let high = LINES.len()
+    while low < high {
+        let middle = (low + high) / 2
+        if LINES[middle].site.to_u64() < site { low = middle + 1 } else { high = middle }
+    }
+    low
+}
+pub fn line_at(number: u32) -> Line { LINES[number.to_u64()] }
+pub fn given_at(number: u32) -> Given { GIVENS[number.to_u64()] }
+pub fn term_at(number: u32) -> Term { TERMS[number.to_u64()] }
+/// The hook that a NONE line names for the one with this site.
+pub fn spokesman(site: exe.Rva) -> Option<exe.Rva> {
+    for (own, other) in SPOKEN_FOR { if own.to_u64() == site.at { return .Some(exe.Rva { at: other.to_u64() }) } }
+    .None
+}
+/// The words that the native NOTE line of a hook takes, as (argument, or 4 and more for a word taken before, offset, width). None without one.
+pub fn takes_of(site: exe.Rva) -> Vec<(u32, i64, u32)> { [(base, offset, width) for (own, base, offset, width) in TAKEN if own.to_u64() == site.at] }
 
 /// The places of the hook whose line in hooks.def has this site, in the order of their lines, so that number `i` is the hook's `i`-th AT or
 /// END in linux.def. Fails if one of them isn't found, for a hook that stands in half its places misses calls without a word, and in an
@@ -75,10 +146,12 @@ priv struct Line { site: u32, place: u32, way: Way, jump: u32, is_end: bool }
 ///
 /// The bytes are those of the file. Whoever writes there first looks whether the game in memory still has the same.
 pub fn entries(file: exe.elf.File, located: exe.sites.Located, site: exe.Rva) -> Vec<Entry> fails { exe.Withheld } {
-    let lines: Vec<Line> = [line for line in LINES if line.site.to_u64() == site.at]
-    entries_at(file.program, located, site, lines)?
+    let (first, end) = lines_of(site)
+    let lines: Vec<Line> = [line_at(number) for number in first..end]
+    entries_at(file.program, located, site, first, lines)?
 }
-priv fn entries_at(program: exe.program.Program, located: exe.sites.Located, site: exe.Rva, lines: [Line]) -> Vec<Entry> fails { exe.Withheld } {
+/// `lines` are those from number `first` on.
+priv fn entries_at(program: exe.program.Program, located: exe.sites.Located, site: exe.Rva, first: u32, lines: [Line]) -> Vec<Entry> fails { exe.Withheld } {
     if lines.is_empty() { fail exe.sites.missing(site, .Unplaced) }
     // A hook's code may be the same in an update while the objects that its callback reads are not.
     located.layouts()?
@@ -91,7 +164,7 @@ priv fn entries_at(program: exe.program.Program, located: exe.sites.Located, sit
         let jump = if line.way == .Here { place } else { placed(find_code(finder, program, line.jump), site)? }
         // From a jump in front of the place the game has to come there by itself.
         if line.way == .After && (jump.start != place.start || jump.at >= place.at) { fail exe.sites.missing(site, .Changed) }
-        found.push(Entry { code: code_at(program, place, located.base()), jump: code_at(program, jump, located.base()), way: line.way, is_end: line.is_end })
+        found.push(Entry { line: first + found.len().to_u32(), code: code_at(program, place, located.base()), jump: code_at(program, jump, located.base()), way: line.way, is_end: line.is_end })
     }
     found
 }

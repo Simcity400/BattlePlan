@@ -28,12 +28,12 @@ priv fn settled(winners: u64, demands: u64) -> engine.country.Made {
         made.put_64(turn + i * 8, at)
         made.put_table(at, ACTION_TABLES[0])
         made.put_32(at + 8, 0x9000_0000 + i.to_u32())
-        made.put_64(at + 0x28, 15)
+        made.put_text(at + PeaceAction.NAME.offset, [])
         made.put_32(at + 0x30, 0xa000_0000)
         made.put_32(at + 0x34, 0xb000_0000)
         made.put_32(at + 0x38, 0xc000_0000)
-        made.put_32(at + 0x48, i.to_u32())
-        made.put_32(at + 0x4c, 0x0403_0201)
+        made.put_32(at + PeaceAction.STATE.offset, i.to_u32())
+        made.put_32(at + PeaceAction.FLAGS.offset, 0x0403_0201)
     }
     made
 }
@@ -67,7 +67,7 @@ test "a settlement that can't be read to its end says why" {
     assert settlement_of(made.with_64(DEMANDS, 99)).0 == .Some("peace action vtable unsupported")
     let short = made.with_64(0xa00, DEMANDS)
     short.put_list(0x910, 0xa00, 1)
-    assert settlement_of(short.until(DEMANDS + 0x4f)).0 == .Some("peace action operands unreadable")
+    assert settlement_of(short.until(DEMANDS + PeaceAction.FLAGS.offset + 3)).0 == .Some("peace action operands unreadable")
     let (left, right) = (0x600 + engine.memory.TreeNode.LEFT.offset, 0x600 + engine.memory.TreeNode.RIGHT.offset)
     assert settlement_of(made.with_64(right, 0x600)).0.is_some()
     let endless = settled(3, 0).with_64(PEACE_HISTORY + engine.memory.Tree.COUNT_AT, 65_537).with_64(left, 0x600).with_64(right, 0x600)
@@ -76,12 +76,12 @@ test "a settlement that can't be read to its end says why" {
 
 test "a demand that frees, subjects or changes a country names it, and a government is read no further than it is long" {
     let made = settled(0, 1)
-    made.put_32(DEMANDS + 0x50, 0xf000_0000)
-    made.put_64(DEMANDS + 0x58, std.u64.MAX)
+    made.put_32(DEMANDS + PeaceAction.COUNTRY.offset, 0xf000_0000)
+    made.put_64(DEMANDS + PeaceAction.PUPPET_AUXILIARY.offset, std.u64.MAX)
     for i in 1u64..=3 {
         made.put_table(DEMANDS, ACTION_TABLES[i])
         let form = ACTION_FORMS[i]
-        let .Ok(row) = demand_in(if form == .Government { made.until(DEMANDS + 0x58) } else { made.clone() }) else { assert false; return }
+        let .Ok(row) = demand_in(if form == .Government { made.until(DEMANDS + PeaceAction.COUNTRY.offset + 4) } else { made.clone() }) else { assert false; return }
         assert row.form == form && row.country_operand == .Some(0xf000_0000)
         assert row.puppet_auxiliary == (if form == .Puppet { Option<u64>.Some(std.u64.MAX) } else { Option<u64>.None })
     }
@@ -92,7 +92,7 @@ test "a demand that isn't carried out is passed over unread but for its class" {
     made.put_32(demand_at(1) + 0x3c, 3)
     made.put_32(demand_at(2) + 0x3c, 4)
     made.put_table(demand_at(2), ACTION_TABLES[4])
-    made.put_64(demand_at(2) + 0x48, 0xdead_0000)
+    made.put_64(demand_at(2) + PeaceAction.SHIP.offset, 0xdead_0000)
     let (failure, output) = settlement_of(made)
     assert failure == .None && output.actions.len() == 1 && output.actions[0].ordinal == 0
     let none = made.with_32(DEMANDS + 0x3c, 3)
@@ -113,10 +113,10 @@ test "bids of a conference that goes on keep the rejected ones, and it has no se
 test "a demand for a navy names its ship, its share and the key of its text" {
     let made = settled(0, 1)
     made.put_table(DEMANDS, ACTION_TABLES[4])
-    made.put_64(DEMANDS + 0x48, 0xe00)
+    made.put_64(DEMANDS + PeaceAction.SHIP.offset, 0xe00)
     made.put_table(0xe00, engine.ship.Ship.VTABLE_RVA)
     made.put_64(0xe08, 0x99_0000_0011)
-    made.put_i64(DEMANDS + 0x50, -3)
+    made.put_i64(DEMANDS + PeaceAction.RATIO.offset, -3)
     let text: [u8; 24] = [0; 24]
     sys.bytes.copy(mut text[..21], std.bytes.of_str("synthetic_navy_name_2"))
     for i in 0u64..3 { made.put_elsewhere(NAVY_NAME_RVA.at + i * 8, std.bytes.load_u64_le(text, i * 8)) }
@@ -137,7 +137,7 @@ test "states that a winner keeps come after no demand, and those he is given are
     made.put_64(0xa00, 0xb00)
     made.put_table(0xb00, table)
     made.put_32(0xb08, 0xe000_0001)
-    made.put_list(0xb00 + 0x148, 0xd00, 2)
+    made.put_list(0xb00 + PeaceParticipant.AUTOMATIC_STATES.offset, 0xd00, 2)
     made.put_32(0xd00, 7777)
     made.put_32(0xd04, 42)
     let (failure, output) = settlement_of(made)
@@ -146,11 +146,11 @@ test "states that a winner keeps come after no demand, and those he is given are
     made.put_table(0xe00, engine.world.State.VTABLE_RVA)
     made.put_32(0xe00 + engine.world.State.ID.offset, 11)
     made.put_64(0xd80, 0xe00)
-    made.put_list(0xb00 + 0x18, 0xd80, 1)
+    made.put_list(0xb00 + PeaceParticipant.STATES.offset, 0xd80, 1)
     let (_, both) = settlement_of(made)
     assert both.transfers.len() == 3 && PeaceSettlementTransfer { state: 11, taker: 0xe000_0001, automatic: false } == both.transfers[0]
     // A list whose end isn't there.
-    for at in [PEACE_WINNERS, 0x628u64, 0x910, 0xb18, 0xc48] {
+    for at in [PEACE_WINNERS, 0x628u64, 0x910, 0xb00 + PeaceParticipant.STATES.offset, 0xb00 + PeaceParticipant.AUTOMATIC_STATES.offset] {
         let torn = made.clone()
         torn.put_list(at, 0xf00, std.i32.MAX.to_u32())
         assert settlement_of(torn).0.is_some()

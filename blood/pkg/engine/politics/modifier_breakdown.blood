@@ -272,10 +272,10 @@ priv fn name_after_sources(mut nodes: Vec<game.values.modifier_breakdown.Node>, 
 }
 
 @derive(Copy)
-priv struct BalanceSource {}
+struct BalanceSource {}
 priv const BalanceSource.ENTRIES: engine.memory.Field<BalanceSource, engine.memory.List> = engine.memory.Field { offset: 0x10 }
 priv const BalanceSource.CHILD_COUNT: engine.memory.Field<BalanceSource, i32> = engine.memory.Field { offset: 0x34 }
-priv const BalanceSource.TOOLTIP_COUNT: engine.memory.Field<BalanceSource, i32> = engine.memory.Field { offset: 0x88 }
+const BalanceSource.TOOLTIP_COUNT: engine.memory.Field<BalanceSource, i32> = engine.memory.Field { offset: 0x88 }
 
 /// Whether a source has a tooltip, a source of its own or a modifier that counts.
 priv fn changes_something(source: u64) -> bool needs { engine.memory.Game } fails { engine.memory.Refused } {
