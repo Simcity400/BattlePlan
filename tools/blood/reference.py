@@ -8,10 +8,11 @@
     python tools/blood.py reference build app|exporter|pictures CHECKOUT
                                                       builds those Rust programs from a clean checkout and keeps them
 
-blood/parity/inputs.toml names each input by its bytes (SHA-256), and three commits: `app`, the commit of main whose programs
+blood/parity/inputs.toml names each input by its bytes (SHA-256), and four commits: `app`, the commit of main whose programs
 are the reference; `exporter`, the commit of the branch blood-reference, which starts at `app` and adds the program
-that writes the app's answers down; and `pictures`, a commit of the same branch, whose app the scripts of blood/e2e drive.
-The last two have names of their own so that a change for the pictures doesn't throw the answers away. A new exporter makes
+that writes the app's answers down; `pictures`, a commit of the same branch, whose app the scripts of blood/e2e drive; and
+`simulator`, the commit of the Naval Simulator's pull request, whose `navy` blood/parity/NS1/run.py builds and keeps beside it.
+`exporter` and `pictures` have names of their own so that a change for the pictures doesn't throw the answers away. A new exporter makes
 every kept answer stale, unless its command stands in [reference.unchanged] with the commit since which it answers the same,
 byte for byte, and `with` names every option the question uses: whoever names a new exporter first makes some answers of each
 command again (`compare --again`). An option that is not named there makes the answer that of the present exporter alone.
@@ -56,7 +57,8 @@ PARITY = ROOT / "blood" / "parity"
 PROGRAMS = {"app": {"battleplan": "app-shell", "battleplan-cli": "battleplan-cli",
                     **({"battleplan-recorder": "recorder-app"} if os.name == "nt" else {})},
             "exporter": {"reference": "reference", "viewer": "viewer-app"},
-            "pictures": {"battleplan": "app-shell", "battleplan-cli": "battleplan-cli"}}
+            "pictures": {"battleplan": "app-shell", "battleplan-cli": "battleplan-cli"},
+            "simulator": {"navy": "app-shell"}}
 WRITTEN_BY_THE_GAME = {"console_history.txt", "imgui.ini"}
 READERS = 16
 SHOWN = 5
@@ -74,7 +76,10 @@ def commit(part="app"):
 
 def since(words):
     """The exporter's commit that names its answer to a question: the oldest that answered it the same. Only the options that
-    somebody has compared count as the same, so a new one is never answered from an older exporter's folder."""
+    somebody has compared count as the same, so a new one is never answered from an older exporter's folder. `navy` is laid into
+    its commit and may change there, so its answers are known by the bytes of the program."""
+    if words[0] in PROGRAMS["simulator"]:
+        return digest(named().get("program", {}).get(commit("simulator"), {}))
     held = named()["reference"].get("unchanged", {}).get(words[0])
     options = {word for word in words if word.startswith("--")}
     return held["since"] if held and options <= set(held["with"]) else commit("exporter")
@@ -197,7 +202,8 @@ def program(name, part=None):
     part = part or next(part for part, programs in PROGRAMS.items() if name in programs)
     path = home() / "programs" / commit(part) / f"{name}{EXE}"
     if not path.is_file():
-        raise Refused(f"{path} is missing: python tools/blood.py reference build {part} CHECKOUT, with {commit(part)} checked out")
+        how = "blood/parity/NS1/run.py builds it" if part == "simulator" else f"python tools/blood.py reference build {part} CHECKOUT, with {commit(part)} checked out"
+        raise Refused(f"{path} is missing: {how}")
     wanted = named().get("program", {}).get(commit(part), {}).get(path.name)
     if wanted is None:
         raise Refused(f"blood/parity/inputs.toml does not name the bytes of {path.name} in [program.{commit(part)}], so nothing shows that it is the right one: `reference build` prints them")
@@ -302,7 +308,7 @@ def main(argv):
     placing.add_argument("--game", type=Path, required=True)
     placing.add_argument("--user", type=Path, required=True)
     building = commands.add_parser("build")
-    building.add_argument("part", choices=PROGRAMS)
+    building.add_argument("part", choices=[part for part in PROGRAMS if part != "simulator"])
     building.add_argument("checkout", type=Path)
     asked = parser.parse_args(argv)
     if asked.command == "at":

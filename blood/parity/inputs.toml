@@ -6,6 +6,7 @@ What the Blood version is compared with, by size and SHA-256. The files lie outs
 app = "19f46a0997"
 exporter = "89239618fc"
 pictures = "f9dbc16b06"
+simulator = "5cab099c3a"
 
 [reference.unchanged]
 rows = { since = "008bba4279", with = [] }
@@ -29,6 +30,9 @@ viewer = { since = "c8bd4612a6", with = ["--dump", "--hour", "--free-camera", "-
 [program.f9dbc16b06]
 "battleplan.exe" = "3dae1c8a3551b24f57fd373c3375336e1e5fb89f80bd5343209e0948c9e9d394"
 "battleplan-cli.exe" = "289f69c92f9dfab6f0abc96d02b472395ecf679fa44d43b6fcc5626848c5e8f3"
+
+[program.5cab099c3a]
+"navy.exe" = "09c00147b7b104a1ad3d899c582021880f6abbcf6c091df7fd80356a20975a20"
 
 [recording.spain1]
 about = "the campaign in format 1, which the Rust app refuses; long6 answers for it"
@@ -136,6 +140,12 @@ bytes = 253769393
 sha256 = "3d84ed61cc4eb626880f7aaca027a84310257735d0079ee87ff1a758a2278869"
 stack = "campaign"
 
+[recording.navy]
+about = "24 made-up hours with two naval battles, one of them a raid from the air, written by blood/apps/parity/NS1/oracle from the tests of pull request #2060; the other four of its worlds lie beside it (blood/parity/NS1/run.py)"
+bytes = 52366
+sha256 = "a1759a33205596b22dd461efe7eaec164a2e91723b12f35889531399e9f64868"
+stack = "navy"
+
 [stack.campaign]
 about = "the game at build 1.20.2.1 with the one mod the campaign was recorded with, Workshop item 3747646769"
 game = "beda700e53f0048250c193f78a517fc963a9749589a2c3b094b8ef4bc5fc0f82"
@@ -174,3 +184,12 @@ mods = ["ugc_1521695605.mod 25203f0447e17afcf9c805ee12eff679a2915090f797f41b9f89
 game = "fcf8c5dce3dcae9180a50e9638fa1b71d30d30033d001b6db4faec5d70ee01be"
 user = "58fa64065fb8b9b4363a87bd607117e15c00445b90ada589dcc7712332c8bf02"
 "ugc_1521695605.mod" = "dc43200c1d03745a11722adb3126f97ba7cbe0e05c2b8f746bcb57a4d605f37a"
+
+[stack.navy]
+about = "the made-up game of the same tests, with a ship, trait, medal, spirit, plane or weather for every rule of a naval battle; its executable's tables stand only in recording:navy"
+game = "95547cf8bbb9abd13d00d34b8fb45157cc7d4da2eb357ed7ba50e203de0962d9"
+mods = []
+
+[stack.navy.bytes]
+game = "568dad5633e3e64f2a804d89ce94910e6f3af7b9cffc8271e23a371d7aca5a3a"
+user = "e4ca0ca6f988aa09309a57f908f368f1171920eb5eb57de9b7f68df2a4be60d1"

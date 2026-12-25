@@ -1,5 +1,7 @@
 """An input whose bytes have changed is not the input any more (python tools/blood/reference_test.py)."""
+import contextlib
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
@@ -78,6 +80,24 @@ class Reference(unittest.TestCase):
         path.write_bytes(b"two!")
         with self.assertRaisesRegex(Refused, "is not the program"):
             reference.program("reference")
+
+    def test_the_simulator_is_known_by_the_bytes_of_its_program(self):
+        """`navy` is laid into a commit of somebody else, so the commit stays the same when the program changes."""
+        self.named["reference"]["simulator"] = "5" * 10
+        path = self.home / "programs" / ("5" * 10) / f"navy{reference.EXE}"
+        with self.assertRaisesRegex(Refused, "is missing: blood/parity/NS1/run.py builds it"):
+            reference.program("navy")
+        path.parent.mkdir(parents=True)
+        keys = set()
+        for held in (b"one", b"another"):
+            path.write_bytes(held)
+            self.named["program"] = {"5" * 10: {path.name: hashlib.sha256(held).hexdigest()}}
+            self.assertEqual(reference.program("navy"), path)
+            keys.add(reference.since(["navy", "hours", "--seeds", "0..3"]))
+        self.assertEqual(len(keys), 2)
+        self.assertNotIn("e" * 10, keys)
+        with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
+            reference.main(["build", "simulator", str(self.home)])
 
     def test_an_option_nobody_compared_names_the_present_exporter(self):
         self.assertEqual(reference.since(["answers", "x", "--hours", "h", "--only", "a"]), "b" * 10)
