@@ -68,6 +68,18 @@ pub fn EpochList.parts_of(list: EpochList, entry: EpochEntry) -> [EpochPart] {
     list.parts.view_of()[from..from + entry.count.to_u64()]
 }
 
+/// An epoch that is in no list yet.
+pub fn EpochEntry.new(first: i32, last: i32, closed: bool, keys: u32, changes: u32) -> EpochEntry { EpochEntry { first, last, closed, keys, changes, coding: .Compact, from: 0, count: 0 } }
+
+/// Adds an epoch with its parts to the end.
+pub fn EpochList.add(mut list: EpochList, entry: EpochEntry, parts: [EpochPart]) {
+    let added = entry
+    added.from = list.parts.len().to_u32()
+    added.count = parts.len().to_u32()
+    for part in parts { list.parts.push(part) }
+    list.entries.push(added)
+}
+
 /// Continues the open epoch that started at `first`, with another part when it has more changes.
 pub fn EpochList.continue_open(mut list: EpochList, first: i32, part: Option<EpochPart>, through: i32, closed: bool) fails { Refused } {
     let at = list.entries.len()

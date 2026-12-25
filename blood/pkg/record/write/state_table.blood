@@ -1,0 +1,310 @@
+/// A table whose rows come, change and go.
+namespace record.write
+
+pub struct StateTable {
+    /// Its number in the run.
+    index: u32
+    fields: Vec<record.file.Field>
+    keys: RowKeys
+    /// How many of its keys are in the file or on their way.
+    flushed: u64
+    columns: Vec<Column>
+    /// One bit for each row that is there now.
+    priv alive: Vec<u64>
+    /// Rows that came in this hour, as often as they came.
+    priv births: Vec<u32>
+    standing: Option<record.file.Standing>
+    priv next_standing: Option<record.file.Standing>
+    /// Standings that no directory has yet.
+    standings: Vec<record.file.StandingRun>
+    /// The first hour of the table.
+    first: Option<i32>
+    /// The last hour that was ended here.
+    ended: Option<i32>
+    is_dirty: bool
+    /// Whether rows came in the last hour that ended, or the table was taken up since. When a run ends so at an hour that is committed,
+    /// the Rust app gives up the compaction that had begun (`Writer.run_ended`), and the file is to be the same.
+    is_new: bool
+    priv has_died: bool
+    /// The columns that were given cells in this hour, in the order in which that began.
+    priv dirty: Vec<u32>
+    priv dirty_at: Vec<bool>
+    /// The first hour at which each column's epoch may end, and the first of all.
+    next_close: Vec<i32>
+    next_settle: i32
+}
+
+/// The column that tells since when a row is there.
+const ALIVE: u64 = 0
+
+fn StateTable.new(index: u32, table: record.file.TableDirectory, rules: CloseRules) -> StateTable {
+    let count = table.columns.len()
+    StateTable {
+        index, fields: [column.field for column in table.columns], keys: RowKeys.new(), flushed: 0
+        columns: [Column.new(column.kind, rules.of(column.class)) for column in table.columns]
+        alive: [], births: [], standing: .None, next_standing: .None, standings: [], first: .None, ended: .None, is_dirty: true, is_new: false, has_died: false
+        dirty: [], dirty_at: Vec.filled(count, false), next_close: Vec.filled(count, std.i32.MIN), next_settle: std.i32.MIN
+    }
+}
+
+priv fn StateTable.column_of(table: StateTable, field: record.file.Field) -> u64 {
+    // Most columns stand behind the few that every table has.
+    if field is .Value(at) {
+        for lead in 1..4u64 {
+            let place = at.to_u64() + lead
+            if place < table.fields.len() && table.fields[place] == field { return place }
+        }
+    }
+    let found = table.fields.find_index({ held => held == field })
+    assert found is .Some(_)
+    found ?? 0
+}
+
+pub fn StateTable.rows(table: StateTable) -> u64 { table.keys.len() }
+
+/// How many rows are there, as of the last hour that ended.
+priv fn StateTable.live(table: StateTable) -> u64 { table.columns[ALIVE].values }
+
+pub fn StateTable.is_alive(table: StateTable, row: u32) -> bool {
+    let word = row.to_u64() / 64
+    word < table.alive.len() && (table.alive[word] >> (row % 64).to_u64()) & 1 == 1
+}
+
+fn StateTable.set_alive(mut table: StateTable, row: u32, is_there: bool) {
+    let word = row.to_u64() / 64
+    while table.alive.len() <= word { table.alive.push(0) }
+    let bit = 1u64 << (row % 64).to_u64()
+    table.alive[word] = if is_there { table.alive[word] | bit } else { table.alive[word] & ~bit }
+}
+
+/// The row of a key, whether it is there now or was once.
+pub fn StateTable.row_of(mut table: StateTable, key: record.file.Key) -> Option<u32> fails { NotWritten } { table.keys.find(key) catch { why => fail .Held(why) } }
+
+pub fn StateTable.key(mut table: StateTable, row: u32) -> record.file.Key fails { NotWritten } { table.keys.key(row) catch { why => fail .Held(why) } }
+
+/// The cell of a row as it was when the last hour ended.
+pub fn StateTable.cell(mut table: StateTable, row: u32, field: u16) -> Cell from { table } fails { NotWritten } {
+    let column = table.column_of(.Value(field))
+    table.columns[column].cell(row) catch { why => fail .Held(why) }
+}
+
+priv fn StateTable.note(mut table: StateTable, column: u64) {
+    table.is_dirty = true
+    if !table.dirty_at[column] {
+        table.dirty_at[column] = true
+        table.dirty.push(column.to_u32())
+    }
+}
+
+priv fn StateTable.put(mut table: StateTable, row: u32, column: u64, cell: Cell) fails { NotWritten } {
+    let changed = table.columns[column].set(row, cell) catch { why => fail .Held(why) }
+    if changed { table.note(column) }
+}
+
+/// The row of a key that is there from this hour on. A row that comes has every cell unrecorded until it is set.
+pub fn StateTable.born(mut table: StateTable, key: record.file.Key) -> u32 fails { NotWritten } {
+    let (row, is_new) = table.come(key)?
+    if is_new {
+        for column in 1..table.columns.len() { table.put(row, column, if table.fields[column] == .Read { .Number(0) } else { .Unrecorded })? }
+    }
+    row
+}
+
+/// The same for whoever sets every cell of the row right after.
+pub fn StateTable.born_to_fill(mut table: StateTable, key: record.file.Key) -> u32 fails { NotWritten } {
+    let (row, is_new) = table.come(key)?
+    if is_new && table.fields.contains(.Read) {
+        let column = table.column_of(.Read)
+        table.put(row, column, .Number(0))?
+    }
+    row
+}
+
+/// The row, and whether it was not there before.
+priv fn StateTable.come(mut table: StateTable, key: record.file.Key) -> (u32, bool) fails { NotWritten } {
+    let found = table.keys.find(key) catch { why => fail .Held(why) }
+    let row = found ?? {
+        table.is_dirty = true
+        table.keys.add(key) catch { why => fail .Held(why) }
+    }
+    if table.is_alive(row) { return (row, false) }
+    table.is_dirty = true
+    table.set_alive(row, true)
+    table.births.push(row)
+    (row, true)
+}
+
+/// A row that is not there any more from this hour on.
+pub fn StateTable.died(mut table: StateTable, row: u32) fails { NotWritten } {
+    table.is_dirty = true
+    table.has_died = true
+    table.set_alive(row, false)
+    for column in 0..table.columns.len() { table.put(row, column, .Absent)? }
+}
+
+pub fn StateTable.set(mut table: StateTable, row: u32, field: u16, cell: Cell) fails { NotWritten } {
+    let column = table.column_of(.Value(field))
+    table.put(row, column, cell)?
+}
+
+/// Whether the row was read in this hour, in a table that may leave rows out.
+pub fn StateTable.set_read(mut table: StateTable, row: u32, was_read: bool) fails { NotWritten } {
+    let column = table.column_of(.Read)
+    table.put(row, column, .Number(if was_read { 1 } else { 0 }))?
+}
+
+/// The recorder's own place for the row.
+pub fn StateTable.set_slot(mut table: StateTable, row: u32, slot: u32) fails { NotWritten } {
+    let column = table.column_of(.Slot)
+    table.put(row, column, .Number(slot.to_i64()))?
+}
+
+/// How the table stands from this hour on.
+pub fn StateTable.stand(mut table: StateTable, standing: record.file.Standing) {
+    table.is_dirty = true
+    table.next_standing = .Some(standing)
+}
+
+/// Ends an hour: the rows that came get their birth, every column takes its changes, and epochs end where their rules say so.
+fn StateTable.end_hour(mut table: StateTable, hour: i32, run_first: i32, mut out: Vec<Waiting>) fails { NotWritten } { table.end(hour, run_first, mut out) catch { why => fail .Held(why) } }
+
+priv fn StateTable.end(mut table: StateTable, hour: i32, run_first: i32, mut out: Vec<Waiting>) fails { record.file.Refused } {
+    table.ended = .Some(hour)
+    table.is_new = false
+    if !table.is_dirty && hour < table.next_settle { return }
+    table.is_dirty = false
+    let first = table.first ?? hour
+    table.first = .Some(first)
+    if table.next_standing is .Some(standing) {
+        if table.standing != .Some(standing) {
+            table.standing = .Some(standing)
+            table.standings.push(record.file.StandingRun { from: hour, standing })
+        }
+        table.next_standing = .None
+    }
+    // A row of the table's first hour may have been there before.
+    let birth: i64 = if hour == first { 0 } else { hour.to_i64() - run_first.to_i64() + 1 }
+    let births = std.mem.take(mut table.births)
+    for row in births {
+        if table.is_alive(row) && table.columns[ALIVE].set(row, .Number(birth))? {
+            table.note(ALIVE)
+            table.is_new = true
+        }
+    }
+    table.is_dirty = false
+    let rows = table.keys.len()
+    let has_died = table.has_died
+    table.has_died = false
+    if has_died || hour >= table.next_settle { table.settle_all(hour, rows, has_died, mut out)? } else { table.settle_dirty(hour, rows, mut out)? }
+    table.dirty.clear()
+}
+
+/// Settles the columns that were given cells, in that order. As in the Rust app the number of rows is the one before this hour.
+priv fn StateTable.settle_dirty(mut table: StateTable, hour: i32, rows: u64, mut out: Vec<Waiting>) fails { record.file.Refused } {
+    let live = table.live()
+    for i in 0..table.dirty.len() {
+        let column = table.dirty[i].to_u64()
+        table.dirty_at[column] = false
+        table.columns[column].apply(hour, rows)?
+        table.settle_column(column, hour, live, rows, mut out)?
+        table.next_settle = std.num.min(table.next_settle, table.next_close[column])
+    }
+}
+
+/// Settles every column whose epoch may end now.
+priv fn StateTable.settle_all(mut table: StateTable, hour: i32, rows: u64, has_died: bool, mut out: Vec<Waiting>) fails { record.file.Refused } {
+    for i in 0..table.dirty.len() {
+        let column = table.dirty[i].to_u64()
+        table.columns[column].apply(hour, rows)?
+    }
+    let live = table.live()
+    let soonest = std.i32.MAX
+    for column in 0..table.columns.len() {
+        let was_dirty = table.dirty_at[column]
+        table.dirty_at[column] = false
+        // Fewer rows make a state cheaper, so an epoch may end sooner than was reckoned.
+        let is_cheaper = has_died && table.columns[column].kind == .Number && (!table.columns[column].has_epoch || table.columns[column].epoch.cost != 0)
+        if was_dirty || hour >= table.next_close[column] || is_cheaper { table.settle_column(column, hour, live, rows, mut out)? }
+        soonest = std.num.min(soonest, table.next_close[column])
+    }
+    table.next_settle = soonest
+}
+
+priv fn StateTable.settle_column(mut table: StateTable, column: u64, hour: i32, live: u64, rows: u64, mut out: Vec<Waiting>) fails { record.file.Refused } {
+    if table.columns[column].settle(hour, live, rows)? is .Some(piece) { out.push(Waiting.of(table.index, column.to_u32(), piece)) }
+    table.next_close[column] = table.columns[column].next_close(live)
+}
+
+/// Hands over everything that the file doesn't hold yet. `ends` says that the run ends at `hour`.
+fn StateTable.commit(mut table: StateTable, hour: i32, ends: bool, mut out: Vec<Waiting>) fails { NotWritten } {
+    for column in 0..table.columns.len() {
+        let piece = table.columns[column].hand_over(hour, ends) catch { why => fail .Held(why) }
+        if piece is .Some(held) { out.push(Waiting.of(table.index, column.to_u32(), held)) }
+    }
+}
+
+/// Hands over the keys that the file doesn't hold yet, in blocks that end at every 16,384th row.
+fn StateTable.flush_keys(mut table: StateTable, mut out: Vec<Waiting>) fails { NotWritten } {
+    while table.flushed < table.keys.len() {
+        let from = table.flushed
+        let to = std.num.min((from / KEY_ROWS + 1) * KEY_ROWS, table.keys.len())
+        let raw = table.keys.encode(from, to) catch { why => fail .Held(why) }
+        out.push(Waiting { table: table.index, place: .Keys { first: from.to_u32(), count: (to - from).to_u32() }, raw })
+        table.flushed = to
+    }
+}
+
+/// How much one column may keep waiting before it is written without a commit.
+const MOST_WAITING: u64 = 4_194_304
+
+/// Hands over what takes much memory: long runs of changes, and keys once a whole block of them waits.
+fn StateTable.flush_long(mut table: StateTable, hour: i32, mut out: Vec<Waiting>) fails { NotWritten } {
+    for column in 0..table.columns.len() {
+        if table.columns[column].unsaved() < MOST_WAITING { continue }
+        let piece = table.columns[column].commit(hour) catch { why => fail .Held(why) }
+        if piece is .Some(held) { out.push(Waiting.of(table.index, column.to_u32(), held)) }
+    }
+    if table.keys.len() - table.flushed >= KEY_ROWS { table.flush_keys(mut out)? }
+}
+
+/// Packs what nobody touched since `hour`.
+fn StateTable.rest(mut table: StateTable, hour: i32) fails { NotWritten } {
+    table.keys.rest()
+    for column in mut table.columns { column.rest(hour) catch { why => fail .Held(why) } }
+}
+
+/// The bytes that a table or a writer holds: keys, cells that lie open, packed cells, and what waits to be written.
+@derive(Copy)
+pub struct Held {
+    pub keys: u64
+    pub open: u64
+    pub packed: u64
+    pub waiting: u64
+}
+
+pub fn Held.total(held: Held) -> u64 { held.keys + held.open + held.packed + held.waiting }
+
+fn StateTable.held(table: StateTable) -> Held {
+    let held = Held { keys: table.keys.size(), open: 0, packed: 0, waiting: 0 }
+    for column in table.columns {
+        for chunk in column.open { held.open += chunk.size() }
+        for chunk in column.chunks { held.packed += chunk.packed.len() + 64 }
+        held.waiting += column.unsaved()
+    }
+    held
+}
+
+/// Hands over what one column keeps waiting, without a commit.
+fn StateTable.flush_column(mut table: StateTable, column: u64, hour: i32, mut out: Vec<Waiting>) fails { NotWritten } {
+    let piece = table.columns[column].commit(hour) catch { why => fail .Held(why) }
+    if piece is .Some(held) { out.push(Waiting.of(table.index, column.to_u32(), held)) }
+}
+
+/// The declaration of a table: its columns with their fields, kinds and classes.
+pub fn table_of(table: record.file.TableId, shape: record.file.Shape, columns: [(record.file.Field, record.file.ColumnKind, u8)]) -> record.file.TableDirectory {
+    record.file.TableDirectory {
+        table, shape, spatial: false, refresh: .Hourly, truncatable: false, capture: .Full, owner: .None, keys: 0, key_blocks: [], standings: []
+        columns: [record.file.ColumnDirectory { field, kind, class, coding: .Compact, years: [], recent: record.file.EpochList.new(), held: [] } for (field, kind, class) in columns]
+        log_blocks: [], amendments: []
+    }
+}
