@@ -647,7 +647,8 @@ priv fn Flights.draw_areas(mut flights: Flights, given: FlightGiven, models: Mod
                 actors[0] = flights.flying(models, mut choices, holds, mut rooms, draw.attacker, start)?
                 if draw.defender is .Some(other) {
                     let against = rooms.wings[other.to_u64()]
-                    match move rooms.start(given, fleet, against.base, place)? {
+                    let begins = rooms.start(given, fleet, against.base, place)?
+                    match move begins {
                         .Ok(at) => { actors[1] = flights.flying(models, mut choices, holds, mut rooms, other, at)? }
                         .Err(why) => flights.told.push("wing ${against.id} has no take-off point: $why")
                     }
@@ -690,6 +691,9 @@ priv fn Flights.put_scene(mut flights: Flights, basis: map.world.Basis, scene: u
     flights.sorties.push(Sortie { scene, mission, area, province, origin, yaw, phase, actors, impact })
 }
 
+/// A wing that trains over a region, by its place in its country's pool.
+@derive(Copy, Eq, Ord)
+priv struct Trainee { area: u32, pool: u32, id: u64, row: u64, base: u32 }
 /// A wing that trains, its base, and in which scenes it is seen.
 @derive(Copy)
 priv struct TrainingDraw { area: u32, row: u64, base: u32, formation: u8, count: u64 }
@@ -697,8 +701,7 @@ priv struct TrainingDraw { area: u32, row: u64, base: u32, formation: u8, count:
 /// Wings that train over their own bases, in regions where nobody else is seen (Rust: `training_draws`).
 priv fn Flights.draw_training(mut flights: Flights, given: FlightGiven, models: Modelling, book: BaseBook, fleet: FleetTables, wings: WingCells, place: (u32, u32) -> Option<[f32; 3]>, mut choices: map.units.Choices, holds: (u64, [content.parser.Item]) -> Result<bool, str>, mut rooms: FlightRooms, gate: TrainingGate, mut trained: std.BTreeMap<u32, [u64; 2]>) needs { map.layers.run.Building } fails { map.hour.Withheld } {
     let .Ok(rules) = given.aircraft.rules else { return }
-    // By region and the wing's place in its country's pool: the wing's number and row, and its base.
-    let there: Vec<(u32, u32, u64, u64, u32)> = []
+    let there: Vec<Trainee> = []
     let unresolved: u64 = 0
     let training: Vec<(u64, u64)> = []
     for at in wings.table.there(mut rooms.rows) {
@@ -716,15 +719,15 @@ priv fn Flights.draw_training(mut flights: Flights, given: FlightGiven, models: 
         }
         let .Ok(province) = answer else { continue }
         let area = if province.to_u64() < given.aircraft.area_of.len() { given.aircraft.area_of[province.to_u64()] } else { 0u32 }
-        if area != 0 { there.push((area, number_of(wings.pool, row).to_u32(), id, row, base ?? 0)) }
+        if area != 0 { there.push(Trainee { area, pool: number_of(wings.pool, row).to_u32(), id, row, base: base ?? 0 }) }
     }
     there.sort()
     let (unknown, undecided, uncertain, first): (u64, u64, u64, u64) = (0, 0, 0, 0)
     let drawn: Vec<TrainingDraw> = []
     while first < there.len() {
-        let area = there[first].0
+        let area = there[first].area
         let begin = first
-        while first < there.len() && there[first].0 == area { first += 1 }
+        while first < there.len() && there[first].area == area { first += 1 }
         let count = first - begin
         if gate.grouped.contains(area) { continue }
         if !gate.is_known {
@@ -741,16 +744,16 @@ priv fn Flights.draw_training(mut flights: Flights, given: FlightGiven, models: 
         let counts = trained.get_cloned(area) ?? [0, 0]
         while !left.is_empty() {
             let own = there[draw_out(mut left, mut random).to_u64()]
-            let planes = number_of(wings.planes, own.3).to_i32()
+            let planes = number_of(wings.planes, own.row).to_i32()
             if planes > MOST_PLANES {
-                flights.told.push("training wing ${own.2} omitted: $planes planes are more than a wing can have")
+                flights.told.push("training wing ${own.id} omitted: $planes planes are more than a wing can have")
                 continue
             }
             let .Some((formation, batches)) = rules.training.batches(rules.training.sizing.units(planes)) else { break }
             let kind: u64 = if formation == 3 { 1 } else { 0 }
             if counts[kind] >= rules.training.sizing.limit { break }
             counts[kind] = counts[kind] + batches
-            drawn.push(TrainingDraw { area, row: own.3, base: own.4, formation, count: batches })
+            drawn.push(TrainingDraw { area, row: own.row, base: own.base, formation, count: batches })
         }
     }
     if unknown != 0 { flights.told.push("$unknown training wings omitted: the participant arrays that decide their regions' training gate are unknown") }
