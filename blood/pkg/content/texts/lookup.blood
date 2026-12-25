@@ -1,0 +1,19 @@
+/// The game's texts for the parts that only look them up and don't know where they come from.
+namespace content.texts.localisation
+
+/// Each of these calls the function of the same name that the texts have of their own.
+impl game.values.localisation.Lookup for Localisation {
+    fn defines(texts: Localisation, key: str) -> bool { Localisation.defines(texts, key) }
+    fn withheld(texts: Localisation, key: str) -> Option<str> { if Localisation.withheld(texts, key) is .Some(why) { .Some(why.to_owned()) } else { .None } }
+    fn is_empty(texts: Localisation) -> bool { Localisation.is_empty(texts) }
+    fn localise(texts: Localisation, key: [u8]) -> str fails { game.Refused } { Localisation.localise(texts, key) catch { refused => fail game.Refused { why: refused.why() } } }
+    fn localise_texts(texts: Localisation, key: [u8], arguments: [game.values.localisation.Argument], deferred: [str]) -> game.values.localisation.Filled {
+        let given: Vec<(str, Argument)> = []
+        for argument in arguments { given.push((argument.name.clone(), .Text(argument.text.clone()))) }
+        match texts.localise_with_deferred(key, given, deferred) {
+            .Told(.Ok(text)) => .Done(text)
+            .Told(.Err(refused)) => .Refused(refused.why())
+            .Needs(place) => .Deferred(place)
+        }
+    }
+}

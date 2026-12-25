@@ -1,0 +1,42 @@
+# From here on hour by hour, from the hour in which a day begins.
+writers PowerLedger
+run 1 117
+hour
+Countries 9 canonical_slot=3 tag="GER"
+CountryLinks 9 canonical_slot=3
+PoliticsCaptureCoverage 9 epoch=1 since_hour=100 through_hour=117 streams=15
+hour
+PoliticsCaptureCoverage 9 epoch=1 since_hour=100 through_hour=118 streams=15
+hour
+PoliticsCaptureCoverage 9 epoch=1 since_hour=100 through_hour=119 streams=15
+hour  # the day's costs before its row
+PoliticsCaptureCoverage 9 epoch=1 since_hour=100 through_hour=120 streams=15
+CountryPowerDailyCosts 9@32+0 epoch=1 day_hour=120 pp_sequence=10 component=0 cost_raw=40 cause=3 site=1 identity=[b1 08 00 01 07 00 00]
+CountryPowerDailyCosts 9@32+1 epoch=1 day_hour=120 pp_sequence=10 component=0 cost_raw=20 cause=3 site=1 identity=[a5 08 00 02 61 62 00 00]
+hour  # now the row that explains them
+PoliticsCaptureCoverage 9 epoch=1 since_hour=100 through_hour=121 streams=15
+CountryPowerChanges 9@64+10 epoch=1 hour=120 currency=0 operation=0 cause=1 site=1 requested_delta_raw=100 realized_delta_raw=100 balance_before_raw=0 identity=[a1 08 00 00 00]
+CountryPowerDaily 9 epoch=1 day_hour=120 pp_gross_gain_raw=300 pp_cost_raw=60 pp_net_gain_raw=240 pp_realized_delta_raw=240 pp_sequence=10
+CountryPowerDailyCosts 9@32+0 epoch=1 day_hour=120 pp_sequence=10 component=0 cost_raw=40 cause=3 site=1 identity=[b1 08 00 01 07 00 00]
+hour  # another number leads to the holder; the first one goes to another slot, and its costs with it
+PoliticsCaptureCoverage 9 epoch=1 since_hour=100 through_hour=122 streams=15
+Countries 9 canonical_slot=6
+CountryLinks 9 canonical_slot=6
+hour
+PoliticsCaptureCoverage 9 epoch=1 since_hour=100 through_hour=123 streams=15
+CountryLinks 9 canonical_slot=3
+Countries 9 canonical_slot=3
+CountryPowerDailyCosts is unavailable "a test"
+hour
+PoliticsCaptureCoverage 9 epoch=1 since_hour=100 through_hour=124 streams=15
+CountryPowerDailyCosts is complete
+hour  # a zero among the costs, and the country's whole list goes
+PoliticsCaptureCoverage 9 epoch=1 since_hour=100 through_hour=125 streams=15
+CountryPowerDailyCosts 9@32+0 epoch=1 day_hour=120 pp_sequence=10 component=0 cost_raw=0 cause=3 site=1 identity=[b1 08 00 01 07 00 00]
+hour
+PoliticsCaptureCoverage 9 epoch=1 since_hour=100 through_hour=126 streams=15
+CountryPowerDailyCosts 9@32+1 gone
+CountryPowerDailyCosts 9@32+0 gone
+CountryPowerDaily 9 epoch=1 day_hour=120 pp_gross_gain_raw=300 pp_cost_raw=0 pp_net_gain_raw=300 pp_realized_delta_raw=300 pp_sequence=10
+hour
+PoliticsCaptureCoverage 9 epoch=1 since_hour=100 through_hour=127 streams=15

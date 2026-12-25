@@ -1,0 +1,118 @@
+/// Which country a number means. The game gives a country another number when it is made anew, and several numbers can lead
+/// to the same place of its list of countries, its slot.
+namespace derived.kit
+
+const COUNTRY_SLOT: u64 = 0
+const LINK_SLOT: u64 = 0
+
+/// Out of CountryLinks and Countries. Read it anew when `countries_moved` says so.
+@derive(Default)
+pub struct Countries {
+    links: Map<u32, u32>
+    /// The slots of the countries that there are.
+    slots: Set<u32>
+    /// Of each slot the countries whose own number leads to it, rising.
+    holders: Map<u32, Vec<u32>>
+    /// Of each slot all numbers that lead to it, rising.
+    aliases: Map<u32, Vec<u32>>
+    nobody: Vec<u32>
+}
+
+pub fn countries_moved(hour: Hour) -> bool { hour.wrote(.CountryLinks, 1u64 << LINK_SLOT) || hour.wrote(.Countries, 1u64 << COUNTRY_SLOT) }
+
+pub fn Countries.read(hour: Hour) -> Countries {
+    let own = Countries.default()
+    let links = hour.table(.CountryLinks)
+    for slot in slots_of(links) {
+        let .Some(canonical) = number(links, slot, LINK_SLOT) else { continue }
+        let raw = links.key(slot).low_u64().to_u32()
+        let _ = own.links.put(raw, canonical.to_u32())
+        own.aliases.push_entry(canonical.to_u32(), raw)
+    }
+    let countries = hour.table(.Countries)
+    for slot in slots_of(countries) {
+        let .Some(canonical) = number(countries, slot, COUNTRY_SLOT) else { continue }
+        let raw = countries.key(slot).low_u64().to_u32()
+        let _ = own.slots.insert(canonical.to_u32())
+        if own.links.lookup(raw) == .Some(canonical.to_u32()) { own.holders.push_entry(canonical.to_u32(), raw) }
+    }
+    own.aliases.for_each_mut { _, mut list => list.sort_unstable() }
+    own.holders.for_each_mut { _, mut list => list.sort_unstable() }
+    own
+}
+
+/// The slot that a number leads to. 0 is no country.
+pub fn Countries.slot(own: Countries, raw: u32) -> Option<u32> { if raw == 0 { .None } else { own.links.lookup(raw) } }
+
+/// Whether a country holds the slot, by its row in Countries.
+pub fn Countries.has_slot(own: Countries, slot: u32) -> bool { own.slots.contains(slot) }
+
+/// The slots of all countries that there are, rising.
+pub fn Countries.every_slot(own: Countries) -> Vec<u32> {
+    let slots = own.slots.items_view().to_vec()
+    slots.sort_unstable()
+    slots
+}
+
+/// All numbers that lead to the slot, rising.
+pub fn Countries.aliases(own: Countries, slot: u32) -> [u32] from { own } { if own.aliases.index_of_opt(slot) is .Some(at) { own.aliases.values_view()[at].view_of() } else { own.nobody.view_of() } }
+
+/// The countries whose own number leads to the slot, rising.
+pub fn Countries.holders(own: Countries, slot: u32) -> [u32] from { own } { if own.holders.index_of_opt(slot) is .Some(at) { own.holders.values_view()[at].view_of() } else { own.nobody.view_of() } }
+
+/// The country that holds the slot: the one with the lowest number.
+pub fn Countries.holder(own: Countries, slot: u32) -> Option<u32> {
+    let held = own.holders(slot)
+    if held.len() == 0 { .None } else { .Some(held[0]) }
+}
+
+/// The country that a number means: the one that holds its slot.
+pub fn Countries.country(own: Countries, raw: u32) -> Option<u32> { if own.slot(raw) is .Some(slot) { own.holder(slot) } else { .None } }
+
+/// The slots that some country holds, rising.
+pub fn Countries.held_slots(own: Countries) -> Vec<u32> {
+    let slots = own.holders.keys_view().to_vec()
+    slots.sort_unstable()
+    slots
+}
+
+/// The same question put to CountryLinks and TagHolders, which also knows countries that are gone.
+@derive(Default)
+pub struct TagHolders {
+    links: Map<u32, u32>
+    holders: Map<u32, u32>
+}
+
+pub fn tag_holders_moved(hour: Hour) -> bool { hour.wrote(.CountryLinks, 1u64 << LINK_SLOT) || hour.wrote(.TagHolders, EVERY_COLUMN) }
+
+pub fn TagHolders.read(hour: Hour) -> TagHolders {
+    let own = TagHolders.default()
+    let links = hour.table(.CountryLinks)
+    for slot in slots_of(links) { if number(links, slot, LINK_SLOT) is .Some(canonical) { let _ = own.links.put(links.key(slot).low_u64().to_u32(), canonical.to_u32()) } }
+    let rows = hour.table(.TagHolders)
+    for at in slots_of(rows) {
+        let key = rows.key(at)
+        let (tag, slot, id) = ((key.high_u64() >> 32).to_u32(), (key.low_u64() >> 32).to_u32(), key.low_u64().to_u32())
+        if tag == record.tables.derived.TagHolderRow.UNKNOWN || slot == record.tables.derived.TagHolderRow.NONE { continue }
+        if own.holders.lookup(slot) is .Some(held) && held <= id { continue }
+        let _ = own.holders.put(slot, id)
+    }
+    own
+}
+
+/// The slot that a number leads to, and the country with the lowest number of those that ever held it.
+pub fn TagHolders.of(own: TagHolders, raw: u32) -> Option<(u32, u32)> {
+    if raw == 0 { return .None }
+    let .Some(slot) = own.links.lookup(raw) else { return .None }
+    let .Some(id) = own.holders.lookup(slot) else { return .None }
+    .Some((slot, id))
+}
+
+/// The same for a key that has 24 bits for each of the two. A country that nobody knows is NONE in both.
+pub fn TagHolders.side(own: TagHolders, raw: u32) -> (u32, u32) fails { record.Invalid } {
+    let (slot, id) = own.of(raw) ?? (record.tables.derived.TagHolderRow.NONE, record.tables.derived.TagHolderRow.NONE)
+    if !record.tables.derived.fits_key_field(slot) || !record.tables.derived.fits_key_field(id) {
+        fail record.Invalid { why: "Country slot $slot or id $id is past the 24 bits a derived table's key holds" }
+    }
+    (slot, id)
+}

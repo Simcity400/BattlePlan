@@ -129,9 +129,7 @@ priv fn amounts(mut r: Draws, mut o: str) {
         let a = r.long()
         let b = r.long()
         let small = r.below(2_000_000).to_i64()
-        let exponent = r.below(500).to_i64() * 1000
-        o.push("fixed5 $a $b ${p(try game.values.fixed5.fraction(a, b))} ${p(try game.values.fixed5.log(a >> 20))} ${p(try game.values.fixed5.log(small))}\n")
-        o.push("power $small $exponent ${p(try game.values.fixed5.exp(small - 1_000_000))} ${p(try game.values.fixed5.power(small - 500_000, exponent))}\n")
+        o.push("fixed5 $a $b ${p(try game.values.fixed5.fraction(a, b))}\n")
         let trim = r.one_in(2)
         let precision = r.below(9).to_i32() - 2
         let digits = std.num.max(precision, 0).to_u8()

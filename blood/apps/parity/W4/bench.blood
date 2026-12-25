@@ -1,0 +1,158 @@
+/// What a frame of a drag, of a zoom, of the pointer and of an hour that comes costs: the twin of bench.rs, which does the same with the
+/// Rust app. Every line says how long one build of the whole widget took in the middle of all, and how often it asked for memory.
+namespace parity.w4
+
+priv const BEGIN: i32 = 60759371
+/// How many hours are shown.
+priv const REACH: i32 = 8760
+priv fn whole_figure(units: i64) -> value.Value<value.number.Fixed> { .Known(value.number.Fixed.integer(units)) }
+priv fn plain_words(text: str) -> value.Value<value.Text> { value.text_or(.Some(text.clone()), value.Reason.of("no name")) }
+/// A chart of `lines` lines with a reading every `every` hours. `falls`: every fourth reading is nothing.
+priv struct Shape { name: str, form: widget.chart.Form, lines: u64, every: i32, log: bool = false, falls: bool = false }
+priv fn bench_chart(s: Shape, hours: i32) -> widget.chart.TimeChart {
+    let lines: Vec<widget.chart.DraftLine> = []
+    for i in 0..s.lines {
+        let readings: Vec<(i32, value.Value<value.number.Fixed>)> = []
+        let (at, k): (i32, i64) = (0, i.to_i64() * 7919)
+        while at <= hours {
+            k = (k * 1103515245 + 12345) % 2147483648
+            readings.push((BEGIN + at, whole_figure(if s.falls && k % 4 == 0 { 0 } else { 100 + i.to_i64() * 10 + k % 900 })))
+            at += s.every
+        }
+        lines.push(widget.chart.DraftLine { line: widget.chart.ChartLine { key: value.RowKey.of("C$i"), name: plain_words("Country $i"), paint: .Series((i % 9).to_u8()) }, readings })
+    }
+    let spec = widget.chart.ChartSpec { form: s.form, measure: "Losses", format: .Integer, log: s.log }
+    match (try widget.chart.TimeChart.of(widget.chart.ChartDraft { origin: BEGIN, hour: BEGIN + hours, spec, lines }, draw.marks.Stamp { bits: 1 })) { .Ok(own) => own, .Err(refused) => { assert refused.why == ""; bench_chart(s, hours) } }
+}
+priv fn empty_shown(width: f32, height: f32, family: Family) -> Shown {
+    let subject = value.body.Subject { subject: "x", things: "y", loading_label: .None, pinned: false }
+    Shown { w: widget.core.Widget.new(), given: widget.core.WidgetGiven { frame: widget.core.Frame { title: "Title" }, body: .Picture, subject, width, height, fades_in_play: family is .Timelines }, hour: 0, models: 0, click: .None, under: .None, is_new: false, has_model: false, drilling: widget.core.Drilling.rooted([]), chart: ChartHeld { given: .None, laid: .None, state: widget.chart.ChartState {} }, timeline: TimelineHeld { given: .None, laid: .None, state: widget.timeline.TimelineState {} } }
+}
+priv struct Took { all: Vec<u64> = [], allocs: Vec<u64> = [] }
+priv fn middle_of(xs: Vec<u64>) -> u64 { let own = xs.clone(); own.sort(); own[own.len() / 2] }
+priv fn timed(mut s: Shown, family: Family, mut took: Took, cx: widget.core.Cx, design: draw.style.Design) needs { draw.text.Plain, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
+    let before = std.perf.heap_allocs()
+    let begun = std.perf.now_ns()
+    let _ = renew(mut s, family, SOFT, cx, design)
+    took.all.push(std.perf.now_ns() - begun)
+    took.allocs.push(std.perf.heap_allocs() - before)
+}
+/// `marks`: how many are in the picture at the end.
+priv fn say_took(name: str, what: str, took: Took, marks: u64, mut out: str) {
+    let ns = middle_of(took.all)
+    out.push("$name $what: ${took.all.len()} builds, all ${ns / 1000}.${ns / 100 % 10} us, allocs ${middle_of(took.allocs)}, marks $marks\n")
+}
+priv fn show_hours(mut s: Shown, from: i32, until: i32) { s.chart.state.zoom = .Some(.Window(BEGIN + from, BEGIN + until)) }
+/// One step of what a user does. `from`: where the hours that are shown began.
+priv fn do_step(mut s: Shown, shape: Shape, what: str, step: i32, from: i32) {
+    match what {
+        "later" => show_hours(mut s, from + step * (REACH / 200), from + step * (REACH / 200) + REACH)
+        "earlier" => show_hours(mut s, from - step * (REACH / 200), from - step * (REACH / 200) + REACH)
+        "zoom" => show_hours(mut s, from - step * 20, from + REACH + step * 20)
+        "far" => { let at = ((step - 1) * 7919 * 13) % (HOURS - REACH); show_hours(mut s, at, at + REACH) }
+        "pointer" => {
+            s.chart.state.over = .Some(.Plot)
+            s.chart.state.hover = .Some(BEGIN + from + 1000 + step * 7)
+            s.chart.state.at = .Some(draw.marks.Point { x: 300.0 + step.to_f32(), y: 400.0 })
+        }
+        _ => {
+            let next = bench_chart(shape, HOURS + step)
+            s.hour = next.hour()
+            s.chart.given = .Some(widget.chart.ChartGiven { now: next, stamp: draw.marks.Stamp { bits: 1 + step.to_u64() } })
+            show_hours(mut s, HOURS - REACH, HOURS + step)
+        }
+    }
+}
+priv const HOURS: i32 = 105_000
+/// `only`: nothing but this step.
+priv fn bench_one(shape: Shape, only: str, mut out: str, cx: widget.core.Cx, design: draw.style.Design) needs { draw.text.Plain, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
+    let s = empty_shown(1600.0, 900.0, .Charts)
+    let now = bench_chart(shape, HOURS)
+    s.hour = now.hour()
+    s.chart.given = .Some(widget.chart.ChartGiven { now, stamp: draw.marks.Stamp { bits: 1 } })
+    let first = Took {}
+    show_hours(mut s, HOURS / 2, HOURS / 2 + REACH)
+    timed(mut s, .Charts, mut first, cx, design)
+    say_took(shape.name, "first", first, s.w.kept.sheet.mark_count(), mut out)
+    for own in [("later", 160i32), ("earlier", 160i32), ("zoom", 160i32), ("far", 20i32), ("pointer", 60i32), ("hour", 23i32)] {
+        let (what, count) = own
+        if only != "" && only != what || what == "hour" && shape.lines > 50 { continue }
+        let from = if what == "hour" { HOURS - REACH } else { HOURS / 2 }
+        s.chart.state = widget.chart.ChartState {}
+        show_hours(mut s, from, from + REACH)
+        timed(mut s, .Charts, mut first, cx, design)
+        let (took, quiet) = (Took {}, Took {})
+        // Alone it is done ten times over, for a profiler.
+        for turn in 0..(if only == what && what != "hour" { count * 10 } else { count }) {
+            let step = turn % count + 1
+            do_step(mut s, shape, what, step, from)
+            // A reading comes once a day. In the hours after it the ends of the lines still move, then they are level.
+            if what == "hour" && step > 8 { timed(mut s, .Charts, mut quiet, cx, design) } else { timed(mut s, .Charts, mut took, cx, design) }
+        }
+        say_took(shape.name, what, took, s.w.kept.sheet.mark_count(), mut out)
+        if what == "hour" { say_took(shape.name, "quiet hour", quiet, s.w.kept.sheet.mark_count(), mut out) }
+    }
+}
+priv fn bench(which: str, only: str, mut out: str, cx: widget.core.Cx, design: draw.style.Design) needs { draw.text.Plain, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
+    let all: Vec<Shape> = [
+        Shape { name: "lines12", form: .Lines, lines: 12, every: 24 }
+        Shape { name: "lines450", form: .Lines, lines: 450, every: 24 }
+        Shape { name: "sparse450", form: .Lines, lines: 450, every: 5000 }
+        Shape { name: "log12", form: .Lines, lines: 12, every: 24, log: true }
+        Shape { name: "falls12", form: .Lines, lines: 12, every: 24, log: true, falls: true }
+        Shape { name: "log450", form: .Lines, lines: 450, every: 24, log: true }
+        Shape { name: "stack8", form: .Stacked, lines: 8, every: 24 }
+        Shape { name: "stack450", form: .Stacked, lines: 450, every: 24 }
+        Shape { name: "share8", form: .Share, lines: 8, every: 24 }
+    ]
+    for shape in all { if shape.name == which { bench_one(shape, only, mut out, cx, design) } }
+    if which == "lanes450" { bench_lanes(which, 450, only, mut out, cx, design) }
+    if which == "lanes20" { bench_lanes(which, 20, only, mut out, cx, design) }
+}
+/// Lanes with 200 bars each over twelve years, and a gap.
+priv fn bench_timeline(count: i32, hours: i32) -> widget.timeline.Timeline {
+    let lanes: Vec<widget.timeline.Lane> = [widget.timeline.Lane { key: value.RowKey.of("war $i"), name: plain_words("War $i"), blank: .Some(plain_words("Peace")) } for i in 0..count]
+    let runs: Vec<widget.timeline.Run> = []
+    for i in 0..count { for k in 0..200i32 { runs.push(widget.timeline.Run { lane: value.RowKey.of("war $i"), id: "run $k", start: BEGIN + k * 500 + i, end: .Some(BEGIN + k * 500 + i + 400), label: .Some(plain_words("run $k")) }) } }
+    let gaps: Vec<widget.chart.DarkSpan> = [widget.chart.DarkSpan { first: BEGIN + 60_000, last: .Some(BEGIN + 60_100), kind: .Gap, reason: value.Reason.of("off") }]
+    match (try widget.timeline.Timeline.of(BEGIN + hours, widget.timeline.TimelineSpec { first: BEGIN, gaps }, move lanes, runs)) { .Ok(own) => own, .Err(refused) => { assert refused.why == ""; bench_timeline(count, hours) } }
+}
+priv fn show_span(mut s: Shown, span: i32, end: i32) { s.timeline.state.zoom = .Some(widget.timeline.TimelineZoom { span, end: .Some(BEGIN + end) }) }
+priv fn bench_lanes(name: str, count: i32, only: str, mut out: str, cx: widget.core.Cx, design: draw.style.Design) needs { draw.text.Plain, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
+    let s = empty_shown(1600.0, 900.0, .Timelines)
+    let now = bench_timeline(count, HOURS)
+    s.hour = now.hour
+    s.timeline.given = .Some(widget.timeline.TimelineGiven { now, stamp: draw.marks.Stamp { bits: 1 } })
+    let first = Took {}
+    show_span(mut s, 9000, 62_000)
+    timed(mut s, .Timelines, mut first, cx, design)
+    say_took(name, "first", first, s.w.kept.sheet.mark_count(), mut out)
+    for own in [("drag", 60i32), ("blank", 60i32), ("gap", 60i32), ("zoom", 60i32), ("far", 60i32), ("hour", 12i32)] {
+        let (what, steps) = own
+        if only != "" && only != what { continue }
+        s.w.list.hover = .None
+        // On a blank or on the gap of a lane that is seen.
+        if s.timeline.given is .Some(given) {
+            if what == "blank" { s.w.list.hover = .Some(given.now.key(.Blank(5, BEGIN + 80 * 500 + 5 + 401))) }
+            if what == "gap" { s.w.list.hover = .Some(given.now.key(.Gap(5, BEGIN + 60_000))) }
+        }
+        show_span(mut s, 9000, if what == "hour" { HOURS } else { 62_000 })
+        timed(mut s, .Timelines, mut first, cx, design)
+        let took = Took {}
+        for step in 1..steps + 1 {
+            match what {
+                "zoom" => show_span(mut s, 9000 + 20 * step, 62_000 + step * 10)
+                "far" => show_span(mut s, 9000, 9000 + (step * 7919 * 13) % (HOURS - 9000))
+                "hour" => {
+                    let next = bench_timeline(count, HOURS + step)
+                    s.hour = next.hour
+                    s.timeline.given = .Some(widget.timeline.TimelineGiven { now: next, stamp: draw.marks.Stamp { bits: 1 + step.to_u64() } })
+                    s.timeline.state.zoom = .Some(widget.timeline.TimelineZoom { span: 9000, end: .None })
+                }
+                _ => show_span(mut s, 9000, 62_000 + step * 40)
+            }
+            timed(mut s, .Timelines, mut took, cx, design)
+        }
+        say_took(name, what, took, s.w.kept.sheet.mark_count(), mut out)
+    }
+}

@@ -1,0 +1,170 @@
+/// How somebody wants a table to look: which columns, in which order and how wide, bars, rank changes and density.
+namespace widget.table
+
+/// Nothing chosen of a part leaves it to the view. `width` in pixels.
+@derive(Copy, Eq, Default)
+pub struct ColumnChoice { pub shown: Option<bool> = .None, pub names: Option<bool> = .None, pub width: Option<u16> = .None }
+/// What the page of the table chooses for all of its tables.
+@derive(Copy, Eq, Default)
+pub struct Inherited { pub density: Option<draw.style.Density> = .None, pub bars: Option<BarsMode> = .None, pub rank: Option<bool> = .None }
+/// `rank`: whether arrows show who went up or down. `order`: the keys of the columns, or empty for the order of the view.
+/// `columns`: by their keys, in the order of these. `is_opened`: the table has the whole page.
+@derive(Eq, Default)
+pub struct Choices { pub density: Option<draw.style.Density> = .None, pub bars: Option<BarsMode> = .None, pub rank: Option<bool> = .None, pub order: Vec<str> = [], pub columns: Vec<(str, ColumnChoice)> = [], pub inherited: Inherited = Inherited {}, pub is_opened: bool = false }
+
+pub fn Choices.density_of(choices: Choices, model: Model) -> draw.style.Density { choices.density ?? choices.default_density(model) }
+pub fn Choices.default_density(choices: Choices, model: Model) -> draw.style.Density { choices.inherited.density ?? model.spec.density }
+pub fn Choices.bars_of(choices: Choices, model: Model) -> BarsMode { choices.bars ?? choices.default_bars(model) }
+pub fn Choices.default_bars(choices: Choices, model: Model) -> BarsMode { choices.inherited.bars ?? model.spec.bars }
+pub fn Choices.ranks_of(choices: Choices, model: Model) -> Ranks { ranks_by(if choices.rank is .Some(_) { choices.rank } else { choices.inherited.rank }, model) }
+pub fn Choices.default_ranks(choices: Choices, model: Model) -> Ranks { ranks_by(choices.inherited.rank, model) }
+priv fn ranks_by(chosen: Option<bool>, model: Model) -> Ranks {
+    if model.spec.ranks is .Off { return .Off }
+    if chosen is .Some(is_marked) { if is_marked { .Markers } else { .On } } else { model.spec.ranks }
+}
+
+pub fn Choices.column(choices: Choices, key: str) -> ColumnChoice {
+    for own in choices.columns { if own.0 == key { return own.1 } }
+    ColumnChoice {}
+}
+pub fn Choices.width(choices: Choices, key: str) -> Option<f32> { if choices.column(key).width is .Some(width) { .Some(width.to_f32()) } else { .None } }
+pub fn Choices.has_widths(choices: Choices) -> bool { choices.columns.any({ own => own.1.width is .Some(_) }) }
+/// The same with this for one column.
+pub fn Choices.with_column(choices: Choices, key: str, choice: ColumnChoice) -> Choices {
+    let out = choices.clone()
+    out.columns.retain({ own => own.0 != key })
+    if choice != (ColumnChoice {}) {
+        out.columns.push((key.clone(), choice))
+        out.columns.sort_by({ a, b => std.Ord.cmp(a.0, b.0) })
+    }
+    out
+}
+/// A column that a view shows only sometimes keeps the choice for both answers.
+pub fn Choices.shown_as(choices: Choices, key: str, is_shown: bool, is_optional: bool) -> Choices { choices.with_column(key, ColumnChoice { shown: if is_optional || !is_shown { .Some(is_shown) } else { .None }, ..choices.column(key) }) }
+/// Shown also where there is hardly room for it.
+pub fn Choices.kept_as(choices: Choices, key: str) -> Choices { choices.with_column(key, ColumnChoice { shown: .Some(true), ..choices.column(key) }) }
+pub fn Choices.named_as(choices: Choices, key: str, has_names: bool) -> Choices { choices.with_column(key, ColumnChoice { names: .Some(has_names), ..choices.column(key) }) }
+priv fn Choices.only(choices: Choices, is_width: bool) -> Vec<(str, ColumnChoice)> {
+    let out: Vec<(str, ColumnChoice)> = []
+    for own in choices.columns {
+        let kept = if is_width { ColumnChoice { width: own.1.width } } else { ColumnChoice { width: .None, ..own.1 } }
+        if kept != (ColumnChoice {}) { out.push((own.0.clone(), kept)) }
+    }
+    out
+}
+/// The columns as the view has them, only as wide as before.
+pub fn Choices.reset_order(choices: Choices) -> Choices { Choices { order: [], columns: choices.only(true), ..choices.clone() } }
+/// Every column as wide as it needs to be.
+pub fn Choices.fitted(choices: Choices) -> Choices { Choices { columns: choices.only(false), ..choices.clone() } }
+
+/// All columns that can be shown, from left to right.
+pub fn Choices.ordered(choices: Choices, model: Model) -> Vec<u64> {
+    let columns = [i for i in 0..model.columns.len() if !(model.columns[i].visibility is .Hidden)]
+    if choices.order.is_empty() { return columns }
+    let places: Vec<u64> = [choices.order.find_index({ key => key == column.key }) ?? std.u64.MAX for column in model.columns]
+    columns.sort_by({ a, b => if places[a] != places[b] { std.Ord.cmp(places[a], places[b]) } else { std.Ord.cmp(a, b) } })
+    columns
+}
+/// Whether a column is wanted; the first one always is.
+pub fn Choices.shows(choices: Choices, model: Model, column: u64, is_first: bool) -> bool {
+    let own = model.columns[column]
+    if is_first || !own.can_hide { return true }
+    choices.column(own.key).shown ?? (match own.visibility { .Always => true, .Expanded => choices.is_opened, .Manual | .Hidden => false })
+}
+pub fn Choices.visible(choices: Choices, model: Model) -> Vec<u64> {
+    let ordered = choices.ordered(model)
+    [ordered[i] for i in 0..ordered.len() if choices.shows(model, ordered[i], i == 0)]
+}
+/// Whether the flags of a column have their names beside them.
+pub fn Choices.names(choices: Choices, model: Model, column: u64) -> bool {
+    let own = model.columns[column]
+    choices.column(own.key).names ?? (own.names || choices.is_opened && own.kind is .Flags)
+}
+/// Whether somebody chose to see this column.
+pub fn Choices.keeps(choices: Choices, model: Model, column: u64) -> bool { model.columns[column].can_hide && choices.column(model.columns[column].key).shown == .Some(true) }
+
+/// A column in the menu. `is_locked`: it is always there. `is_optional`: the view shows it only sometimes. `names`: whether
+/// its flags have names, where that can be chosen. `is_cramped`: it is wanted but has no room; `is_none` and `is_unrecorded`:
+/// no row has a value in it.
+@derive(Eq)
+pub struct Arranged { pub key: str, pub label: str, pub is_shown: bool, pub is_locked: bool, pub is_optional: bool, pub names: Option<bool>, pub is_cramped: bool = false, pub is_none: bool = false, pub is_unrecorded: bool = false }
+pub fn Choices.arranged(choices: Choices, model: Model) -> Vec<Arranged> {
+    let country = country_column(model)
+    let ordered = choices.ordered(model)
+    let out: Vec<Arranged> = []
+    for i in 0..ordered.len() {
+        let own = model.columns[ordered[i]]
+        let is_locked = i == 0 || !own.can_hide
+        let has_names = own.kind is .Flags || own.kind is .Who && country == .Some(ordered[i])
+        out.push(Arranged { key: own.key.clone(), label: own.label.clone(), is_shown: choices.shows(model, ordered[i], i == 0), is_locked, is_optional: own.visibility.is_optional() && !is_locked, names: if has_names { .Some(choices.names(model, ordered[i])) } else { .None } })
+    }
+    out
+}
+priv fn column_keys(choices: Choices, model: Model) -> Vec<str> { [model.columns[column].key.clone() for column in choices.ordered(model)] }
+/// Whether other columns are shown, or in another order, than the view has them.
+pub fn Choices.changes_order(choices: Choices, model: Model) -> bool {
+    let base = Choices { is_opened: choices.is_opened }
+    if column_keys(choices, model) != column_keys(base, model) { return true }
+    let (own, usual) = (choices.arranged(model), base.arranged(model))
+    for i in 0..own.len() { if own[i].is_shown != usual[i].is_shown || own[i].names != usual[i].names { return true } }
+    false
+}
+
+/// What is kept of a table: `sort` by the key of a column.
+@derive(Eq, Default)
+pub struct Saved { pub choices: Choices = Choices {}, pub sort: Option<(str, value.Direction)> = .None }
+/// The menu of a table's columns and looks. `defaults`: density, bars and arrows when nothing is chosen. `is_ranked`: there is
+/// a rank to show changes of. `offers_bars`: some column can have bars. `counts`: how many rows each option would leave.
+@derive(Eq)
+pub struct Menu { pub saved: Saved, pub density: draw.style.Density, pub bars: BarsMode, pub rank: bool, pub defaults: (draw.style.Density, BarsMode, bool), pub is_ranked: bool, pub has_head: bool, pub offers_bars: bool, pub columns: Vec<Arranged>, pub has_widths: bool, pub changes_order: bool, pub counts: Vec<(str, u64)>, priv usual_order: Vec<str> }
+pub fn Menu.of(model: Model, move saved: Saved) -> Menu {
+    let choices = saved.choices.clone()
+    Menu {
+        saved
+        density: choices.density_of(model)
+        bars: choices.bars_of(model)
+        rank: choices.ranks_of(model) is .Markers
+        defaults: (choices.default_density(model), choices.default_bars(model), choices.default_ranks(model) is .Markers)
+        is_ranked: !(model.spec.ranks is .Off)
+        has_head: model.spec.has_head
+        offers_bars: model.columns.any({ column => column.has_bars && !(column.visibility is .Hidden) })
+        columns: choices.arranged(model)
+        has_widths: choices.has_widths()
+        changes_order: choices.changes_order(model)
+        counts: model.spec.counts.clone()
+        usual_order: column_keys(Choices {}, model)
+    }
+}
+pub fn Menu.with(menu: Menu, move choices: Choices) -> Saved { Saved { choices, sort: menu.saved.sort.clone() } }
+pub fn Menu.count(menu: Menu, option: str) -> Option<u64> {
+    for own in menu.counts { if own.0 == option { return .Some(own.1) } }
+    .None
+}
+/// The column so many places to the right, or to the left below 0.
+pub fn Menu.moved(menu: Menu, key: str, by: i64) -> Choices {
+    let .Some(at) = menu.columns.find_index({ column => column.key == key }) else { return menu.saved.choices.clone() }
+    menu.placed(key, std.num.max(at.to_i64() + by, 0).to_u64())
+}
+pub fn Menu.shown(menu: Menu, key: str, is_shown: bool) -> Choices { menu.saved.choices.shown_as(key, is_shown, menu.columns.any({ column => column.key == key && column.is_optional })) }
+/// The column at this place, but behind those that are always there at the left.
+pub fn Menu.placed(menu: Menu, key: str, to: u64) -> Choices {
+    let keys = [column.key.clone() for column in menu.columns]
+    let .Some(at) = keys.find_index({ own => own == key }) else { return menu.saved.choices.clone() }
+    let floor: u64 = 0
+    while floor < at && menu.columns[floor].is_locked { floor += 1 }
+    let own = keys.try_remove(at) ?? key.clone()
+    let _ = try keys.insert(std.num.min(std.num.max(to, floor), keys.len()), own)
+    Choices { order: if keys == menu.usual_order { [] } else { keys }, ..menu.saved.choices.clone() }
+}
+
+/// The tag of the country a row stands for, where its picture is the flag of that.
+pub fn country_tag(model: Model, row: u64, who: Who) -> Option<str> {
+    if model.rows[row].info.country is .Some(tag) && who.art is .Some(art) { if art.short == tag { return .Some(tag.clone()) } }
+    .None
+}
+/// The first column with names, if these are countries.
+pub fn country_column(model: Model) -> Option<u64> {
+    let .Some(at) = model.columns.find_index({ column => !(column.visibility is .Hidden) && column.kind is .Who }) else { return .None }
+    for row in 0..model.rows.len() { if model.rows[row].cells[at] is .Who(who) { if country_tag(model, row, who.view()) is .Some(_) { return .Some(at) } } }
+    .None
+}
