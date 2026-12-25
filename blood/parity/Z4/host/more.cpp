@@ -1088,7 +1088,7 @@ static void times() {
     check_game();
 }
 
-constexpr uint32_t COLD_WRITERS = 4, COLD_STORES = 24, COLD_WORDS = 1 << 25;
+constexpr uint32_t COLD_WRITERS = 4, COLD_STORES = 48, COLD_WORDS = 1 << 25, LONG_ENOUGH_TO_BE_READ = 2000;
 struct Cold {
     std::vector<uint64_t> words = std::vector<uint64_t>(COLD_WORDS);
     void store(uint64_t &seed) {
@@ -1131,16 +1131,19 @@ static std::atomic<uint64_t> flushes_asked;
 static decltype(&FlushProcessWriteBuffers) real_flush;
 static VOID WINAPI empty_flush() { flushes_asked++; }
 static void cold(bool is_empty) {
-    constexpr int HOURS = 1500;
+    const int hours = is_empty ? 6000 : 1500;
     Cold cold;
     uint32_t broken = is_empty ? 0 : broken_orders(cold);
     Recorder r(dll, folder);
-    if (is_empty) hold_the_attach(r, [&] { replace_import(r.module, "FlushProcessWriteBuffers", empty_flush, real_flush); });
+    Recorder::Lies without_a_reader;
+    without_a_reader.fault = "acquisition";
+    without_a_reader.ordinal = 2;
+    if (is_empty) hold_the_attach(r, [&] { replace_import(r.module, "FlushProcessWriteBuffers", empty_flush, real_flush); }, without_a_reader);
     check((is_empty ? r.wait_ready() : r.attach()) && r.reads(), is_empty ? "ready where a flush of the write buffers does nothing" : "ready");
     std::atomic<bool> stop{false};
     std::vector<std::thread> writers;
-    for (uint32_t t = 0; t < COLD_WRITERS; t++) writers.emplace_back([&, t] { for (uint64_t seed = t + 2; !stop;) { cold.store(seed); set_stock(t, 1, 200); } });
-    for (int i = 0; i < HOURS; i++) { quiet_hour(); for (ULONGLONG since = GetTickCount64(); r.look().unread && GetTickCount64() - since < 20;) SwitchToThread(); }
+    for (uint32_t t = 0; t < COLD_WRITERS; t++) writers.emplace_back([&, t] { for (uint64_t seed = t + 2; !stop;) { cold.store(seed); set_stock(t, 1, LONG_ENOUGH_TO_BE_READ); } });
+    for (int i = 0; i < hours; i++) { quiet_hour(); for (ULONGLONG since = GetTickCount64(); r.look().unread && GetTickCount64() - since < 20;) SwitchToThread(); }
     stop = true;
     for (auto &t : writers) t.join();
     r.settle_status();
@@ -1153,7 +1156,7 @@ static void cold(bool is_empty) {
     check_left(r, nullptr);
     Session s = read_recording(r.replay).sessions.at(0);
     Verdict v = judge(s);
-    check(v.torn == 0 && v.frames > HOURS / 2, "nobody whose stores still waited for memory was overlooked: %zu torn values in %zu frames", v.torn, v.frames);
+    check(v.torn == 0 && v.frames > (size_t)hours / 2, "nobody whose stores still waited for memory was overlooked: %zu torn values in %zu frames", v.torn, v.frames);
     check(v.stale + v.broken_hours == 0, "each value is that of its hour: %zu old, %zu of another", v.stale, v.broken_hours);
     check_game();
 }

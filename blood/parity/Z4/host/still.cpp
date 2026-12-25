@@ -222,9 +222,9 @@ static DWORD WINAPI waking_suspend(HANDLE thread) {
     }
     return real_suspend(thread);
 }
-void hold_the_attach(Recorder &r, const std::function<void()> &meanwhile) {
+void hold_the_attach(Recorder &r, const std::function<void()> &meanwhile, Recorder::Lies lies) {
     HANDLE lock = CreateFileW((r.replay + L"\\finalize.lock").c_str(), GENERIC_READ, 0, nullptr, OPEN_ALWAYS, 0, nullptr);
-    r.prepare({});
+    r.prepare(lies);
     r.inject();
     check(wait_until([&] { return has(r.file(L"progress"), " sites_located "); }), "attaching");
     meanwhile();

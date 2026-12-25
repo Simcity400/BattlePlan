@@ -247,7 +247,7 @@ CONTROLS = {
     "trusts-the-flush": ("cold-unfelt", "nobody whose stores still waited for memory was overlooked", "a flush that does nothing is taken for one that works", [
         ("native/gate.c", "        is_felt = times == FLUSHES;\n", "        is_felt = 1 + 0 * times;\n")]),
     "writers-dont-fence": ("cold-unfelt", "nobody whose stores still waited for memory was overlooked", "a writer finishes his stores only when he comes back from the gate", [
-        ("native/shells.c", "    if (depth == 0 && atomic_load_explicit(&core_fences, memory_order_relaxed)) atomic", "    if (inside == 0 && atomic_load_explicit(&core_fences, memory_order_relaxed)) atomic")]),
+        ("native/shells.c", "    if (depth == 0 && atomic_load_explicit(&core_fences, memory_order_relaxed)) atomic", "    if (depth == 0 && inside == 0 && atomic_load_explicit(&core_fences, memory_order_relaxed)) atomic")]),
     "fences-too-late": ("cold-unfelt", "nobody whose stores still waited for memory was overlooked", "a writer looks at the gate first and finishes his stores then", [
         ("native/shells.c", "    tell_inside(t, depth, deeper);\n    while (depth == 0 && atomic_load_explicit(&core_gate, memory_order_acquire)) {", "    u32 shut = depth == 0 && atomic_load_explicit(&core_gate, memory_order_acquire);\n    atomic_signal_fence(memory_order_seq_cst);\n    tell_inside(t, depth, deeper);\n    for (; shut; shut = atomic_load_explicit(&core_gate, memory_order_acquire)) {")]),
     "takes-the-answer-the-wrong-way": ("cold-unfelt", "the collector has found that out", "a flush that is felt is taken for one that isn't, and the other way round", [
