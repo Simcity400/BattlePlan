@@ -4,7 +4,8 @@
     python blood/apps/parity/M4/wrong.py run COMMAND RUST.txt PROGRAM ARGUMENTS..   on the machine that has both programs' folder
 
 All stand in one program. The last letter of the text M4-BROKEN-IS-@ in it says which one counts, @ means none. `run` writes each letter of
-COMMAND into a copy (`plain` and `straits` need no Rust: any name does), asks the copy (PROGRAM COMMAND GAME USER CACHE ANSWER ARGUMENTS..) and says whether an answer to the named question differs from Rust's. The
+COMMAND into a copy (`plain`, `straits` and `walk` need no Rust: any name does; for `whole` RUST.txt is the output of `m4 whole`, and FORM in the
+environment names the file that the app's rebuild wrote), asks the copy (PROGRAM COMMAND GAME USER CACHE ANSWER ARGUMENTS..) and says whether an answer to the named question differs from Rust's. The
 answer of the copy before is deleted first: a copy that ends without one is told as NO ANSWER, which proves nothing.
 
 WRONG holds the file, the right text and the wrong one (W stands for the switch), the command that has to find it and the question in which it shows. ONLY in the environment names the letters of a run, for one with more hours.
@@ -16,8 +17,9 @@ import subprocess
 import sys
 
 MARK = b"M4-BROKEN-IS-@"
-W = "map.reads.is_wrong({})"
-ALONE = ("plain", "straits")
+W = "record.derive.engaged.is_wrong({})"
+ALONE = ("plain", "straits", "walk")
+MARKS = "../../record/derive/engaged/"
 
 WRONG = [
     ("fold.blood", "if province != 0 && !fold.reveal(given, province.to_u32(), 250) { return false }", "if province != 0 && !fold.reveal(given, province.to_u32(), if W { 230 } else { 250 }) { return false }", "sight", "provinces"),
@@ -47,6 +49,14 @@ WRONG = [
     ("routes/glide.blood", "let step = glides.delta * glides.units[at].current.speed(frame.speeds)", "let step = glides.delta * glides.units[at].current.speed(frame.speeds) * (if W { 1.5f32 } else { 1.0 })", "glides", "glides"),
     ("moves/straits.blood", "let next = track.partition_point({ own => own.hour <= at.hour })", "let next = track.partition_point({ own => own.hour <= at.hour - (if W { 1i32 } else { 0 }) })", "straits", "straits"),
     ("moves/sea.blood", "if wars.holds(a, b) { return true }", "if wars.holds(a, b) { return !W }", "straits", "straits"),
+    ("fold.blood", "let bits = ((cells.value(row) ?? 0) & wanted).to_u8()", "let bits = if W { 0u8 } else { ((cells.value(row) ?? 0) & wanted).to_u8() }", "walk", "walk"),
+    ("counters/orders.blood", "own.last_change([HAS_CHILD.column, ASSIGNED.column])", "own.last_change([HAS_CHILD.column, if W { HAS_CHILD.column } else { ASSIGNED.column }])", "walk", "walk"),
+    (MARKS + "following.blood", "if writer.last.is_none() {", "if writer.last.is_none() && !W {", "whole", "late"),
+    (MARKS + "following.blood", ".NavalCombatDetails | .NavalCombatParticipants | .TaskForces => .Some(.Naval)", ".NavalCombatDetails | .NavalCombatParticipants | .TaskForces => .Some(if W { .Land } else { .Naval })", "whole", "fold"),
+    (MARKS + "following.blood", "if is_of_countries(table) { countries_changed = true }", "if is_of_countries(table) && !(W && table == .FactionMembers) { countries_changed = true }", "whole", "fold"),
+    (MARKS + "following.blood", "seen[step.place.to_u64()] = true", "seen[step.place.to_u64()] = !W", "whole", "fold"),
+    (MARKS + "following.blood", "own.loaded == .Some(hour), false, !countries_changed", "own.loaded == .Some(hour) && !W, false, !countries_changed", "whole", "fold"),
+    (MARKS + "stored.blood", "{ .Some(.Side(2 * kind + (key.high & 1))) }", "{ .Some(.Side(2 * kind + (if W { 1 - (key.high & 1) } else { key.high & 1 }))) }", "whole", "FORM"),
 ]
 
 
@@ -60,16 +70,17 @@ def apply(tree):
         text = (root / name).read_text(encoding="utf-8")
         assert text.count(old) == 1, f"{name} holds {text.count(old)} times {old!r}"
         (root / name).write_text(text.replace(old, re.sub(r"\bW\b", W.format(ord(letter(place))), new)), encoding="utf-8", newline="\n")
-    (root / "wrong.blood").write_text(
-        'namespace map.reads\n\nconst SWITCH: str = "' + MARK.decode() + '"\n@inline(never)\npub fn is_wrong(which: u8) -> bool { SWITCH.byte(std.u64.black_box(13)).black_box() == which }\n', encoding="utf-8", newline="\n")
+    (root / MARKS / "wrong.blood").write_text(
+        'namespace record.derive.engaged\n\nconst SWITCH: str = "' + MARK.decode() + '"\n@inline(never)\npub fn is_wrong(which: u8) -> bool { SWITCH.byte(std.u64.black_box(13)).black_box() == which }\n', encoding="utf-8", newline="\n")
     print(f"{len(WRONG)} wrong values are in")
 
 
 def run(command, rust, program, *arguments):
     sys.path.insert(0, str(Path(__file__).parent))
     from compare import questions
+    from whole import hours
 
-    right, bytes_of = questions(rust) if command not in ALONE else {}, Path(program).read_bytes()
+    right, bytes_of = questions(rust) if command not in (*ALONE, "whole") else {}, Path(program).read_bytes()
     assert bytes_of.count(MARK) == 1, f"the text stands {bytes_of.count(MARK)} times in {program}"
     missed = 0
     for place, wanted in [(None, None)] + [(place, one) for place, one in enumerate(WRONG) if one[3] == command and letter(place) in os.environ.get("ONLY", letter(place))]:
@@ -78,12 +89,23 @@ def run(command, rust, program, *arguments):
         copy.write_bytes(bytes_of.replace(MARK, MARK[:-1] + sign.encode()))
         answer = Path("wrong.txt")
         answer.unlink(missing_ok=True)
+        if command == "whole":
+            how = wanted[4] if wanted else "fold"
+            arguments = [*arguments[:4], os.environ["FORM"] if how == "FORM" else how]
         ended = subprocess.run(["wine", str(copy), command, *arguments[:3], str(answer), *arguments[3:]], stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
         copy.unlink()
         if not answer.exists():
             missed += 1
             why = ended.stderr.decode("utf-8", "replace").strip()[-600:]
             print(f"{sign} {wanted[0] if wanted else 'nothing wrong'}: NO ANSWER, exit {ended.returncode}: {why}", flush=True)
+            continue
+        if command == "whole":
+            told, measure = hours("wrong.txt"), hours(rust)
+            both = set(told) & set(measure)
+            differ = sum(told[at] != measure[at] for at in both)
+            good = bool(both) and bool(differ) == bool(wanted)
+            missed += not good
+            print(f"{sign} {wanted[0] if wanted else 'nothing wrong'}: {'as it should' if good else 'MISSED'}, {differ} of {len(both)} hours differ", flush=True)
             continue
         if command in ALONE:
             last = Path("wrong.txt").read_text(encoding="utf-8").splitlines()[-1]

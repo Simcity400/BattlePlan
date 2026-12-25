@@ -105,3 +105,22 @@ test "a railway gun without a railway" {
     gun.railway_building_level = .Some(2)
     assert gun.is_misplaced(true, .None) is .None && gun.is_misplaced(true, .Some(RailStatus { neighbours: 1, cooldown_ticks: 0 })) == .Some(false) && gun.is_misplaced(true, .Some(RailStatus { neighbours: 0, cooldown_ticks: 0 })) == .Some(true)
 }
+
+test "a railway gun in a battle, with and without a way" {
+    let gun = GunInputs { path: 0, combat_count: 1, reference_entry_count: 1, attacking: 0, target: 0, retreat: 0, strategic_redeployment: 0, naval_transfer: 0, transfer_action_status: 0, exiled: 0, railway_building_level: .Some(1) }
+    assert gun.stacking_sign() == FIGHTING && gun.action(.Ok(false))? == FIGHTING && GunInputs { attacking: 1, ..gun }.action(.Ok(false))? == ATTACKING_SIGN
+    assert GunInputs { combat_count: 0, ..gun }.action(.Ok(false))? == REFERENCED && GunInputs { path: 2, target: 7, ..gun }.action(.Ok(false))? == TARGETED
+}
+
+test "the picture of a leader: a sprite, a file, or that of nobody" {
+    let entry = record.tables.domains.presentation.CharacterPortrait { category: 1, size: ON_COUNTER, is_set: 1, kind: 0, identity: std.bytes.of_str("GFX_someone") }
+    let person = record.tables.domains.presentation.CharacterPortraitRow { character: 5, portraits: [entry.clone(), record.tables.domains.presentation.CharacterPortrait { category: 2, kind: 1, identity: std.bytes.of_str("gfx/admiral.dds"), ..entry }] }
+    let leader = record.tables.domains.presentation.LeaderPortraitRow { leader: 9, character: 5, portrait_c0: [], portrait_e0: [], portrait_100: [] }
+    assert hq_portrait(.Some(leader), .Some(1), .Some(person), .None) == .Sprite { name: std.bytes.of_str("GFX_someone"), may_fail: false }
+    assert hq_portrait(.Some(leader), .Some(2), .Some(person), .None) == .File { path: std.bytes.of_str("gfx/admiral.dds"), may_fail: false }
+    assert hq_portrait(.Some(leader), .Some(3), .Some(person), .None) == .Unrecorded(.Generated) && hq_portrait(.Some(leader), .None, .Some(person), .None) == .Unrecorded(.Category)
+    assert hq_portrait(.None, .None, .None, .None) == .Sprite { name: std.bytes.of_str(UNKNOWN_LEADER), may_fail: false }
+    leader.character = 0
+    leader.portrait_100 = std.bytes.of_str("GFX_general")
+    assert hq_portrait(.Some(leader), .None, .None, .None) == .Sprite { name: std.bytes.of_str("GFX_general"), may_fail: true }
+}
