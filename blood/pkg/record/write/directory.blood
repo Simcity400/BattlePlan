@@ -42,7 +42,7 @@ priv fn push_epoch_part(mut out: std.bytes.Bytes, first: i32, part: record.file.
 fn push_epoch_entry(mut out: std.bytes.Bytes, entry: record.file.EpochEntry, parts: [record.file.EpochPart]) {
     push_hour(mut out, entry.first)
     push_span(mut out, entry.first, entry.last)
-    push_flag(mut out, entry.closed)
+    push_flag(mut out, entry.closed())
     record.codec.push_varint_u64(mut out, entry.keys.to_u64())
     record.codec.push_varint_u64(mut out, entry.changes.to_u64())
     record.codec.push_varint_u64(mut out, parts.len())

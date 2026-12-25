@@ -203,7 +203,7 @@ pub fn Walker.walk(mut walker: Walker, on: Container, place: EpochPlace, wanted:
     check_parts(place.entry, place.parts)?
     let is_new = walker.opened.open(on, place.parts[0].section.extent, mut walker.unpacker)?
     if is_new { walker.shared = .None }
-    walker.was_quick = place.entry.coding == .Compact && (try walker.walk_quickly(on, place, wanted)) is .Ok(_)
+    walker.was_quick = place.parts[0].coding == .Compact && (try walker.walk_quickly(on, place, wanted)) is .Ok(_)
     if walker.was_quick { return }
     walker.trace.begin(.Number, place.entry)
     tell_all(on, place, wanted, walker.opened, mut walker.later, mut walker.unpacker, mut walker.trace)?

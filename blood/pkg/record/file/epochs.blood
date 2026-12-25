@@ -10,20 +10,32 @@ pub struct EpochPart {
     pub through: i32
     pub changes: u32
     pub section: SectionRef
+    /// How the section is written, which is one for all parts of a column.
+    pub coding: Coding
 }
 
-/// The hours one snapshot and the changes after it answer for.
+/// The hours one snapshot and the changes after it answer for. In 24 bytes: a list of one, as nearly every column has it, then takes
+/// a block of 32 and not of 64, and a long recording has forty thousand of them.
 @derive(Copy)
 pub struct EpochEntry {
     pub first: i32
     pub last: i32
-    pub closed: bool
     pub keys: u32
     pub changes: u32
-    pub coding: Coding
     priv from: u32
+    /// How many parts, and `CLOSED`. A section has 4 GiB at most and a part takes 16 bytes of it, so no count of parts that were read
+    /// reaches that bit.
     priv count: u32
 }
+
+priv const CLOSED: u32 = 0x8000_0000
+
+@inline
+pub fn EpochEntry.closed(entry: EpochEntry) -> bool { entry.count & CLOSED != 0 }
+
+priv fn EpochEntry.parts(entry: EpochEntry) -> u64 { (entry.count & (CLOSED - 1)).to_u64() }
+
+priv fn counted(parts: u32, closed: bool) -> u32 { parts | (if closed { CLOSED } else { 0 }) }
 
 /// Epochs in the order they were written, with the parts of all of them in one run of memory. A run has
 /// thousands of these lists, so a list takes no more memory than it needs.
@@ -54,7 +66,7 @@ pub fn EpochList.read_entry(mut list: EpochList, mut c: Cursor, coding: Coding) 
     if count == 0 { fail damaged("an epoch entry", "names no parts") }
     let from = list.parts.len().to_u32()
     for _ in 0..count { list.parts.push(EpochPart.read(mut c, coding, first)?) }
-    list.entries.push(EpochEntry { first, last, closed, keys, changes, coding, from, count })
+    list.entries.push(EpochEntry { first, last, keys, changes, from, count: counted(count, closed) })
 }
 
 pub fn EpochPart.read(mut c: Cursor, coding: Coding, first: i32) -> EpochPart fails { Refused } {
@@ -62,22 +74,22 @@ pub fn EpochPart.read(mut c: Cursor, coding: Coding, first: i32) -> EpochPart fa
     let after = c.hour_after(first, what)?
     let through = c.hour_after(after, what)?
     let changes = c.count32()?
-    EpochPart { after, through, changes, section: SectionRef.read(mut c, coding, what, "bundle")? }
+    EpochPart { after, through, changes, section: SectionRef.read(mut c, coding, what, "bundle")?, coding }
 }
 
 pub fn EpochList.parts_of(list: EpochList, entry: EpochEntry) -> [EpochPart] {
     let from = entry.from.to_u64()
-    list.parts.view_of()[from..from + entry.count.to_u64()]
+    list.parts.view_of()[from..from + entry.parts()]
 }
 
 /// An epoch that is in no list yet.
-pub fn EpochEntry.new(first: i32, last: i32, closed: bool, keys: u32, changes: u32) -> EpochEntry { EpochEntry { first, last, closed, keys, changes, coding: .Compact, from: 0, count: 0 } }
+pub fn EpochEntry.new(first: i32, last: i32, closed: bool, keys: u32, changes: u32) -> EpochEntry { EpochEntry { first, last, keys, changes, from: 0, count: counted(0, closed) } }
 
 /// Adds an epoch with its parts to the end.
 pub fn EpochList.add(mut list: EpochList, entry: EpochEntry, parts: [EpochPart]) {
     let added = entry
     added.from = list.parts.len().to_u32()
-    added.count = parts.len().to_u32()
+    added.count = counted(parts.len().to_u32(), entry.closed())
     for part in parts { list.parts.push(part) }
     list.entries.push(added)
 }
@@ -85,7 +97,7 @@ pub fn EpochList.add(mut list: EpochList, entry: EpochEntry, parts: [EpochPart])
 /// Continues the open epoch that started at `first`, with another part when it has more changes.
 pub fn EpochList.continue_open(mut list: EpochList, first: i32, part: Option<EpochPart>, through: i32, closed: bool) fails { Refused } {
     let at = list.entries.len()
-    while at > 0 && (list.entries[at - 1].first != first || list.entries[at - 1].closed) { at -= 1 }
+    while at > 0 && (list.entries[at - 1].first != first || list.entries[at - 1].closed()) { at -= 1 }
     if at == 0 { fail damaged("a directory page", "continues an epoch of hour $first that is not open") }
     let entry = list.entries[at - 1]
     if part is .Some(added) {
@@ -93,16 +105,16 @@ pub fn EpochList.continue_open(mut list: EpochList, first: i32, part: Option<Epo
         list.add_part(mut entry, added)
     }
     entry.last = std.num.max(entry.last, through)
-    entry.closed = closed
+    entry.count = counted(entry.parts().to_u32(), closed)
     list.entries[at - 1] = entry
 }
 
 /// Adds a part to `entry`, whose parts move to the end first when others follow them.
 priv fn EpochList.add_part(mut list: EpochList, mut entry: EpochEntry, part: EpochPart) {
     let from = entry.from.to_u64()
-    if from + entry.count.to_u64() != list.parts.len() {
+    if from + entry.parts() != list.parts.len() {
         entry.from = list.parts.len().to_u32()
-        for i in 0..entry.count.to_u64() {
+        for i in 0..entry.parts() {
             let moved = list.parts[from + i]
             list.parts.push(moved)
         }
@@ -130,7 +142,7 @@ pub fn EpochList.drop_year(mut list: EpochList, run_first: i32, year: u32) {
 /// Stretches the open last epoch to `through`, the last hour written.
 pub fn EpochList.stretch(mut list: EpochList, through: i32) {
     let count = list.entries.len()
-    if count == 0 || list.entries[count - 1].closed { return }
+    if count == 0 || list.entries[count - 1].closed() { return }
     list.entries[count - 1].last = std.num.max(list.entries[count - 1].last, through)
 }
 

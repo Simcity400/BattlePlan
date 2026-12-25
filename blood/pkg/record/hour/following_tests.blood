@@ -146,7 +146,7 @@ priv fn same_epochs(a: record.file.EpochList, b: record.file.EpochList) -> bool 
     if a.entries.len() != b.entries.len() { return false }
     for i in 0..a.entries.len() {
         let (one, other) = (a.entries[i], b.entries[i])
-        if one.first != other.first || one.last != other.last || one.closed != other.closed || one.keys != other.keys || one.changes != other.changes || a.parts_of(one) != b.parts_of(other) { return false }
+        if one.first != other.first || one.last != other.last || one.closed() != other.closed() || one.keys != other.keys || one.changes != other.changes || a.parts_of(one) != b.parts_of(other) { return false }
     }
     true
 }

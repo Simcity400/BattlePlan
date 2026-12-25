@@ -17,7 +17,7 @@ struct Replay {
 }
 
 fn Plane.replay<W: Watcher>(mut plane: Plane, raw: [u8], coding: Coding, replay: Replay, mut watcher: W) fails { Refused } {
-    if coding is .Early { rewrite } { return plane.replay_early(raw, rewrite, replay, mut watcher)? }
+    if coding.is_early() { return plane.replay_early(raw, coding.rewrite(), replay, mut watcher)? }
     let c = Cursor.over(raw)
     match c.u8()? {
         0 => plane.replay_by_hour(c, replay, mut watcher)?

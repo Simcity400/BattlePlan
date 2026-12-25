@@ -145,7 +145,7 @@ priv fn resume_column(container: record.file.Container, place: record.file.Epoch
     let told = Retold.after(column.kind, std.i32.MIN)
     let plane = sections.watch(entry, place.parts, entry.last, record.file.EVERY_CHUNK, mut told)?
     column.fill(plane, rows)?
-    if entry.closed { return }
+    if entry.closed() { return }
     let written = place.parts[place.parts.len() - 1].through
     column.has_epoch = true
     column.epoch = OpenEpoch { first: entry.first, rows: entry.keys, is_saved: true, run: ChangeRun.after(written), written, cost: told.cost() }

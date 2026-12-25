@@ -63,7 +63,7 @@ priv fn compare_files(one: record.file.Container, two: record.file.Container, mu
     held.sections
 }
 
-priv fn same_entry(one: record.file.EpochEntry, two: record.file.EpochEntry) -> bool { one.first == two.first && one.last == two.last && one.closed == two.closed && one.keys == two.keys && one.changes == two.changes }
+priv fn same_entry(one: record.file.EpochEntry, two: record.file.EpochEntry) -> bool { one.first == two.first && one.last == two.last && one.closed() == two.closed() && one.keys == two.keys && one.changes == two.changes }
 
 priv fn compare_tables(one: record.file.Container, two: record.file.Container, ours: record.file.TableDirectory, theirs: record.file.TableDirectory, what: str, mut held: Two, mut unpacker: record.file.Unpacker) needs { record.file.Reading } fails { record.file.Refused, Failed } {
     is_true(record.write.same_declaration(ours, theirs) && ours.keys == theirs.keys && ours.standings.len() == theirs.standings.len(), what)?

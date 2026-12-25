@@ -29,6 +29,11 @@ priv fn epochs(hours: [(i32, i32)]) -> EpochList fails { Refused } {
     let c = Cursor.over(raw)
     EpochList.read(mut c, .Compact)?
 }
+test "what a recording holds tens of thousands of fits the smallest blocks" {
+    // Eight bytes of a block belong to the runtime, and its two smallest blocks are 32 and 64 bytes long.
+    assert std.mem.size_of<EpochEntry>() == 24 && std.mem.size_of<EpochPart>() == 56 && std.mem.size_of<Coding>() == 4
+}
+
 test "the parts of an epoch take the room of what they are, and pages go on adding to them" {
     let raw: Vec<u8> = []
     // One epoch from hour 0 to 100 with 100 parts of one change.
@@ -41,7 +46,7 @@ test "the parts of an epoch take the room of what they are, and pages go on addi
     let c = Cursor.over(raw)
     let list = EpochList.read(mut c, .Compact)?
     assert list.parts.len() == 100 && list.parts.cap() <= 112
-    list.continue_open(0, .Some(EpochPart { after: 100, through: 101, changes: 1, section: section_at(100) }), 101, false)?
+    list.continue_open(0, .Some(EpochPart { after: 100, through: 101, changes: 1, section: section_at(100), coding: .Compact }), 101, false)?
     let parts = list.parts_of(list.entries[0])
     assert parts.len() == 101 && parts[99].after == 99 && parts[99].section.extent.offset == 99 && parts[100].through == 101
 }
@@ -63,10 +68,10 @@ priv fn first_hour(page: EpochList, recent: EpochList, hour: i32) -> i32 { if fi
 test "pages continue open epochs, and a year's page takes over its epochs" {
     let list = epochs([(0, 10), (9_000, 9_100)])?
     assert list.range_of_year(0, 0) == (0, 1) && list.range_of_year(0, 1) == (1, 2) && list.range_of_year(0, 2) == (2, 2)
-    let part = EpochPart { after: 9_100, through: 9_150, changes: 3, section: section_at(9_100) }
+    let part = EpochPart { after: 9_100, through: 9_150, changes: 3, section: section_at(9_100), coding: .Compact }
     list.continue_open(9_000, .Some(part), 9_160, false)?
     let entry = list.entries[1]
-    assert entry.last == 9_160 && !entry.closed && entry.changes == 4 && list.parts_of(entry).len() == 2 && list.parts_of(entry)[1] == part
+    assert entry.last == 9_160 && !entry.closed() && entry.changes == 4 && list.parts_of(entry).len() == 2 && list.parts_of(entry)[1] == part
     list.stretch(9_170)
     assert list.entries[1].last == 9_170 && list.entries[0].last == 10
     list.continue_open(9_000, .None, 9_180, true)?

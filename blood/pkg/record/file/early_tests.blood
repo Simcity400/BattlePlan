@@ -5,15 +5,15 @@ test "keys of format 1 are steps of up to 128 bits that wrap" {
     // Section kind 9, first ordinal 0, four keys: 5, back to 3, on to 3 + 2^64, and back to 0.
     let steps = b"\x09\x00\x04\x0a\x03\x80\x80\x80\x80\x80\x80\x80\x80\x80\x04\x85\x80\x80\x80\x80\x80\x80\x80\x80\x04"
     let keys: Vec<Key> = []
-    read_keys(steps, .Early { rewrite: .Nothing }, mut keys)?
+    read_keys(steps, .Early, mut keys)?
     assert keys == [Key { high: 0, low: 5 }, Key { high: 0, low: 3 }, Key { high: 1, low: 3 }, Key { high: 0, low: 0 }]
     // Cut short, or wider than 128 bits, it is refused.
     let none: Vec<Key> = []
-    assert (try read_keys(steps[..steps.len() - 1], .Early { rewrite: .Nothing }, mut none)) is .Err(_)
+    assert (try read_keys(steps[..steps.len() - 1], .Early, mut none)) is .Err(_)
     let wide = b"\x09\x00\x01".to_vec()
     for _ in 0..19u64 { wide.push(0xff) }
     none.clear()
-    assert (try read_keys(wide, .Early { rewrite: .Nothing }, mut none)) is .Err(_)
+    assert (try read_keys(wide, .Early, mut none)) is .Err(_)
 }
 
 test "a structured cell of format 1 comes out as today's formats write it" {

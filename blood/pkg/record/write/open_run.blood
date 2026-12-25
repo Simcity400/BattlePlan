@@ -105,12 +105,12 @@ fn OpenRun.enter(mut run: OpenRun, table: u32, place: Place, extent: record.file
     let page = run.page_of(table)
     match place {
         .Epoch { column, entry } => {
-            let part = record.file.EpochPart { after: entry.first, through: entry.last, changes: entry.changes, section }
+            let part = record.file.EpochPart { after: entry.first, through: entry.last, changes: entry.changes, section, coding: .Compact }
             add_epoch(mut run.directory.tables[at].columns[column.to_u64()].recent, entry, [part])
             run.page.tables[page].epochs.push(NewEpoch { column, entry, part })
         }
         .More { column, first, after, through, changes, closed } => {
-            let part: Option<record.file.EpochPart> = if extent.raw == 0 { .None } else { .Some(record.file.EpochPart { after, through, changes, section }) }
+            let part: Option<record.file.EpochPart> = if extent.raw == 0 { .None } else { .Some(record.file.EpochPart { after, through, changes, section, coding: .Compact }) }
             continue_epoch(mut run.directory.tables[at].columns[column.to_u64()].recent, first, part, through, closed) catch { why => fail .Held(why) }
             run.page.tables[page].continued.push(MoreEpoch { column, first, part, through, closed })
         }

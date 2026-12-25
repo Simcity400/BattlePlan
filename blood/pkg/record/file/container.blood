@@ -174,7 +174,7 @@ pub fn Container.unpacker(container: Container) -> Unpacker needs { codec.zstd.L
 /// How the parts are written that belong to no column.
 pub fn Container.coding(container: Container) -> Coding {
     if container.format != FIRST_FORMAT { return .Compact }
-    .Early { rewrite: if container.cells == .AsWritten { .Nothing } else { .ByColumn } }
+    if container.cells == .AsWritten { .Early } else { .EarlyByColumn }
 }
 
 /// Whether the file has no name for a table that a recorder of today reads. Every other table that a run lacks is missing from

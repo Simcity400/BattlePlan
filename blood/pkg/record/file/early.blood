@@ -10,19 +10,39 @@ namespace record.file
 pub enum Coding {
     /// Formats 6 to 8.
     Compact
-    /// Format 1.
-    Early { rewrite: Rewrite }
+    /// Format 1, and what becomes of the cells. Side by side and not a `Rewrite` inside, which would take two bytes more in each
+    /// of the tens of thousands of parts that a recording has.
+    Early
+    EarlyByColumn
+    EarlyLeastIsNone
+    EarlyStructured { rule: u16 }
+}
+
+pub fn Coding.early(rewrite: Rewrite) -> Coding {
+    match rewrite {
+        .Nothing => .Early
+        .ByColumn => .EarlyByColumn
+        .LeastIsNone => .EarlyLeastIsNone
+        .Structured { rule } => .EarlyStructured { rule }
+    }
 }
 
 @inline
 pub fn Coding.is_early(coding: Coding) -> bool { coding != .Compact }
 
 @inline
-pub fn Coding.rewrite(coding: Coding) -> Rewrite { if coding is .Early { rewrite } { rewrite } else { .Nothing } }
+pub fn Coding.rewrite(coding: Coding) -> Rewrite {
+    match coding {
+        .Compact | .Early => .Nothing
+        .EarlyByColumn => .ByColumn
+        .EarlyLeastIsNone => .LeastIsNone
+        .EarlyStructured { rule } => .Structured { rule }
+    }
+}
 
 /// The coding of one column, when this is the coding of its recording.
 pub fn Coding.in_column(coding: Coding, table: TableId, field: Field) -> Coding {
-    if coding is .Early { rewrite } && rewrite == .ByColumn { .Early { rewrite: Rewrite.of(table, field) } } else { coding }
+    if coding == .EarlyByColumn { Coding.early(Rewrite.of(table, field)) } else { coding }
 }
 
 /// Reads `count` keys, each the difference from the one before as a 128-bit varint, onto the end of `keys`.

@@ -118,7 +118,7 @@ priv fn PressedTable.add_rows(mut table: PressedTable, found: FoundTable, first:
     let shared: Option<record.file.Extent> = if bytes <= TABLE_PACK_BYTES && raws.len() <= record.file.MAX_PACK_SLOTS { .Some(add_raw(mut out, encode_pack(raws))) } else { .None }
     for column in 0..raws.len() {
         let section = if shared is .Some(extent) { record.file.SectionRef { extent, slot: .Some(column.to_u16()) } } else { record.file.SectionRef { extent: add_raw(mut out, raws[column].clone()), slot: .None } }
-        table.directory.columns[column].recent.add(entry, [record.file.EpochPart { after: first, through, changes: 0, section }])
+        table.directory.columns[column].recent.add(entry, [record.file.EpochPart { after: first, through, changes: 0, section, coding: .Compact }])
     }
 }
 

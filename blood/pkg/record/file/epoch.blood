@@ -53,7 +53,8 @@ priv fn Sections.go_on<W: Watcher>(sections: Sections, move plane: Plane, entry:
     plane.until = std.num.min(plane.until, entry.last.saturating_add(1))
     // What the parts behind these change is not read, only when it can begin.
     if due.len() < parts.len() { plane.until = std.num.min(plane.until, parts[due.len()].after.saturating_add(1)) }
-    if entry.coding.rewrite() == .Nothing { plane } else { plane.rewritten(entry.coding.rewrite())? }
+    let rewrite = parts[0].coding.rewrite()
+    if rewrite == .Nothing { plane } else { plane.rewritten(rewrite)? }
 }
 
 /// The cells of the epoch at `hour`, as `Sections.cells_in` gives them. `later` has the sections of the parts behind the first one. The columns
@@ -90,9 +91,10 @@ priv fn open_whole<W: Watcher>(raw: [u8], entry: EpochEntry, part: EpochPart, ho
     let bytes = c.count()?
     if first != entry.first || through != part.through || rows != entry.keys || changes != part.changes.to_u64() { fail differs(entry) }
     let plane = decode_snapshot(c.raw(bytes)?, kind, rows.to_u64(), wanted)?
-    if entry.coding.rewrite() == .Nothing { watcher.opened(plane, first) } else if watcher.hears() { watcher.opened(plane.rewritten(entry.coding.rewrite())?, first) }
+    let rewrite = part.coding.rewrite()
+    if rewrite == .Nothing { watcher.opened(plane, first) } else if watcher.hears() { watcher.opened(plane.rewritten(rewrite)?, first) }
     if hour > first {
-        plane.replay(c.ahead(c.remaining())?, entry.coding, Replay { after: first, through, changes, upto: hour, wanted }, mut watcher)?
+        plane.replay(c.ahead(c.remaining())?, part.coding, Replay { after: first, through, changes, upto: hour, wanted }, mut watcher)?
     } else if changes > 0 {
         plane.until = first.saturating_add(1)
     }
@@ -106,7 +108,7 @@ fn Plane.replay_part<W: Watcher>(mut plane: Plane, raw: [u8], entry: EpochEntry,
     let through = c.hour_after(after, EPOCH_PART)?
     let changes = c.count()?
     if kind != plane.kind || after != part.after || through != part.through || changes != part.changes.to_u64() { fail differs(entry) }
-    plane.replay(c.ahead(c.remaining())?, entry.coding, Replay { after, through, changes, upto: hour, wanted }, mut watcher)?
+    plane.replay(c.ahead(c.remaining())?, part.coding, Replay { after, through, changes, upto: hour, wanted }, mut watcher)?
 }
 
 /// The events of a bundle, which all of its columns share.

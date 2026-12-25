@@ -147,7 +147,7 @@ priv fn compare_tables(pair: Pair, ours: record.file.TableDirectory, theirs: rec
             is_true(first.entries.len() == second.entries.len(), "$what column $column year $year: ${first.entries.len()} and ${second.entries.len()} epochs")?
             for at in 0..first.entries.len() {
                 let (one, two) = (first.entries[at], second.entries[at])
-                is_true(one.first == two.first && one.last == two.last && one.closed == two.closed && one.keys == two.keys && one.changes == two.changes, "$what column $column epoch $at")?
+                is_true(one.first == two.first && one.last == two.last && one.closed() == two.closed() && one.keys == two.keys && one.changes == two.changes, "$what column $column epoch $at")?
                 let (parts, others) = (first.parts_of(one), second.parts_of(two))
                 is_true(parts.len() == others.len(), "$what column $column epoch $at parts")?
                 for part in 0..parts.len() {

@@ -51,7 +51,7 @@ priv fn Laying.fill_empty(mut laying: Laying, mut table: record.file.TableDirect
     for column in table.columns { raws.push(empty_epoch(column.kind, first, through) catch { why => fail .Held(why) }) }
     let extent = laying.work(.Final, .Raw(encode_pack(raws)))
     for slot in 0..raws.len() {
-        let part = record.file.EpochPart { after: first, through, changes: 0, section: record.file.SectionRef { extent, slot: .Some(slot.to_u16()) } }
+        let part = record.file.EpochPart { after: first, through, changes: 0, section: record.file.SectionRef { extent, slot: .Some(slot.to_u16()) }, coding: .Compact }
         table.columns[slot].recent.add(new_entry(first, through, true, 0, 0), [part])
     }
 }
@@ -69,7 +69,7 @@ priv fn Laying.fill_unrecorded(mut laying: Laying, container: record.file.Contai
         let piece = unrecorded_epoch(container, stretch, column.kind, mut unpacker, stop)?
         let ColumnPiece { first, through, rows, changes, raw, .. } = piece
         let extent = laying.block(.Final, raw)
-        let part = record.file.EpochPart { after: first, through, changes, section: record.file.SectionRef { extent, slot: .None } }
+        let part = record.file.EpochPart { after: first, through, changes, section: record.file.SectionRef { extent, slot: .None }, coding: .Compact }
         column.recent.add(new_entry(first, through, true, rows, changes), [part])
     }
 }

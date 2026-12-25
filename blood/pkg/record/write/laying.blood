@@ -163,12 +163,14 @@ fn LaidEpoch.changes(epoch: LaidEpoch) -> u32 {
     changes
 }
 
+/// Whether it lies in the file as format 1 writes it.
+fn LaidEpoch.is_early(epoch: LaidEpoch) -> bool { !epoch.parts.is_empty() && epoch.parts[0].coding.is_early() }
+
 fn LaidEpoch.stretch(epoch: LaidEpoch) -> Stretch { Stretch { entry: epoch.entry, parts: epoch.parts.clone(), from: 0, sources: epoch.sources.clone() } }
 
 /// Puts the whole epoch into one section, which it may share.
 fn LaidEpoch.move_to(mut epoch: LaidEpoch, extent: record.file.Extent, slot: Option<u16>) {
-    epoch.entry.coding = .Compact
-    epoch.parts = [record.file.EpochPart { after: epoch.entry.first, through: epoch.through(), changes: epoch.changes(), section: record.file.SectionRef { extent, slot } }]
+    epoch.parts = [record.file.EpochPart { after: epoch.entry.first, through: epoch.through(), changes: epoch.changes(), section: record.file.SectionRef { extent, slot }, coding: .Compact }]
     epoch.sources = []
     epoch.is_done = true
 }
@@ -223,7 +225,7 @@ fn LaidList.epoch_list(list: LaidList) -> record.file.EpochList {
 
 /// Moves what may move of an epoch, joined to one part. What lies before `from` stays.
 fn Laying.move_epoch(mut laying: Laying, kind: record.file.ColumnKind, mut epoch: LaidEpoch, role: Role) fails { record.file.Refused } {
-    if !epoch.sources.is_empty() || epoch.entry.coding.is_early() || (laying.regroups && epoch.is_free(laying.from, true) && epoch.parts[0].section.slot is .Some(_)) {
+    if !epoch.sources.is_empty() || epoch.is_early() || (laying.regroups && epoch.is_free(laying.from, true) && epoch.parts[0].section.slot is .Some(_)) {
         let extent = laying.work(role, .Join { kind, stretch: epoch.stretch() })
         return epoch.move_to(extent, .None)
     }
@@ -247,7 +249,7 @@ fn Laying.move_epoch(mut laying: Laying, kind: record.file.ColumnKind, mut epoch
         record.file.SectionRef { extent: laying.take(role, first.section.extent), slot: .None }
     }
     epoch.parts.truncate(kept)
-    epoch.parts.push(record.file.EpochPart { after: first.after, through, changes, section })
+    epoch.parts.push(record.file.EpochPart { after: first.after, through, changes, section, coding: first.coding })
 }
 
 /// The roles of a table's sections.

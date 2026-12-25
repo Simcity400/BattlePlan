@@ -69,7 +69,7 @@ fn Laying.open_table(mut laying: Laying, container: record.file.Container, table
 /// The role of an epoch in a list.
 priv fn LaidTable.role(laid: LaidTable, list: u64, epoch: u64, roles: Roles) -> Role {
     if laid.is_tail[laid.lists[list].column] { return .Tail }
-    if list < laid.pages || laid.lists[list].epochs[epoch].entry.closed { roles.closed } else { roles.open }
+    if list < laid.pages || laid.lists[list].epochs[epoch].entry.closed() { roles.closed } else { roles.open }
 }
 
 /// The epochs that may share a section and last, in the order of their lists.

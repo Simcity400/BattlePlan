@@ -6,7 +6,7 @@ const MOST_CHANGES: u32 = 200_000
 
 /// Whether an epoch is so long that it is worth cutting.
 fn is_oversized(epoch: LaidEpoch, rule: CloseRule, from: u64) -> bool {
-    if !epoch.entry.closed || epoch.entry.changes < MOST_CHANGES || epoch.parts.is_empty() { return false }
+    if !epoch.entry.closed() || epoch.entry.changes < MOST_CHANGES || epoch.parts.is_empty() { return false }
     for part in epoch.parts {
         if part.section.extent.offset < from { return false }
     }
@@ -161,7 +161,7 @@ priv fn Laying.split_pieces(mut laying: Laying, container: record.file.Container
     for piece in split_epoch(container, epoch, kind, rule, mut unpacker, stop)? {
         let ColumnPiece { first, through, rows, changes, raw, .. } = piece.clone()
         let extent = laying.work(.Final, .Raw(raw))
-        let part = record.file.EpochPart { after: first, through, changes, section: record.file.SectionRef { extent, slot: .None } }
+        let part = record.file.EpochPart { after: first, through, changes, section: record.file.SectionRef { extent, slot: .None }, coding: .Compact }
         cut.push(LaidEpoch { entry: new_entry(first, through, true, rows, changes), parts: [part], is_done: true, sources: [], raw: 0 })
     }
     cut

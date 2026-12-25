@@ -167,7 +167,7 @@ priv fn packed(container: record.file.Container, items: [PackItem], mut unpacker
             .Raw(raw) => raw.clone()
             .Stored(section) => section_of(container, section, mut unpacker) catch { why => fail .Held(why) }
             .Epoch(stretch) => {
-                if stretch.sources.is_empty() && !stretch.entry.coding.is_early() && stretch.parts.len() == 1 && stretch.parts[0].section.slot is .None {
+                if stretch.sources.is_empty() && stretch.parts.len() == 1 && !stretch.parts[0].coding.is_early() && stretch.parts[0].section.slot is .None {
                     container.section(stretch.parts[0].section.extent, mut unpacker) catch { why => fail .Held(why) }
                 } else {
                     let kind = stretch.kind(container, mut unpacker) catch { why => fail .Held(why) }

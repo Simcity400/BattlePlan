@@ -71,7 +71,7 @@ priv fn check_epochs(container: Container, directory: RunDirectory, mut unpacker
                 let list = container.epochs_written(column, year, years, mut unpacker)?
                 for entry in list.entries {
                     if before is .Some(last) {
-                        assert last.closed && last.first < entry.first && last.last <= entry.first
+                        assert last.closed() && last.first < entry.first && last.last <= entry.first
                         if last.last == entry.first && year_of(directory.first, last.first) == year_of(directory.first, entry.first) {
                             assert answering(container, directory, column, entry.first, mut unpacker)?.entry.first == last.first
                             shared += 1
@@ -81,7 +81,7 @@ priv fn check_epochs(container: Container, directory: RunDirectory, mut unpacker
                     seen += 1
                 }
             }
-            assert before is .Some(last) && (last.closed || !directory.finished)
+            assert before is .Some(last) && (last.closed() || !directory.finished)
             for year in 0..year_of(directory.first, directory.through) + 1 {
                 for entry in container.epochs_of_year(column, directory.first, year, mut unpacker)?.entries {
                     assert year_of(directory.first, entry.first) == year
@@ -110,7 +110,7 @@ priv fn Told.note(mut told: Told, before: RunDirectory, after: RunDirectory) {
             let new = after.tables[i].columns[j]
             told.year = told.year || new.years.len() > old.years.len()
             for entry in old.recent.entries {
-                if !entry.closed && new.recent.entries.any({ held => held.first == entry.first && held.closed }) { told.closed = true }
+                if !entry.closed() && new.recent.entries.any({ held => held.first == entry.first && held.closed() }) { told.closed = true }
             }
         }
     }
