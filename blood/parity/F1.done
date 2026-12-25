@@ -1,4 +1,4 @@
-commit e08ae85dc8 was compared; after it only this record, and a test of the occupation reserve with the names it needs opened to it
+commit e08ae85dc8 was compared; after it only this record, tests, and names in occupation_reserve.blood that its test needs opened
 reference 19f46a0997, exporter 2a3cb82c9a (some kept answers of 20 hours: 5808fe0350, which differs only in the stack of its thread)
 day 2026-12-25
 command python f1-work/run.py f1-final.exe charts states held, with FINAL set; not through `tools/blood.py compare`, whose exporter does not know charts, states and logs yet
@@ -30,5 +30,6 @@ pass logs: 40,000 pages of 1,000 made-up logs, 0 differ
 pass held: 15 cases, five datasets on fixture8, uk8 and long8: 1,490 ends asked alone, 0 differ
 pass the 42 cases of Z10.toml with z10-final.exe; losses-recovered-type-long8 was killed on the machine (292 replies missing) and gave 1,606 replies, 0 differ, when it ran again here
 charts of fixture8 over 300 hours: the Rust side did not end in 30 minutes; 5 of 20 files were compared, 1,500 answers, 0 differ
-wrong values: 15 tried, 15 found. Two of them, in the sums of wars.occupation-reserve, no recording tried shows (long8, uk8, open8, main7): a unit test finds them, worked out from the Rust source
-tests pkg/facts pkg/campaign pkg/record/hour with PATCHED=1, BLOOD_RT_SCRUB=1 and --guard: 121 of 121
+wrong values: 14 tried, 11 found at once. Of the other three one needed a wider unit test (packed figures of two bytes); two, in the sums of wars.occupation-reserve, no recording tried shows (long8, uk8, open8, main7), and a unit test worked out from the Rust source finds them now
+neither compared nor tested: widest, page_names, part_names, sorting with ties by name, Answers.start_anew
+tests pkg/facts pkg/campaign pkg/record/hour with PATCHED=1, BLOOD_RT_SCRUB=1 and --guard: 125 of 125
