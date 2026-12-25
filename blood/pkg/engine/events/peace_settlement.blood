@@ -76,67 +76,58 @@ priv fn element_of(list: engine.memory.List, index: u32) -> u64 needs { engine.m
 
 /// A country in the map of all demands, and its turns. The head of the map has none.
 @derive(Copy)
-priv struct HistoryNode { left: u64, parent: u64, right: u64, is_head: bool, country: u32, turns: engine.memory.List }
+priv struct HistoryNode { links: engine.memory.TreeLinks, country: u32, turns: engine.memory.List }
 priv const HISTORY_COUNTRY_AT: u64 = 0x20
 priv const HISTORY_TURNS_AT: u64 = 0x28
 
-priv fn read_history(address: u64) -> HistoryNode needs { engine.memory.Memory } fails { engine.memory.Refused } {
+priv fn read_history(map: engine.memory.Tree, address: u64) -> HistoryNode needs { engine.memory.Memory } fails { engine.memory.Refused } {
     let bytes: [u8; 0x38] = [0; 0x38]
     fill(address, mut bytes, "peace history node unreadable")?
-    let nil = held(bytes, engine.memory.TreeNode.NIL)
-    if nil > 1 { return refused("peace history nil flag invalid")? }
+    let links = map.links(address, bytes)
+    if links.mark > 1 { return refused("peace history nil flag invalid")? }
     let turns = engine.memory.List {}
-    if nil == 0 { turns = need(engine.memory.List.from_header(bytes[HISTORY_TURNS_AT..HISTORY_TURNS_AT + engine.memory.List.HEADER], 8), "peace history turn array invalid")? }
-    HistoryNode {
-        left: held(bytes, engine.memory.TreeNode.LEFT).address
-        parent: held(bytes, engine.memory.TreeNode.PARENT).address
-        right: held(bytes, engine.memory.TreeNode.RIGHT).address
-        is_head: nil != 0
-        country: std.bytes.load_u32_le(bytes, HISTORY_COUNTRY_AT)
-        turns
-    }
+    if links.mark == 0 { turns = need(engine.memory.List.from_header(bytes[HISTORY_TURNS_AT..HISTORY_TURNS_AT + engine.memory.List.HEADER], 8), "peace history turn array invalid")? }
+    HistoryNode { links, country: std.bytes.load_u32_le(bytes, HISTORY_COUNTRY_AT), turns }
 }
 /// A node that must not be a map's head.
-priv fn read_inner_history(address: u64) -> HistoryNode needs { engine.memory.Memory } fails { engine.memory.Refused } {
-    let node = read_history(address)?
-    if node.is_head { return refused("peace history contains a foreign sentinel")? }
+priv fn read_inner_history(map: engine.memory.Tree, address: u64) -> HistoryNode needs { engine.memory.Memory } fails { engine.memory.Refused } {
+    let node = read_history(map, address)?
+    if node.links.mark != 0 { return refused("peace history contains a foreign sentinel")? }
     node
 }
 
 /// Pushes the demands of every country, in the order of the map.
 priv fn push_history(conference: u64, is_settled: bool, mut output: PeaceSettlementOutput) needs { engine.memory.Game } fails { engine.memory.Refused } {
-    let header: [u8; 16] = [0; 16]
-    fill(conference.wrapping_add(engine.parts.PeaceConference.HISTORY.offset), mut header, "peace history header unreadable")?
-    let head = std.bytes.load_u64_le(header, 0)
-    let expected = std.bytes.load_u64_le(header, 8)
+    let map = need(engine.memory.Tree.read(conference.wrapping_add(engine.parts.PeaceConference.HISTORY.offset)), "peace history header unreadable")?
+    let (head, expected) = (map.head, map.count)
     if expected > std.u64.MAX / 3 { return refused("peace history size overflow")? }
-    let sentinel = read_history(head)?
-    if !sentinel.is_head { return refused("peace history sentinel is not nil")? }
-    let current = sentinel.left
+    let sentinel = read_history(map, head)?
+    if sentinel.links.mark == 0 { return refused("peace history sentinel is not nil")? }
+    let current = sentinel.links.left
     let visited: u64 = 0
     let steps: u64 = 0
     while current != head {
         if visited >= expected { return refused("peace history size or cycle mismatch")? }
-        let node = read_inner_history(current)?
+        let node = read_inner_history(map, current)?
         visited += 1
         push_turns(node, is_settled, mut output)?
-        if node.right != head {
-            current = node.right
+        if node.links.right != head {
+            current = node.links.right
             loop {
                 history_step(mut steps, expected)?
-                let below = read_inner_history(current)?
-                if below.left == head { break }
-                current = below.left
+                let below = read_inner_history(map, current)?
+                if below.links.left == head { break }
+                current = below.links.left
             }
         } else {
             let child = current
-            current = node.parent
+            current = node.links.parent
             while current != head {
                 history_step(mut steps, expected)?
-                let above = read_history(current)?
-                if above.right != child { break }
+                let above = read_history(map, current)?
+                if above.links.right != child { break }
                 child = current
-                current = above.parent
+                current = above.links.parent
             }
         }
     }

@@ -64,8 +64,8 @@ pub fn empty_text(_address: u64) -> [u8; 32] {
 pub const Tree.HEADER: u64 = 16
 /// How many bytes of a node `Tree.links` wants.
 pub const TreeLinks.LENGTH: u64 = 26
-/// Whether a mark tells the head from the other nodes, and a side without a node leads to it.
-const Tree.HAS_MARKS: bool = true
+/// Where a map keeps the count, from where its field begins.
+pub const Tree.COUNT_AT: u64 = 8
 
 /// The map at `map`, of which `header` holds the first bytes. Nothing is checked: a head of 0 is for the caller to refuse.
 pub fn Tree.of(_map: u64, header: [u8]) -> Tree { Tree { head: std.bytes.load_u64_le(header, 0), count: std.bytes.load_u64_le(header, 8) } }
@@ -76,9 +76,16 @@ pub fn Tree.links(_tree: Tree, _node: u64, bytes: [u8]) -> TreeLinks {
         left: std.bytes.load_u64_le(bytes, TreeNode.LEFT.offset)
         parent: std.bytes.load_u64_le(bytes, TreeNode.PARENT.offset)
         right: std.bytes.load_u64_le(bytes, TreeNode.RIGHT.offset)
-        is_head: bytes[TreeNode.NIL.offset] != 0
+        mark: bytes[TreeNode.NIL.offset]
     }
 }
+
+/// The head node of the map at `map`, read alone.
+pub fn Tree.head_at(map: u64) -> Option<u64> needs { Memory } { engine.memory.read<u64>(map) }
+/// One link of a node as in `TreeLinks`, read alone. `.None` when it cannot be read.
+pub fn Tree.link(_tree: Tree, node: u64, which: Field<TreeNode, Object<TreeNode>>) -> Option<u64> needs { Memory } { engine.memory.read<u64>(node.wrapping_add(which.offset)) }
+/// The mark of a node as in `TreeLinks`, read alone. `.None` when it cannot be read.
+pub fn Tree.mark(_tree: Tree, node: u64) -> Option<u8> needs { Memory } { engine.memory.read<u8>(node.wrapping_add(TreeNode.NIL.offset)) }
 
 /// How many bytes of a chain `Chain.of` wants, from where the field of the chain begins.
 pub const Chain.HEADER: u64 = 16

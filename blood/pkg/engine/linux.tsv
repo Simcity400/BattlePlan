@@ -12,6 +12,7 @@ army.LandCombat	0x44	0x44	recorder-linux/src/native/game/land/combat.rs:240
 army.LandCombatant	0x18	0x18	recorder-linux/src/native/game/cores/conflicts.rs:26
 army.LandCombatant	0x20	0x20	recorder-linux/src/native/game/land/combat.rs:43
 army.LandCombatant	0xd8	0xd0	engine-native/src/cland_combatant.rs:99
+country.CAPTURED_PROVINCES	0x60	0x68	recorder-linux/src/native/game/diplomacy/overview.rs:23
 country.Country	0x8	0x8	recorder-linux/src/native/game.rs:702
 country.Country	0xc	0xc	recorder-linux/src/native/game.rs:719
 country.Country	0x10	0x10	recorder-linux/src/native/game/appearance.rs:92
@@ -120,6 +121,11 @@ country.RelationStatus	0x300	0x2f0	recorder-linux/src/native/game/diplomacy/rela
 country.RelationSubject	0x8	0x8	engine-resources/src/trade_opinion.rs:310
 country.RelationSubject	0x10	0xc	recorder-linux/src/native/game/intel/operations/trade.rs:51
 country.RelationSubject	0x14	0x10	recorder-linux/src/native/game/intel/operations/trade.rs:52
+deploy.ContentMap	0x8	0x20	recorder-linux/src/native/game/ordered.rs:7
+equipment.Character	0x98	0x98	recorder-linux/src/native/game/politics/roles.rs:24
+equipment.Character	0xa0	0xb8	recorder-linux/src/native/game/ordered.rs:7
+equipment.Character	0xb0	0xd0	recorder-linux/src/native/game/politics/roles.rs:25
+equipment.Character	0xb8	0xf0	recorder-linux/src/native/game/ordered.rs:7
 equipment.Human	0x20	0x20	recorder-linux/src/native/game.rs:629
 equipment.Human	0x40	0x40	recorder-linux/src/native/game.rs:628
 equipment.Human	0x70	0x70	recorder-linux/src/native/game.rs:635
@@ -187,6 +193,7 @@ parts.GameDate	0x10	0x10	recorder-linux/src/native/game.rs:482
 parts.LandBorderWarCombatant	0x4c0	0x4b8	recorder-linux/src/native/game/cores/conflicts.rs:8
 parts.LandBorderWarCombatant	0x500	0x4f8	engine-decisions/src/border_effect_demand/linux.rs:5
 parts.LandBorderWarCombatant	0x520	0x518	engine-decisions/src/border_effect_demand/linux.rs:6
+parts.PeaceConference	0x1f8	0x298	recorder-linux/src/native/game/diplomacy/peace.rs:28
 parts.PoliticalStatus	0x20	0x20	recorder-linux/src/native/game/politics/power/government.rs:100
 parts.PoliticalStatus	0xa0	0xa0	recorder-linux/src/native/game/politics.rs:167
 parts.PoliticalStatus	0xc8	0xc8	recorder-linux/src/native/game.rs:884
@@ -208,6 +215,7 @@ production.BorderCountry	0x20	0x20	engine-resources/src/trade_opinion.rs:21
 production.BorderCountry.STRIDE	0x40	0x40	engine-resources/src/trade_opinion.rs:19
 production.BorderHolder	0x48	0x48	engine-resources/src/trade_opinion.rs:18
 production.ForceSeen	0x10	0x10	engine-resources/src/trade_opinion.rs:28
+production.IndustrialOrganisation	0x140	0x140	recorder-linux/src/native/game/equipment/organisations.rs:51
 production.OpinionDatabase	0x28	0x28	engine-resources/src/trade_opinion.rs:40
 production.OpinionDatabase	0x40	0x40	engine-resources/src/trade_opinion.rs:41
 production.OpinionDefinition	0x8	0x8	engine-resources/src/trade_opinion.rs:42
@@ -215,6 +223,8 @@ production.OpinionDefinition	0x70	0x68	recorder-linux/src/native/game/intel/oper
 production.OpinionDefinition	0x79	0x71	recorder-linux/src/native/game/intel/operations/trade.rs:44
 production.OpinionModifier	0x28	0x28	engine-resources/src/trade_opinion.rs:38
 production.OpinionModifier	0x30	0x30	engine-resources/src/trade_opinion.rs:39
+production.PriceNode	0x1c	0x20	recorder-linux/src/native/game/market.rs:32
+production.PriceNode	0x24	0x28	recorder-linux/src/native/game/market.rs:33
 production.ResourceExchange	0x80	0x78	recorder-linux/src/native/game/supply/logistics/trade/exchanges.rs:10
 production.ResourceExchange	0x88	0x80	recorder-linux/src/native/game/supply/logistics/trade/exchanges.rs:11
 production.ResourceExchange	0xe0	0xd8	recorder-linux/src/native/game/supply/logistics/trade/exchanges.rs:14
@@ -225,6 +235,22 @@ production.TradeForce	0x278	0x278	engine-resources/src/trade_opinion.rs:25
 production.TradeForce	0x348	0x348	engine-resources/src/trade_opinion.rs:29
 production.TradeMap	0x40	0x40	engine-resources/src/trade_opinion.rs:36
 production.TradeMap	0x268	0x268	engine-resources/src/trade_opinion.rs:35
+projects.BreakthroughProgress	0x8	0x10	recorder-linux/src/native/game/projects.rs:226
+projects.NODE_ENTRY_AT	0x1c	0x20	recorder-linux/src/native/game/projects.rs:227
+raids.MENU_COVERAGE	0x10	0x10	recorder-linux/src/native/game/air/power.rs:11
+raids.MENU_MAPS	0x50	0x58	recorder-linux/src/native/game/air/power.rs:16
+raids.MENU_MAPS	0x60	0x88	recorder-linux/src/native/game/air/power.rs:17
+raids.MENU_NODE_BYTES	0x30	0x30	recorder-linux/src/native/game/air/power.rs:181
+raids.MENU_REDUCTIONS	0x30	0x30	recorder-linux/src/native/game/air/power.rs:15
+raids.SCORE_BYTES	0x88	0xc8	recorder-linux/src/native/game/air/power.rs:18
+raids.SCORE_ENEMY	0x8	0x8	recorder-linux/src/native/game/air/power.rs:10
+raids.SCORE_ENEMY_MISSIONS	0x2a	0x2a	recorder-linux/src/native/game/air/power.rs:14
+raids.SCORE_FRIENDLY_MISSIONS	0x28	0x28	recorder-linux/src/native/game/air/power.rs:13
+raids.SCORE_IMPACT	0x18	0x18	recorder-linux/src/native/game/air/power.rs:12
+raids.SCORE_MENU	0x30	0x30	recorder-linux/src/native/game/air/power.rs:15
+raids.SCORE_MENU_BYTES	0x40	0x80	recorder-linux/src/native/game/air/power.rs:17
+raids.SCORE_NUMBERS	0x2c	0x2c	recorder-linux/src/native/game/air/power.rs:14
+raids.SCORE_SPOTTING	0x80	0xc0	recorder-linux/src/native/game/air/power.rs:18
 ship.NavalCombatant	0x18	0x18	recorder-linux/src/native/game/commands/owners.rs:115
 ship.NavalCombatant	0x20	0x20	recorder-linux/src/native/game/naval/details.rs:389
 ship.NavalCombatant	0xe8	0xe0	recorder-linux/src/native/game/land/combat.rs:66

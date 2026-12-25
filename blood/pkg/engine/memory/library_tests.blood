@@ -46,18 +46,14 @@ test "a text of the Windows game is short when its capacity says so" {
     assert heap_span(header_of(bytes)) == .Some(Part { from: 0x5000, length: 8 })
 }
 
-test "a map of the Windows game is told by its mark, and the old forms answer the same" {
+test "a map of the Windows game is told by its mark" {
     let bytes = five_nodes()
     provide { Memory.Recorded(Image.at(0, bytes.clone())) } {
         let .Some(tree) = Tree.read(MAP) else { fail Refused { why: "no map" } }
         assert tree == Tree { head: HEAD, count: 5 }
-        assert tree.links_at(HEAD) == .Some(TreeLinks { left: 0x200, parent: 0x400, right: 0x600, is_head: true })
-        assert tree.links_at(0x500) == .Some(TreeLinks { left: HEAD, parent: 0x600, right: HEAD, is_head: false })
-        let values: Vec<u64> = []
-        let end = try walk_set(HEAD, 5) { value => values.push(value) }
-        assert end.is_ok() && values == [1, 2, 3, 4, 5]
-        let cursor = TreeCursor.from_parts(bytes[MAP..MAP + 16], bytes[HEAD..HEAD + 26])?
-        assert TreeCursor.header(bytes[MAP..MAP + 16])? == (HEAD, 5) && cursor.count() == 5 && cursor.advance()? == .Some(0x200)
+        assert tree.links_at(HEAD) == .Some(TreeLinks { left: 0x200, parent: 0x400, right: 0x600, mark: 1 })
+        assert tree.links_at(0x500) == .Some(TreeLinks { left: HEAD, parent: 0x600, right: HEAD, mark: 0 })
+        assert tree.words() == bytes[MAP..MAP + 16]
     }
     // Another node with the mark, a head without it, and one whose mark is no 1.
     let foreign = five_nodes()

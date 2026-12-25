@@ -48,15 +48,9 @@ test "a map of the native game holds its head, and a side without a node leads t
     provide { Memory.Recorded(Image.at(0, bytes.clone())) } {
         let .Some(tree) = Tree.read(MAP) else { fail Refused { why: "no map" } }
         assert tree == Tree { head: MAP, count: 5 }
-        assert tree.links_at(HEAD) == .Some(TreeLinks { left: 0x200, parent: 0x400, right: 0x600, is_head: true })
-        assert tree.links_at(0x500) == .Some(TreeLinks { left: HEAD, parent: 0x600, right: HEAD, is_head: false })
-        // The old forms know a map only as the Windows game has it.
-        let values: Vec<u64> = []
-        let end = try walk_set(HEAD, 5) { value => values.push(value) }
-        assert end is .Err(.InvalidHead)
-        assert values.is_empty()
-        assert why_of(try TreeCursor.header(bytes[MAP..MAP + 16])) == OTHER_LIBRARY
-        assert why_of(try TreeCursor.from_parts(bytes[MAP..MAP + 16], bytes[HEAD..HEAD + 26])) == OTHER_LIBRARY
+        assert tree.links_at(HEAD) == .Some(TreeLinks { left: 0x200, parent: 0x400, right: 0x600, mark: 1 })
+        assert tree.links_at(0x500) == .Some(TreeLinks { left: HEAD, parent: 0x600, right: HEAD, mark: 0 })
+        assert tree.link(0x500, TreeNode.RIGHT) == .Some(HEAD) && tree.link(0x9000, TreeNode.LEFT).is_none()
     }
     // A parent of 0 is broken, for only a side may be missing.
     bytes.put_u64_le(0x300 + TreeNode.PARENT.offset, 0)

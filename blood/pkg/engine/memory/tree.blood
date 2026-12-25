@@ -21,9 +21,21 @@ pub const TreeNode.SMALL_PAYLOAD: Field<TreeNode, Place> = Field { offset: 0x1c 
 pub struct Tree { pub head: u64, pub count: u64 }
 
 /// Where a node leads. In the head `left` is the first node, `parent` the root and `right` the last, and all three are
-/// the head when there is no node. A link that the game has as 0 where there must be a node stays 0.
+/// the head when there is no node. A link that the game has as 0 where there must be a node stays 0. `mark` is 1 in the
+/// head and 0 in every other node; anything else is no node.
 @derive(Copy, Eq)
-pub struct TreeLinks { pub left: u64, pub parent: u64, pub right: u64, pub is_head: bool }
+pub struct TreeLinks { pub left: u64, pub parent: u64, pub right: u64, pub mark: u8 }
+
+/// The head and the count side by side, for whoever keeps many maps. In the Windows game the map begins with these bytes.
+pub fn Tree.words(tree: Tree) -> [u8; 16] {
+    let words: [u8; 16] = [0; 16]
+    for i in 0u64..8 {
+        words[i] = (tree.head >> (i * 8)).to_u8()
+        words[8 + i] = (tree.count >> (i * 8)).to_u8()
+    }
+    words
+}
+pub fn Tree.from_words(words: [u8]) -> Tree { Tree { head: std.bytes.load_u64_le(words, 0), count: std.bytes.load_u64_le(words, 8) } }
 
 /// The map whose field lies at `map`, `.None` when it cannot be read.
 pub fn Tree.read(map: u64) -> Option<Tree> needs { Memory } {
@@ -50,10 +62,8 @@ pub fn Tree.walk(tree: Tree, visit: u64 -> () fails E) needs { Memory } fails { 
 /// The bytes of a node up to the end of a number in it.
 priv const SET_NODE: u64 = 40
 
-/// Calls `visit` with each number of a set of `size` numbers, in rising order. It knows the head and the size only as the
-/// Windows game has them, and refuses the set of the native game: that is a `Tree`. It goes when its last caller has changed.
+/// Calls `visit` with each number of a set of `size` numbers, in rising order. `head` and `size` are those of a `Tree`.
 pub fn walk_set(head: u64, size: u64, visit: u64 -> () fails E) needs { Memory } fails { SetError, E } {
-    if !Tree.HAS_MARKS { fail .InvalidHead }
     let tree = Tree { head, count: size }
     tree.visit_nodes(SET_NODE) { _, bytes => visit(std.bytes.load_u64_le(bytes, TreeNode.PAYLOAD.offset))? }?
 }
@@ -62,7 +72,7 @@ pub fn walk_set(head: u64, size: u64, visit: u64 -> () fails E) needs { Memory }
 priv fn Tree.visit_nodes(tree: Tree, length: u64, visit: (u64, [u8]) -> () fails E) needs { Memory } fails { SetError, E } {
     let bytes: [u8; 40] = [0; 40]
     let head = tree.node(tree.head, mut bytes[..length])?
-    if !head.is_head { fail .InvalidHead }
+    if head.mark == 0 { fail .InvalidHead }
     if tree.count > (std.u64.MAX - 16) / 8 { fail .BudgetOverflow }
     let budget = tree.count * 8 + 16
     let visited: u64 = 0
@@ -73,12 +83,12 @@ priv fn Tree.visit_nodes(tree: Tree, length: u64, visit: (u64, [u8]) -> () fails
         visit(current, bytes[..length])?
         visited += 1
         let next = tree.step(node.right, head, mut budget, mut bytes[..length])?
-        if !next.is_head {
+        if next.mark == 0 {
             current = node.right
             loop {
                 let below = next.left
                 next = tree.step(below, head, mut budget, mut bytes[..length])?
-                if next.is_head { break }
+                if next.mark != 0 { break }
                 current = below
             }
         } else {
@@ -86,7 +96,7 @@ priv fn Tree.visit_nodes(tree: Tree, length: u64, visit: (u64, [u8]) -> () fails
             current = node.parent
             loop {
                 let above = tree.step(current, head, mut budget, mut bytes[..length])?
-                if above.is_head || above.right != from { break }
+                if above.mark != 0 || above.right != from { break }
                 from = current
                 current = above.parent
             }
@@ -105,40 +115,30 @@ priv fn Tree.step(tree: Tree, address: u64, head: TreeLinks, mut budget: u64, mu
     budget -= 1
     if address == tree.head { return head }
     let links = tree.node(address, mut bytes)?
-    if links.is_head { fail .ForeignSentinel }
+    if links.mark != 0 { fail .ForeignSentinel }
     links
 }
 
 /// Walks a map of a character's roles, and checks each link it takes against the one back.
 @derive(Copy)
-pub struct TreeCursor { priv head: u64, priv next: u64, priv remaining: u32, priv count: u32 }
+pub struct TreeCursor { priv tree: Tree, priv next: u64, priv remaining: u32, priv count: u32 }
 
 pub fn TreeCursor.read(map: u64) -> TreeCursor needs { Memory } fails { Refused } {
     let .Some(tree) = Tree.read(map) else { return refused("character role map header unreadable")? }
     let _ = tree.role_count()?
-    let sentinel: [u8; 32] = [0; 32]
-    if !Memory.copy(tree.head, mut sentinel[..TreeLinks.LENGTH]) { return refused("character role map sentinel unreadable")? }
-    tree.cursor(sentinel[..TreeLinks.LENGTH])?
+    let .Some(head) = tree.links_at(tree.head) else { return refused("character role map sentinel unreadable")? }
+    TreeCursor.of(tree, head)?
 }
-
-priv const OTHER_LIBRARY: str = "character role map copied as the Windows game has it"
-/// The head node and the count, from the 16 bytes of the map in the Windows game. The native game has none of both there,
-/// so its map is refused. This and `from_parts` go when their last caller has changed to `Tree.of` and `TreeCursor.of`.
+/// The head node and the count, from the 16 bytes that `Tree.words` gives.
 pub fn TreeCursor.header(words: [u8]) -> (u64, u32) fails { Refused } {
-    if !Tree.HAS_MARKS { return refused(OTHER_LIBRARY)? }
-    let tree = Tree.of(0, words)
+    let tree = Tree.from_words(words)
     let count = tree.role_count()?
     (tree.head, count)
 }
-/// `sentinel` holds the first 26 bytes of the head node.
+/// The same as `of`, from the 16 bytes that `Tree.words` gives and the first `TreeLinks.LENGTH` bytes of the head node.
 pub fn TreeCursor.from_parts(words: [u8], sentinel: [u8]) -> TreeCursor fails { Refused } {
-    let _ = TreeCursor.header(words)?
-    Tree.of(0, words).cursor(sentinel)?
-}
-
-/// The cursor of a map from the first bytes of its head node.
-priv fn Tree.cursor(tree: Tree, sentinel: [u8]) -> TreeCursor fails { Refused } {
-    if Tree.HAS_MARKS && sentinel[TreeNode.NIL.offset] != 1 { return refused("character role map sentinel invalid")? }
+    let tree = Tree.from_words(words)
+    let _ = tree.role_count()?
     TreeCursor.of(tree, tree.links(tree.head, sentinel))?
 }
 priv fn Tree.role_count(tree: Tree) -> u32 fails { Refused } {
@@ -150,7 +150,7 @@ priv fn Tree.role_count(tree: Tree) -> u32 fails { Refused } {
 /// The cursor of a map from the links of its head.
 pub fn TreeCursor.of(tree: Tree, head: TreeLinks) -> TreeCursor fails { Refused } {
     let count = tree.role_count()?
-    if !head.is_head { return refused("character role map sentinel invalid")? }
+    if head.mark != 1 { return refused("character role map sentinel invalid")? }
     if head.left == 0 { return refused(BROKEN_LINK)? }
     if (count == 0) != (head.left == tree.head) { return refused("character role map size disagrees with sentinel")? }
     if count == 0 {
@@ -159,7 +159,7 @@ pub fn TreeCursor.of(tree: Tree, head: TreeLinks) -> TreeCursor fails { Refused 
             if link != tree.head { return refused("empty character role map links invalid")? }
         }
     }
-    TreeCursor { head: tree.head, next: head.left, remaining: count, count }
+    TreeCursor { tree, next: head.left, remaining: count, count }
 }
 pub fn TreeCursor.count(cursor: TreeCursor) -> u32 { cursor.count }
 
@@ -169,21 +169,20 @@ priv fn reach(node: u64, offset: u64) -> u64 fails { Refused } {
     if offset > std.u64.MAX - node { return refused("character address overflow")? }
     node + offset
 }
-/// One link of a node. A side without a node leads to the head, as in `TreeLinks`.
 priv fn TreeCursor.link(cursor: TreeCursor, node: u64, which: Field<TreeNode, Object<TreeNode>>) -> u64 needs { Memory } fails { Refused } {
-    let .Some(next) = engine.memory.read<u64>(reach(node, which.offset)?) else { return refused(BROKEN_LINK)? }
-    if next != 0 { return next }
-    if Tree.HAS_MARKS || which.offset == TreeNode.PARENT.offset { return refused(BROKEN_LINK)? }
-    cursor.head
+    let _ = reach(node, which.offset)?
+    let next = cursor.tree.link(node, which) ?? 0
+    if next == 0 { return refused(BROKEN_LINK)? }
+    next
 }
 priv fn TreeCursor.is_live(cursor: TreeCursor, node: u64) -> bool needs { Memory } fails { Refused } {
-    if !Tree.HAS_MARKS { return node != cursor.head }
-    engine.memory.read<u8>(reach(node, TreeNode.NIL.offset)?) == .Some(0)
+    let _ = reach(node, TreeNode.NIL.offset)?
+    cursor.tree.mark(node) == .Some(0)
 }
 
 /// The next node, or `.None` behind the last one.
 pub fn TreeCursor.advance(mut cursor: TreeCursor) -> Option<u64> needs { Memory } fails { Refused } {
-    let head = cursor.head
+    let head = cursor.tree.head
     if cursor.remaining == 0 {
         if cursor.next != head { return refused("character role map contains excess nodes")? }
         return .None

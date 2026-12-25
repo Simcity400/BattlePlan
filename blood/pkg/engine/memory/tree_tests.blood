@@ -123,3 +123,30 @@ test "the nodes of a hash map are met once each, and as many as it says" {
     bytes.put_u64_le(0x300, 0x9000)
     assert hashed(bytes, 3) is .Err(.UnreadableNode)
 }
+
+test "a link read alone is the one that is read with the others" {
+    let bytes = five_nodes()
+    provide { Memory.Recorded(Image.at(0, bytes.clone())) } {
+        let .Some(tree) = Tree.read(MAP) else { fail Refused { why: "no map" } }
+        assert Tree.head_at(MAP) == .Some(HEAD) && read<u64>(MAP + Tree.COUNT_AT) == .Some(5)
+        for node in [HEAD, 0x200, 0x300, 0x400, 0x500, 0x600] {
+            let .Some(links) = tree.links_at(node) else { fail Refused { why: "no node" } }
+            assert tree.link(node, TreeNode.LEFT) == .Some(links.left) && tree.link(node, TreeNode.RIGHT) == .Some(links.right)
+            assert tree.link(node, TreeNode.PARENT) == .Some(links.parent) && tree.mark(node) == .Some(links.mark)
+        }
+    }
+}
+
+test "a set and a cursor begin with the head and the count of a map" {
+    let bytes = five_nodes()
+    provide { Memory.Recorded(Image.at(0, bytes.clone())) } {
+        let .Some(tree) = Tree.read(MAP) else { fail Refused { why: "no map" } }
+        assert Tree.from_words(tree.words()) == tree && TreeCursor.header(tree.words())? == (HEAD, 5)
+        let values: Vec<u64> = []
+        let end = try walk_set(tree.head, tree.count) { value => values.push(value) }
+        assert end.is_ok() && values == [1, 2, 3, 4, 5]
+        let cursor = TreeCursor.from_parts(tree.words(), bytes[HEAD..HEAD + TreeLinks.LENGTH])?
+        assert cursor.count() == 5
+        assert cursor.advance()? == .Some(0x200)
+    }
+}
