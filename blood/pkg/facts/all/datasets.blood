@@ -624,7 +624,6 @@ pub fn Dataset.other_country_of(dataset: Dataset, answer: facts.kit.Answer, row:
         .LicenceTotals | .Licences => facts.economy.licence_sides(key).1
         .Trade | .TradeTotals => if key.low == facts.economy.NO_SLOT { .None } else { .Some(key.low.to_u32()) }
         .Volunteers => if key.low == facts.diplomacy.NO_OTHER { .None } else { .Some(key.low.to_u32()) }
-    match dataset {
         .CasualtyPairs => wars_other_country_of(dataset, answer.keys[row])
         _ => .None
     }
@@ -639,6 +638,7 @@ pub fn every_dataset() -> Vec<Dataset> {
     all.append_copy(every_players())
     all.append_copy(every_diplomacy())
     all.append_copy(every_land())
+    all.append_copy(every_production())
     all.append_copy(every_politics())
     all.append_copy(every_shared())
     all.append_copy(every_intelligence())

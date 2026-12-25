@@ -723,42 +723,90 @@ priv fn Found.take_swept(mut found: Found, move sweep: AnySweep) {
             found.research = .Some(own.found())
         }
         .MarketDeals(boxed) => {
+            let held = move boxed
+            let own = held.take()
             found.deals = .Some(own.found())
+        }
         .TradeRates(boxed) => {
+            let held = move boxed
+            let own = held.take()
             found.trade_rates = .Some(own.found())
+        }
         .LicenceRates(boxed) => {
+            let held = move boxed
+            let own = held.take()
             found.licence_rates = .Some(own.found())
+        }
         .CivilWars(boxed) => {
+            let held = move boxed
+            let own = held.take()
             found.civil_wars = .Some(own.found())
+        }
         .Pacts(boxed) => {
+            let held = move boxed
+            let own = held.take()
             found.pacts = .Some(own.found())
+        }
         .PeaceDeals(boxed) => {
+            let held = move boxed
+            let own = held.take()
             found.peaces = .Some(own.found())
+        }
         .Subjects(boxed) => {
+            let held = move boxed
+            let own = held.take()
             found.subjects = .Some(own.found())
+        }
         .Ideas(boxed) => {
+            let held = move boxed
+            let own = held.take()
             found.ideas = .Some(own.found())
+        }
         .IdeaNames(boxed) => {
+            let held = move boxed
+            let own = held.take()
             found.idea_names = .Some(own.found())
+        }
         .Focuses(boxed) => {
+            let held = move boxed
+            let own = held.take()
             found.focuses = .Some(own.found())
+        }
         .RulingParty(boxed) => {
+            let held = move boxed
+            let own = held.take()
             found.ruling = .Some(own.found())
+        }
         .GovernmentChanges(boxed) => {
+            let held = move boxed
+            let own = held.take()
             found.governments = .Some(own.found())
+        }
         .Tenures(boxed) => {
             let held = move boxed
             let own = held.take()
             found.tenures = .Some(facts.shared.TenureSweep.found(own))
         }
         .Aces(boxed) => {
+            let held = move boxed
+            let own = held.take()
             found.aces = .Some(own.found())
+        }
         .AirLossHoles(boxed) => {
+            let held = move boxed
+            let own = held.take()
             found.air_loss_holes = .Some(own.found())
+        }
         .Bombing(boxed) => {
+            let held = move boxed
+            let own = held.take()
             found.bombing = .Some(own.found())
+        }
         .Threats(boxed) => {
+            let held = move boxed
+            let own = held.take()
             found.threats = .Some(own.found())
+        }
         .NavalBattles(boxed) => {
             let held = move boxed
             let own = held.take()
@@ -780,26 +828,47 @@ priv fn Found.take_swept(mut found: Found, move sweep: AnySweep) {
             found.refit_lines = .Some(own.found())
         }
         .Casualties(boxed) => {
+            let held = move boxed
+            let own = held.take()
             found.casualties = .Some(own.found())
+        }
         .FactionHistory(boxed) => {
+            let held = move boxed
+            let own = held.take()
             found.faction_history = .Some(own.found())
+        }
         .FactionNames(boxed) => {
+            let held = move boxed
+            let own = held.take()
             found.faction_names = .Some(own.found())
+        }
         .FactionRules(boxed) => {
+            let held = move boxed
+            let own = held.take()
             found.faction_rules = .Some(own.found())
+        }
         .OwnWars(boxed) => {
+            let held = move boxed
+            let own = held.take()
             found.own_wars = .Some(own.found())
+        }
         .PeaceRows(boxed) => {
+            let held = move boxed
+            let own = held.take()
             found.peace_rows = .Some(own.found())
+        }
         .WarOverview(boxed) => {
+            let held = move boxed
+            let own = held.take()
             found.war_overview = .Some(own.found())
+        }
     }
 }
 
 /// The wanted findings of one run: those that the recording holds, and the others made in one pass. Fails as `facts.sweep.sweep` does.
 pub fn found_in(on: record.file.Recording, run: record.file.Run, wanted: [Finding], stop: record.write.Stop, mut unpacker: record.file.Unpacker) -> Found needs { record.file.Reading, std.tasks.Tasks } fails { record.write.NotWritten } {
     let found = held_in(on, run, wanted)
-    let left: Vec<Finding> = [finding for finding in wanted if !found.has(finding)]
+    let left: Vec<Finding> = [finding for finding in wanted if !found.has(finding) && finding != .Temperatures]
     if !left.is_empty() {
         let Made { found: more, .. } = find(on, run, left, stop, mut unpacker)?
         found.take_in(move more)
@@ -822,7 +891,7 @@ pub fn reads_of(finding: Finding) -> Vec<facts.kit.Field> { facts.sweep.Sweep.re
 pub struct Made { pub found: Found, pub is_whole: bool }
 /// Makes the wanted findings of one run in one pass, whatever the recording holds.
 pub fn find(on: record.file.Recording, run: record.file.Run, wanted: [Finding], stop: record.write.Stop, mut unpacker: record.file.Unpacker) -> Made needs { record.file.Reading, std.tasks.Tasks } fails { record.write.NotWritten } {
-    let sweeps: Vec<AnySweep> = [finding.begin(run.directory.run) for finding in wanted]
+    let sweeps: Vec<AnySweep> = [finding.begin(run.directory.run) for finding in wanted if finding != .Temperatures]
     let is_whole = facts.sweep.sweep(on, run, mut sweeps, stop, mut unpacker)?
     let found = Found.nothing(run.directory.run)
     for sweep in move sweeps { found.take_swept(move sweep) }
