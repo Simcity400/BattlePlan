@@ -163,6 +163,38 @@ fn hour_cost(at: str, run: u32, frames: Frames, index: map.base.sight.CountryInd
     })
 }
 
+/// What a start with a filled cache pays for the shaders of all techniques of the map's files: `asked` as the load does it, which first asks
+/// the store what is missing and then has the part take its answers, and once without the question. Ours alone: X4 compares a start with Rust.
+fn shaders_cost(args: Vec<str>, ask: map.world.LoadAsk, stop: content.layers.Stop, mut out: Out) needs { All } fails { Broken } {
+    let lines: Vec<str> = []
+    // The first start fills the cache.
+    for round in 0u32..7 {
+        let asked = round % 2 == 1
+        let (asking, taking, count, compiled) = one_start(args, ask, stop, asked)?
+        lines.push("start $round, ${if asked { "asked before" } else { "not asked" }}: question $asking, answers $taking thousand ticks, $count techniques, $compiled compiled")
+    }
+    for line in lines { std.sys.Stdio.eprintln(line) }
+    out.lines("shaders of a start", lines)
+}
+priv fn one_start(args: Vec<str>, ask: map.world.LoadAsk, stop: content.layers.Stop, asked: bool) -> (u64, u64, u64, u64) needs { All } fails { Broken } {
+    let shaders = shade.Store.open(args[6], .Some("${args[3]}/start"))
+    defer shaders.close()
+    let basis = basis_with(args, ask, shaders, stop)?
+    defer basis.close()
+    let (asking, taking, count) = (0u64, 0u64, 0u64)
+    for file in map.world.EFFECTS {
+        let effect = map.world.shown_effect(basis, shaders, map.world.ProgramAsk { file: file.clone(), techniques: [] }) catch { shade.ShaderFault { .. } => continue }
+        let names = [own.name.clone() for own in effect.program.techniques]
+        let begun = sys.process.Native.cycle_counter()
+        if asked { let _ = shaders.missing(effect, names) }
+        let between = sys.process.Native.cycle_counter()
+        for name in names { if (try shaders.compiled(effect, name)) is .Ok(_) { count += 1 } }
+        asking += between - begun
+        taking += sys.process.Native.cycle_counter() - between
+    }
+    (asking / 1000, taking / 1000, count, shaders.told().compiled)
+}
+
 /// What the whole basis costs as the map loads it, and the ground's pictures behind it.
 fn ground(basis: map.world.Basis, ask: map.world.LoadAsk, shaders: shade.Store, whole: map.world.ApartCost, mut out: Out) needs { All } fails { Broken } {
     let lines = ["${whole.what}|${whole.ticks}|${whole.spent}|0"].to_vec()

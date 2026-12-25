@@ -1,0 +1,111 @@
+/// The card over the marker of a battle at sea (Rust: `naval_marker_tooltips.rs`).
+namespace map.windows.naval_combat
+
+/// The columns that the card over a battle's marker is read from.
+pub fn marker_reads() -> Vec<record.derive.Reads> {
+    let reads: Vec<record.derive.Reads> = [
+        record.derive.Reads { table: .NavalCombatDetails, columns: "*" }
+        record.derive.Reads { table: .NavalCombatShips, columns: "ship state member_source group_index member_index live_ship live_convoy" }
+        record.derive.Reads { table: .Ships, columns: "task_force" }
+        record.derive.Reads { table: .TaskForces, columns: "roster_owner" }
+        record.derive.Reads { table: .TaskForceCounterInputs, columns: "attached_headquarters" }
+    ]
+    for read in record.derive.names.READS { reads.push(record.derive.Reads { table: read.table, columns: read.columns.clone() }) }
+    reads
+}
+
+/// The card over the marker of a battle: who fights with how many units and convoys (Rust: `naval_marker_tooltips::build`). It never fails, what it could not tell stands in `refused`.
+///
+/// ```blood
+/// room.card(given, marker_reads(), { desk => marker_card(desk, battle) })
+/// ```
+pub fn marker_card(desk: map.windows.land_combat.host.Desk, battle: u64) -> map.base.Tooltip {
+    let card = map.base.Tooltip.default()
+    if desk.engagements.provenance.limitation() is .Some(why) { card.refused.insert("naval marker $battle: $why", 1) }
+    match move (try card_text(desk, battle)) {
+        .Ok(text) => card.body = text
+        .Err(refusal) => card.refused.insert("naval marker $battle: ${refusal.why}", 1)
+    }
+    card
+}
+priv fn card_text(desk: map.windows.land_combat.host.Desk, id: u64) -> str fails { content.Refused } {
+    let words = desk.words
+    if map.windows.land_combat.texts.no_intel(words, desk.engagements.naval(id))? is .Some(text) { return text }
+    let sea = Sea.of(desk)?
+    let found: Option<record.tables.domains.land.NavalCombatDetailsRow> = sea.row(id)?
+    let .Some(detail) = found else { fail content.Refused { why: why_not(try sea.card_table(.NavalCombatDetails)) ?? "NavalCombatDetails lacks combat $id" } }
+    sea.card_table(.NavalCombatShips)?
+    let members = sea.ships(id)?
+    members.retain({ own => stands_in_group(own) })
+    members.sort_by { a, b => a.side.cmp(b.side).then(a.group_index.cmp(b.group_index)).then(a.member_index.cmp(b.member_index)) }
+    let ours = desk.viewer.ours
+    let headquarters = 0i32
+    for side in 0u64..2 {
+        if !sea.takes_part(detail.sides[side].summary.countries, ours)? { continue }
+        if std.slice.any(members, { own => own.side.to_u64() == side && own.live_ship != 0 }) { headquarters = sea.headquarters(members, side, ours)? }
+        break
+    }
+    let member: [bool; 2] = [false, false]
+    for side in 0u64..2 { member[side] = sea.takes_part(detail.sides[side].summary.countries, ours)? || sea.takes_part(detail.sides[side].summary.secondary_countries, ours)? }
+    let names = CountryNames.of(sea)
+    let text = ""
+    for side in 0u64..2 {
+        let convoys = 0i32
+        for own in members { if own.side.to_u64() == side && own.live_convoy != 0 && own.state != 16 { convoys += 1 } }
+        let countries = map.windows.land_combat.texts.country_list(detail.sides[side].summary.countries, { raw => names.participant(raw)? })?
+        let key = "NAVAL_COMBAT_TOOLTIP_${if side == 0 { "ATTACKER" } else { "DEFENDER" }}${if convoys != 0 { "_WITH_CONVOYS" } else { "" }}"
+        let line = words.say(key, [("TCOUNT", .Int32(detail.sides[side].units.len().to_i32())), ("CONVOY_COUNT", .Int32(convoys)), ("COUNTRIES", .Text(countries)), ("HQCOUNT", .Int32(headquarters))])?
+        text.push("$line\n")
+    }
+    text.push(map.windows.land_combat.texts.outlook(words, [0, 0], member)?)
+    "${map.base.with_newlines(text, 1)}${words.say("NAVAL_COMBAT_CLICK_DESC", [])?}"
+}
+priv fn why_not(answer: Result<(), content.Refused>) -> Option<str> { if answer is .Err(refusal) { .Some(refusal.why.clone()) } else { .None } }
+priv fn CountryNames.participant(names: CountryNames, country: u32) -> str fails { content.Refused } {
+    let .Some(slot) = names.sea.desk.links.slot(country) else { fail content.Refused { why: "CountryLinks lacks participant $country" } }
+    names.name(slot, "")?
+}
+/// Refuses a table that is not whole, in the words of the card.
+priv fn Sea.card_table(sea: Sea, table: record.tables.Table) fails { content.Refused } {
+    let name = table.name()
+    let .Some(held) = sea.frame().table(table) else { fail content.Refused { why: "$name is unavailable (${record.derive.NOT_SELECTED})" } }
+    match held.stand {
+        .Complete => ()
+        .Truncated { missing } => fail content.Refused { why: "$name is truncated ($missing rows unread)" }
+        .Unavailable { reason } => fail content.Refused { why: "$name is unavailable ($reason)" }
+        .NotRecorded { capture } => fail content.Refused { why: "$name is not recorded in a ${mode_name(capture)} recording" }
+    }
+}
+/// Whether the country at a slot is among some countries.
+priv fn Sea.takes_part(sea: Sea, countries: [u32], slot: u32) -> bool fails { content.Refused } {
+    let missing: Option<u32> = .None
+    for country in countries {
+        let placed = sea.desk.links.slot(country)
+        if placed == .Some(slot) { return true }
+        if placed is .None && missing is .None { missing = .Some(country) }
+    }
+    if missing is .Some(country) { fail content.Refused { why: "CountryLinks lacks participant $country" } }
+    false
+}
+/// The headquarters that belongs to the first of our task forces that has one.
+priv fn Sea.headquarters(sea: Sea, members: [record.tables.domains.land.NavalCombatShipRow], side: u64, ours: u32) -> i32 fails { content.Refused } {
+    sea.card_table(.Ships)?
+    sea.card_table(.TaskForces)?
+    sea.card_table(.TaskForceCounterInputs)?
+    let seen: Vec<u64> = []
+    for member in members {
+        if member.side.to_u64() != side || member.live_ship == 0 { continue }
+        let ship: Option<record.tables.domains.naval.ShipRow> = sea.row(member.ship)?
+        let .Some(own) = ship else { fail content.Refused { why: "Ships lacks ship ${member.ship}" } }
+        if seen.contains(own.task_force) { continue }
+        seen.push(own.task_force)
+        let force: Option<record.tables.domains.naval.TaskForceRow> = sea.row(own.task_force)?
+        let .Some(fleet) = force else { fail content.Refused { why: "TaskForces lacks task force ${own.task_force}" } }
+        let .Some(owner) = sea.desk.links.slot(fleet.roster_owner) else { fail content.Refused { why: "CountryLinks lacks roster owner ${fleet.roster_owner}" } }
+        if owner != ours { continue }
+        let input: Option<record.tables.domains.presentation.TaskForceCounterInputRow> = sea.row(fleet.id)?
+        let .Some(known) = input else { fail content.Refused { why: "TaskForceCounterInputs lacks task force ${fleet.id}" } }
+        if known.attached_headquarters != 0 { return known.attached_headquarters }
+    }
+    0
+}

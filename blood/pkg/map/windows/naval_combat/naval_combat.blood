@@ -1,13 +1,221 @@
-/// The windows of naval battles and their results. Unit M20 writes it.
+/// The windows of a battle at sea and of its result. Unit M20 writes it, after pull request #2060.
+///
+/// They stand in the window of `map.windows.land_combat.host`, which reads the rows, lays out and paints. This folder has three things:
+/// - what those windows show, written from the rows of an hour: `bind_environment` (environment.blood, convoys.blood), `bind_details` (details.blood, wings.blood, results.blood), `bind_summary_hovers`,
+///   `bind_ship_hovers`, `SeaFigures` (figures.blood, carriers.blood), `marker_card`. All of them work with `Sea` (sea.blood), the modifiers of a ship (sources.blood) and their trees (trees.blood);
+/// - every text of the sea window as a function of plain values, which a simulated battle fills from its report: ships.blood, planes.blood, sides.blood, sky.blood;
+/// - how the entry of a ship or a wing is fitted: entries.blood.
+///
+/// No battle at sea is drawn on the map: the game never shows one there.
 namespace map.windows.naval_combat
 
-/// What it holds of the game's files, and on the card.
-pub struct NavalCombat {}
+/// What it holds of the game's files. Nothing of it is on the card.
+pub struct NavalCombat {
+    /// The game's numbers for battles at sea. One, or none.
+    defines: Vec<content.tables.naval_combat_defines.Defines>
+    escape: Result<EscapeDefines, str>
+    /// What screens give to a ship that flees, by `ESCAPE_KEYS`: first `screening_bonus`, then `capital_screening_bonus`.
+    escape_screening: Vec<Result<i64, str>>
+    /// What they give to the sorties of all planes and of fighters, in the same order.
+    sortie_screening: Vec<Option<i64>>
+    /// The two modifiers themselves.
+    screening: [Result<content.script.modifiers.Modifiers, str>; 2]
+    /// By `WEATHERS`.
+    weathers: Vec<Result<content.script.modifiers.Modifiers, str>>
+    /// The modifiers of single sea regions by their names.
+    custom_sea: std.BTreeMap<str, Result<content.script.modifiers.Modifiers, str>>
+    seas: Result<Seas, str>
+    /// How strong the weapons of a convoy may be, by the files alone.
+    convoy_bound: Result<[i64; 2], str>
+    /// The colour of the pride of a fleet.
+    pride: Result<[f32; 4], str>
+    /// The names that this program knows modifiers by.
+    modifier_names: record.derive.modifiers.ModifierNames
+    /// Texts that the game wrote into the recording, for a map in another language.
+    labels: map.base.RecordedLabels
+}
+priv const SCREENING_BONUSES: [str; 2] = ["screening_bonus", "capital_screening_bonus"]
+priv const SORTIE_NAMES: [str; 2] = ["sortie_efficiency", "fighter_sortie_efficiency"]
 
-pub fn NavalCombat.load(given: map.world.LoadGiven, mut uploads: map.base.Uploads, mut notes: Vec<str>) -> NavalCombat needs { map.world.Loading } fails { content.Failure, shade.ShaderFault, wgpu.CardFault } { sys.missing() }
+pub fn NavalCombat.load(given: map.world.LoadGiven, mut _uploads: map.base.Uploads, mut notes: Vec<str>) -> NavalCombat needs { map.world.Loading } fails { content.Failure, shade.ShaderFault, wgpu.CardFault } {
+    let basis: view map.world.Basis = given.basis
+    let layers = basis.layers()
+    let words = layers.words()
+    let database: view content.names.equipment.Database = basis.names.equipment
+    // The notes come in the order in which the app tells them.
+    for misread in database.misreads { notes.push("Convoy equipment content: $misread; the weapon bound follows the game's reading.") }
+    let convoy_bound = (try convoy_bound_of_files(words, database)).map_err({ move refusal => refusal.why })
+    if convoy_bound is .Err(why) { notes.push("Weapon totals stay a dash while convoys are in a battle: the recording does not hold the convoy equipment's weapon values ($why).") }
+    let defines: Vec<content.tables.naval_combat_defines.Defines> = []
+    match move (try content.tables.naval_combat_defines.from_numbers(basis.rules)) {
+        .Ok(own) => {
+            if own.piercing is .Err(why) { notes.push("Naval piercing defines: $why; the light and heavy gun piercing explanations are unavailable.") }
+            defines.push(own)
+        }
+        .Err(failure) => notes.push("Naval combat defines: ${failure.why}; positioning, screening and anti-air are unavailable.")
+    }
+    if database.lost is .Some(why) { notes.push("Naval air entries: stacked equipment definitions are unavailable: $why.") }
+    let modifier_names = record.derive.modifiers.ModifierNames { held: match words.keywords { .Ok(tables) => .Some([name.clone() for name in tables.modifier_names]), .Err(_) => .None } }
+    let Blocks { screening, files, whole, weathers, custom_sea, told_by_files } = read_blocks(basis)
+    let escape_screening: Vec<Result<i64, str>> = []
+    for at in 0u64..2 { for key in ESCAPE_KEYS { escape_screening.push(escape_value(screening[at], files[at], whole, SCREENING_BONUSES[at], key, modifier_names)) } }
+    let sortie_screening = sortie_values(screening, files, whole, told_by_files, mut notes)
+    tell_weathers(weathers, whole, told_by_files, mut notes)
+    for note in told_by_files { notes.push("Naval screening static modifiers: $note") }
+    if !custom_sea.is_empty() { for note in told_by_files { notes.push("Naval custom sea static modifiers: $note") } }
+    let seas: Result<Seas, str> = if kinds_of_units(basis) is .Some(own) { (try Seas.of(own, basis.rules)).map_err({ move refusal => refusal.why }) } else { .Err(NO_UNITS) }
+    let escape = (try EscapeDefines.read(basis.rules)).map_err({ move failure => failure.why })
+    let pride = (try pride_color(basis.rules)).map_err({ move refusal => refusal.why })
+    let labels = map.base.RecordedLabels.prepare(basis.language, basis.texts.language, layers)
+    NavalCombat { defines, escape, escape_screening, sortie_screening, screening, weathers, custom_sea, seas, convoy_bound, pride, modifier_names, labels }
+}
+
+/// The game's static modifiers that the windows need, read once for all of them. The app reads their files four times, and tells what the files had to say each time.
+priv struct Blocks {
+    screening: [Result<content.script.modifiers.Modifiers, str>; 2]
+    /// Why each of the two is refused, without its name: the file and the reason.
+    files: [Option<(str, str)>; 2]
+    /// Why there are none at all.
+    whole: Option<str>
+    weathers: Vec<Result<content.script.modifiers.Modifiers, str>>
+    custom_sea: std.BTreeMap<str, Result<content.script.modifiers.Modifiers, str>>
+    /// What the files had to say, a sentence each.
+    told_by_files: Vec<str>
+}
+priv fn read_blocks(basis: map.world.Basis) -> Blocks needs { map.world.Loading } {
+    let custom: std.BTreeSet<str> = std.BTreeSet.new()
+    basis.regions.for_each { _, area => for name in area.static_modifier_names { let _ = custom.insert(name.clone()) } }
+    let names: Vec<str> = [name.clone() for name in SCREENING_BONUSES]
+    for name in WEATHERS { names.push(name.clone()) }
+    for name in custom.to_vec_cloned() { names.push(name.clone()) }
+    let out = Blocks { screening: [.Err(""), .Err("")], files: [.None, .None], whole: .None, weathers: [], custom_sea: std.BTreeMap.new(), told_by_files: [] }
+    let read = try content.politics.static_modifiers.read_blocks(basis.layers(), basis.names.names, names)
+    match read {
+        .Ok(found) => {
+            out.told_by_files = found.notes.clone()
+            for at in 0..names.len() { out.take(at, names[at], found.blocks[at]) }
+        }
+        .Err(failure) => {
+            out.whole = .Some(failure.why.clone())
+            for at in 0u64..2 { out.screening[at] = .Err("${SCREENING_BONUSES[at]} in ${content.politics.static_modifiers.DIRECTORY}: ${failure.why}") }
+            for at in 2..names.len() { if at < 2 + WEATHERS.len() { out.weathers.push(.Err("${names[at]}: ${failure.why}")) } else { out.custom_sea.insert(names[at].clone(), .Err("${names[at]}: ${failure.why}")) } }
+        }
+    }
+    out
+}
+/// Puts the block of the name at a place where it belongs: first the two of screens, then the weathers, then those of single seas.
+priv fn Blocks.take(mut blocks: Blocks, at: u64, name: str, read: Result<content.script.modifiers.Modifiers, content.script.modifiers.Refusal>) {
+    let own: Result<content.script.modifiers.Modifiers, str> = match read { .Ok(block) => .Ok(block.copied()), .Err(refusal) => .Err("${refusal.modifier} in ${refusal.file}: ${refusal.reason}") }
+    if at >= 2 + WEATHERS.len() {
+        blocks.custom_sea.insert(name.clone(), move own)
+        return
+    }
+    if at >= 2 {
+        blocks.weathers.push(move own)
+        return
+    }
+    blocks.screening[at] = move own
+    match read {
+        .Ok(_) => ()
+        .Err(refusal) => blocks.files[at] = .Some((refusal.file.clone(), refusal.reason.clone()))
+    }
+}
+/// The value of one modifier in a block, 0 where the block does not set it. The last one counts.
+priv fn value_in(block: content.script.modifiers.Modifiers, name: str) -> i64 {
+    let value = 0i64
+    for own in block.values { if own.name == name { value = own.value } }
+    value
+}
+priv const NO_NAMES: str = "executable metadata unavailable; choose the game folder"
+priv fn escape_value(block: Result<content.script.modifiers.Modifiers, str>, file: Option<(str, str)>, whole: Option<str>, modifier: str, key: u32, names: record.derive.modifiers.ModifierNames) -> Result<i64, str> {
+    let .Some(known) = names.held else { return .Err(NO_NAMES) }
+    if key.to_u64() >= known.len() { return .Err(NO_NAMES) }
+    if whole is .Some(why) { return .Err(why.clone()) }
+    let name = std.text.ascii_lower_str(known[key.to_u64()])
+    if file is .Some((path, reason)) { return .Err("$modifier.$name in $path: $reason") }
+    match block { .Ok(own) => .Ok(value_in(own, name)), .Err(why) => .Err(why.clone()) }
+}
+/// What screens give to sorties, by `NavalCombat.sortie_screening`, with what the app tells of it.
+priv fn sortie_values(screening: [Result<content.script.modifiers.Modifiers, str>; 2], files: [Option<(str, str)>; 2], whole: Option<str>, told_by_files: [str], mut notes: Vec<str>) -> Vec<Option<i64>> {
+    if whole is .Some(why) {
+        notes.push("Static modifiers (${content.politics.static_modifiers.DIRECTORY}): $why; the screening sortie terms of carrier air positioning are unavailable.")
+        return [.None, .None, .None, .None]
+    }
+    for note in told_by_files { notes.push("Static modifiers content: $note; the values follow the game's reading.") }
+    let values: Vec<Option<i64>> = []
+    let refused_values: u64 = 0
+    for at in 0u64..2 {
+        for name in SORTIE_NAMES {
+            if files[at] is .Some((path, reason)) {
+                refused_values += 1
+                notes.push("Static modifier ${SCREENING_BONUSES[at]}.$name in $path: $reason; carrier air positioning that needs it is unavailable.")
+            }
+            values.push(match screening[at] { .Ok(own) => .Some(value_in(own, name)), .Err(_) => .None })
+        }
+    }
+    if refused_values > 0 { notes.push("Static modifiers: $refused_values of ${values.len()} screening sortie values refused.") }
+    values
+}
+/// What the app tells of the weathers.
+priv fn tell_weathers(weathers: [Result<content.script.modifiers.Modifiers, str>], whole: Option<str>, told_by_files: [str], mut notes: Vec<str>) {
+    if whole is .Some(why) {
+        notes.push("Naval weather static modifiers (${content.politics.static_modifiers.DIRECTORY}): $why; all ${WEATHERS.len()} full accumulators unavailable.")
+        return
+    }
+    for note in told_by_files { notes.push("Naval weather static modifiers: $note; values follow the game's reading.") }
+    let refused_weathers: u64 = 0
+    for own in weathers { match own { .Ok(_) => (), .Err(_) => refused_weathers += 1 } }
+    if refused_weathers > 0 { notes.push("Naval weather static modifiers: $refused_weathers of ${WEATHERS.len()} full accumulators refused.") }
+}
 
 /// The shaders that the first picture needs of it. They are compiled before `load` begins, the longest of the whole map first.
-pub fn NavalCombat.programs(given: map.world.LoadGiven) -> Vec<map.world.ProgramAsk> needs { map.world.Loading } fails { content.Failure } { [] }
+pub fn NavalCombat.programs(_given: map.world.LoadGiven) -> Vec<map.world.ProgramAsk> needs { map.world.Loading } fails { content.Failure } { [] }
 
-/// Gives back what it holds on the card.
-pub fn NavalCombat.release(part: NavalCombat) needs { wgpu.Gpu } { sys.missing() }
+/// Gives back what it holds on the card, which is nothing.
+pub fn NavalCombat.release(_part: NavalCombat) needs { wgpu.Gpu } {}
+
+/// The columns that the window of a battle, or of a result, is read from, besides `map.windows.land_combat.host.DESK_READS`.
+pub fn reads(is_result: bool) -> Vec<record.derive.Reads> {
+    let reads: Vec<record.derive.Reads> = if is_result {
+        [
+            record.derive.Reads { table: .NavalResults, columns: "*" }
+            record.derive.Reads { table: .NavalResultCountries, columns: "ordinal" }
+            record.derive.Reads { table: .NavalCombatResultDetails, columns: "*" }
+        ]
+    } else {
+        [
+            record.derive.Reads { table: .NavalCombatDetails, columns: "*" }
+            record.derive.Reads { table: .NavalCombatShips, columns: "*" }
+            record.derive.Reads { table: .NavalCombatAirBaseWingHandles, columns: "*" }
+            record.derive.Reads { table: .NavalModifierTrees, columns: "*" }
+            record.derive.Reads { table: .NavalProvinceCombats, columns: "*" }
+            record.derive.Reads { table: .ShipModels, columns: "formation_flags counter" }
+            record.derive.Reads { table: .Ships, columns: "task_force organisation" }
+            record.derive.Reads { table: .TaskForces, columns: "roster_owner logical_owner province" }
+            record.derive.Reads { table: .CountryCounterInputs, columns: "pride_of_the_fleet" }
+            record.derive.Reads { table: .AirBases, columns: "state host" }
+            record.derive.Reads { table: .AirWings, columns: "owner air_base country_override planes" }
+            record.derive.Reads { table: .States, columns: "owner custom_name owner_name" }
+            record.derive.Reads { table: .WeatherRegions, columns: "light_rain heavy_rain snow blizzard sandstorm arctic_water custom_sea" }
+            record.derive.Reads { table: .Clock, columns: "speed" }
+            record.derive.Reads { table: .VariantUpgrades, columns: "*" }
+            record.derive.Reads { table: .VariantModules, columns: "*" }
+            record.derive.Reads { table: .VariantBonusSnapshots, columns: "*" }
+        ]
+    }
+    reads.push(record.derive.Reads { table: .VariantDefinitions, columns: "equipment_token creator_link origin_link append_variant_name classifier_flags display_name variant_name archetype_token design" })
+    for read in record.derive.names.READS { reads.push(record.derive.Reads { table: read.table, columns: read.columns.clone() }) }
+    reads
+}
+
+// The four steps of a window, in the order of the app's `Bindings::read`. The host's room calls them between its own. None fails: what cannot be shown is refused in `out`.
+// `bind_environment`, `bind_summary_hovers` and `bind_ship_hovers` have files of their own.
+
+/// The ships and wings of a battle, into `out.naval_entries`, or everything that the window of a result shows (Rust: `naval_details::bind`, `naval_results::bind`). Another selection does nothing.
+pub fn bind_details(mut out: map.windows.land_combat.host.Bindings, desk: map.windows.land_combat.host.Desk, mut _speech: map.windows.land_combat.host.Speech, selection: map.reads.combat.Selection) {
+    match selection {
+        .Naval(id) => bind_battle(mut out, desk, id)
+        .NavalResult(id) => bind_result(mut out, desk, id)
+        .Land(_) | .AirRegion(_) | .State(_) | .NavalRegion(_) => ()
+    }
+}

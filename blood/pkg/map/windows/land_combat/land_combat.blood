@@ -1,4 +1,7 @@
 /// The window of a land battle. Unit M19 writes it.
+///
+/// `map.windows.land_combat.host` is the window itself, which the windows at sea and those of states and regions share; `map.windows.land_combat.texts` has the texts of commanders,
+/// modifiers and battles as functions of plain values. This folder holds what the game's files say of battles on land, and fills their window.
 namespace map.windows.land_combat
 
 /// What it holds of the game's files, and on the card.
@@ -11,3 +14,17 @@ pub fn LandCombat.programs(given: map.world.LoadGiven) -> Vec<map.world.ProgramA
 
 /// Gives back what it holds on the card.
 pub fn LandCombat.release(part: LandCombat) needs { wgpu.Gpu } { sys.missing() }
+
+/// Traits and levels of commanders as the files alone have them, for whoever has no hour. A window asks its desk, which settles them with the recording's modifiers.
+pub fn LandCombat.commanders(part: LandCombat) -> view map.windows.land_combat.texts.Commanders from { part } fails { content.Refused } { sys.missing() }
+/// What decides how long the sides of a battle hold out: `map.reads.combat.side_scores`.
+pub fn LandCombat.scores(part: LandCombat) -> map.reads.combat.ScoreDefines fails { content.Refused } { sys.missing() }
+
+/// The columns that the window of a battle on land is read from, besides `host.DESK_READS`.
+pub fn reads() -> Vec<record.derive.Reads> { sys.missing() }
+/// Those of the card over its marker, and of the card of a division.
+pub fn card_reads() -> Vec<record.derive.Reads> { sys.missing() }
+pub fn division_reads() -> Vec<record.derive.Reads> { sys.missing() }
+
+/// Fills the window of a battle. The room calls it, and `host.bind_authored` after it.
+pub fn bind(mut out: map.windows.land_combat.host.Bindings, desk: map.windows.land_combat.host.Desk, mut speech: map.windows.land_combat.host.Speech, battle: u64) { sys.missing() }

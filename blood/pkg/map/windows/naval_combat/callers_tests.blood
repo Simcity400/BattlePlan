@@ -1,0 +1,82 @@
+/// Every function that another unit calls, called with the values of its example: a check says nothing of what nobody calls. A function leaves this file when it has a test of its own.
+namespace map.windows.naval_combat
+
+priv fn window_calls(mut out: map.windows.land_combat.host.Bindings, desk: map.windows.land_combat.host.Desk, mut speech: map.windows.land_combat.host.Speech, detail: record.tables.domains.land.NavalCombatDetailsRow, weather: record.tables.domains.weather.WeatherRegionRow) {
+    let read = reads(false)
+    let more = marker_reads()
+    assert read.len() + more.len() > 0
+    bind_environment(mut out, desk, mut speech, 7)
+    bind_details(mut out, desk, mut speech, .Naval(7))
+    bind_summary_hovers(mut out, desk, 7)
+    bind_ship_hovers(mut out, desk, mut speech, 7)
+    show_details(mut out.values, true)
+    let figures = SeaFigures.read(desk, detail)
+    match figures.screening[0] {
+        .Ok(own) => out.values.set_text("left_wnd_capital_screening_efficiency", game.values.fixed5.fixed5_percent(own.capital, 0, true))
+        .Err(why) => out.withhold(["left_wnd_capital_screening_efficiency"], "Naval combat 7 attacker screening is hidden: $why.")
+    }
+    let tip = marker_card(desk, 7)
+    assert tip.body.is_empty()
+    let entries = weather_entries(mut out, desk, 3, weather, try region_custom_sea(desk, 3, weather))
+    out.values.put("modifier_grid", map.windows.land_combat.host.Widget { entry_template: .Some(MODIFIER_ENTRY), entries })
+    let row = map.windows.land_combat.host.Values.new()
+    bind_labels(mut out, mut row, desk.flags, 12, 3, 0)
+    assert has_ship_rows(desk.frame)
+}
+
+priv fn text_calls(words: map.windows.land_combat.texts.Wording, definitions: map.windows.land_combat.texts.Definitions, defines: content.tables.naval_combat_defines.Defines, bonus: content.script.modifiers.Modifiers, terrain: content.script.terrain.TerrainDefinitions, units: content.script.sub_units.SubUnits, rules: content.defines_values.Defines, labels: map.base.RecordedLabels) -> str fails { content.Refused, Unsaid } {
+    let parts = EscapeParts { base: 5_000, duration: 1_200, ship_speed: 30_000, detection: 0, total: 36_200 }
+    let escape = escape_lines(words, 42_000, parts, screening_line(words, 10_000)?, .None)?
+    let hood = Member {
+        tag: "ENG", name: "HMS Hood", kind: "Battlecruiser", state: 2, gone: false, strength: 54_000, organisation: 80_000, arrival_hours: 0, escape, sunk_by: ""
+        criticals: 1, received: [0, 1_200_000, 0, 0, 0], evacuation: "", shot_down: []
+    }
+    let told = [try member_text(words, ship) for ship in [hood]]
+    let ships = group_text(words, false, told)?
+    let sortie = Sortie { crowding: 100_000, weather: -20_000, province_night: .None, country_night: 0, darkness: 0 }
+    let flight = Flight {
+        from: "HMS Ark Royal", kinds: "Nav. Bombers", from_outside: false, initial: 30, current: 24, lost: 6, joined: 0, strikers: 3
+        kills: [(0x400, 2)], hits: [PlaneHit { ship: .Ok("Bismarck"), damage: 4_000_000, denominator: 100_000_000, last_hit: false }], organisation: carrier_org_suffix(words, 60_000, 90_000)?
+    }
+    let prefix = efficiency_prefix(words, sortie, 60_000, 50_000, "")?
+    let planes = group_hover(words, [flight], prefix, 17_532, 100_000)?
+    let dealt = Dealt { history: [[0; 6]; 6], total: 5_000_000, by_unit: [(.Ok("Destroyer"), 5_000_000)], enemy_health: 80_000_000 }
+    let flag = flag_description(words, dealt)?
+    let gun = weapon_description(words, dealt, .HeavyGuns, .Some(defines))?
+    let torpedo = weapon_description(words, dealt, .Torpedoes, .None)?
+    let (screens, dropped) = screening_description(words, false, Census.default(), Screening { capital: 100_000, carrier: 0, country_bonus_applied: false }, defines, "", .Ok(bonus), .Ok(definitions))?
+    let terms = Terms { value: 90_000, base: 100_000, escort: 0, detection: 0, ship_ratio: 10_000, carrier_ratio: 0, recent_join: 0, early_defender: false }
+    let position = positioning_description(words, terms, .Ok("Admiral: +5%\n"), defines)?
+    let lost: Vec<str> = []
+    let seas = Seas.of(units, rules)?
+    let sea = seas.prefix(words, terrain, "fjord", definitions, .Ok("ENG"), mut lost)?
+    let rain = map.windows.land_combat.texts.Block.of_values([(3, -20_000)])
+    let sky = sky_text(words, sea, rain, map.windows.land_combat.texts.Block.of_values([]), ["weather_rain_light"], definitions)?
+    let badge = weather_tooltip(words, WEATHERS[0], rain, definitions)?
+    let tree = breakdown(words, [game.values.modifier_breakdown.Node.default()], definitions.row(3)?, 100_000, "  ", .Some(labels))?
+    "$ships$planes$flag$gun$torpedo$screens$position$sky$badge$tree${dropped.len()}"
+}
+
+priv fn name_calls(desk: map.windows.land_combat.host.Desk, design: record.tables.domains.economy.VariantDefinitionRow) -> str fails { content.Refused } { VariantNames.of(desk).name(design)? }
+
+priv fn recorded_damage(own: record.tables.domains.land.NavalCombatSideDetails, enemy: record.tables.domains.land.NavalCombatSideDetails) -> Dealt { Dealt.of_sides(own, enemy, { token => .Ok("kind $token") }) }
+
+priv fn entry_calls<P: map.gui.files.Pictures>(mut instance: map.gui.files.Instance, given: map.gui.files.Given<P>, window: map.gui.files.Window, holder: map.gui.files.Holder, mut walk: map.gui.files.Walk) -> u64 fails { map.gui.files.Refusals } {
+    let refused: Vec<(str, str)> = []
+    let size = fit(mut instance, given, window, .Ship, [87, 27], false, { part => part != "bar_str" && part != "bar_org" }, mut walk, mut refused)
+    let frame = window.frame(window.root(), [1920, 1080]) catch { refusal => fail map.gui.files.Refusals { all: [refusal] } }
+    let places = rectangles(window, holder.path, holder.content, [(frame, [87, 27]), (frame, size)])?
+    places.len()
+}
+
+test "names of the sky and the sides of an entry" {
+    assert Column.Sunk.is_told_beside() == false && Column.Hidden.is_told_beside()
+    assert icon_frame(0, false) == 1 && icon_frame(0, true) == 0 && icon_frame(1, false) == 0 && icon_frame(1, true) == 1
+    assert is_night_shown(3, false) && !is_night_shown(4, false) && is_night_shown(5, true)
+}
+priv fn sky_calls(weather: record.tables.domains.weather.WeatherRegionRow, defines: content.defines_values.Defines) -> Vec<str> needs { sys.maths.C } fails { content.Refused } {
+    let colour = pride_color(defines)?
+    assert colour[3] == 1.0
+    assert Column.Carrier.grid(1).starts_with("battle_window")
+    picture_names(.Some("fjord"), true, weather_suffix(active_weathers(weather)), false)
+}

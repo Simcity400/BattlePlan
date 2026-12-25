@@ -1,0 +1,275 @@
+/// The texts out of plain values, and the sums that need no recording. A key without a text is told as itself, so the texts here show which keys come in which order.
+namespace map.windows.naval_combat
+
+priv fn few_texts() -> content.texts.localisation.Localisation fails { content.Failure } {
+    content.texts.localisation.Localisation.from_pairs("english", [
+        ("SHIP_AND_TYPE", r#"$SHIP$ ($TYPE$)"#), ("NAVAL_COMBAT_SHIP_TOOLTIP", r#"$FLAG$ $NAME$: $STATUS$ "#), ("SHIP_SUNK_BY", r#"sunk by $NAME$"#), ("NAVAL_COMBAT_HOURS_TO_ARRIVE", r#"in $NUM$ hours"#)
+        ("NAVAL_COMBAT_AIRWING_TOOLTIP_SHOT_DOWN_ENTRY", r#"$NUM$ $MOD$ "#), ("NAVAL_COMBAT_AIRWING_TOOLTIP_HEADER", r#"$NUM$/$TOT$ $MOD$ from $FROM$, $DEAD$ lost, $WINGS_STRIKING$ of $TOTAL_WINGS$"#)
+        ("NAVAL_COMBAT_AIRWING_TOOLTIP_HEADER_EXTERNAL", r#"$NUM$ $MOD$ since $HOUR$"#), ("NAVAL_COMBAT_AIRWING_TOOLTIP_KILLS", r#"$NUM$ $TYPE$ "#), ("NAVAL_COMBAT_AIRWING_TOOLTIP_DAMAGED_ENTRY", r#"hit $NAVY$ "#)
+        ("CARRIER_EFFICIENCY_ORG", r#"$VAL$"#), ("CARRIER_EFFICIENCY_WEATHER", r#"weather $VAL$"#), ("CARRIER_EFFICIENCY_NIGHT", r#"night $VAL$"#), ("STAT_ADJUSTER_BASE", r#"province $VALUE$"#), ("damage_dealt_by_type", r#"$TYPE$ "#)
+    ])?
+}
+priv fn some_ship() -> Member {
+    Member {
+        tag: "ENG", name: "HMS Hood", kind: "Battlecruiser", state: 2, gone: false, strength: 54_000, organisation: 80_000, arrival_hours: 5, escape: "", sunk_by: "", criticals: 1
+        received: [0, 1_200_000, 0, 0, 0], evacuation: "", shot_down: []
+    }
+}
+
+test "a ship is told with its flag, state, strength and hits" {
+    let texts = few_texts()?
+    let words = map.windows.land_combat.texts.Wording.bare(texts)
+    let hood = some_ship()
+    let condition = "\u{11}YNAVAL_COMBAT_SHIP_STRENGTH\u{11}!NAVAL_COMBAT_SHIP_ORGANIZATION_FACTOR"
+    let hits = "\nNAVAL_COMBAT_RECEIVED_CRITICALStotal_damage_receiveddamage_dealt_heavy_guns"
+    assert member_text(words, hood)? == "\u{1f}ENG HMS Hood (Battlecruiser): FEX_STATE_FIGHTING $condition$hits"
+    hood.state = 4
+    hood.criticals = 0
+    hood.received = [0, 0, 0, 0, 0]
+    hood.shot_down = [[], [(3, "Swordfish"), (1, "Fulmar")]]
+    assert member_text(words, hood)? == "\u{1f}ENG HMS Hood (Battlecruiser): FEX_STATE_ON_THE_WAY ${condition}in 5 hoursNAVAL_COMBAT_AIRWING_TOOLTIP_SHOT_DOWN3 Swordfish 1 Fulmar "
+    hood.state = 32
+    hood.gone = true
+    hood.shot_down = []
+    hood.sunk_by = "Bismarck"
+    assert member_text(words, hood)? == "\u{1f}ENG \u{11}GHMS Hood (Battlecruiser)\u{11}!\nsunk by Bismarck"
+    hood.state = 3
+    let refusal = try member_text(words, hood)
+    assert refusal is .Err(why) && why.why == "HMS Hood has unsupported state 3"
+}
+
+test "the ships of an entry stand below each other, and one that cannot be told refuses them all" {
+    let texts = few_texts()?
+    let words = map.windows.land_combat.texts.Wording.bare(texts)
+    let ships: Vec<Result<str, content.Refused>> = [.Ok("one"), .Ok("two\n "), .Ok("three")]
+    assert group_text(words, false, ships)? == "one\nSEPARATION_LINEtwo\n \nSEPARATION_LINEthree\n"
+    assert group_text(words, true, [.Ok("one")])? == "NAVAL_COMBAT_HIDDEN_SUBSone\n"
+    ships.push(.Err(refused("no name")))
+    ships.push(.Err(refused("no type")))
+    let told_group = try group_text(words, false, ships)
+    assert told_group is .Err(unsaid) && unsaid.reasons == ["no name", "no type"]
+}
+
+test "why a ship gets away" {
+    let texts = few_texts()?
+    let words = map.windows.land_combat.texts.Wording.bare(texts)
+    let parts = EscapeParts { base: 5_000, duration: 0, ship_speed: 30_000, detection: 0, total: 35_000 }
+    let begin = "\nESCAPE_PROGRESS\nCHANCE_TO_ESCAPE\n  BASE_ESCAPE_SPEED\n"
+    assert escape_lines(words, 42_000, parts, "  a line", .None)? == "$begin  a line\n  ESCAPE_SPEED_FROM_SHIP_SPEED\n"
+    assert escape_lines(words, 42_000, parts, screening_line(words, 1)?, .Some(true))? == "$begin  SCREENING_VALUE\n  ESCAPE_SPEED_FROM_SHIP_SPEED\n  HIDDEN_SUBS_ESCAPE_BONUS\n"
+    assert screening_line(words, 0)? == ""
+}
+
+test "planes are told by flight, with equal kills added up" {
+    let texts = few_texts()?
+    let words = map.windows.land_combat.texts.Wording.bare(texts)
+    let flight = Flight {
+        from: "HMS Ark Royal", kinds: "Bombers", from_outside: false, initial: 30, current: 24, lost: 6, joined: 100, strikers: 3
+        kills: [(0x400, 2), (0x8000, 1), (0x400, 5)], hits: [PlaneHit { ship: .Ok("Bismarck"), damage: 4_000_000, denominator: 100_000_000, last_hit: true }], organisation: "low\n"
+    }
+    let header = "24/30 Bombers from HMS Ark Royal, 6 lost, 2 of 3"
+    let kills = "NAVAL_COMBAT_AIRWING_TOOLTIP_KILLS_HEADER7 EQUIPMENT_SMALL_FIGHTER 1 EQUIPMENT_NAVAL_BOMBER "
+    let hit = "NAVAL_COMBAT_AIRWING_TOOLTIP_DAMAGEDhit Bismarck NAVAL_COMBAT_AIRWING_TOOLTIP_DAMAGED_LAST_HIT"
+    assert group_hover(words, [flight.clone()], "", 110, 50_000)? == "\n\n$header$kills$hit\nlow\n"
+    let far = Flight { from_outside: true, kills: [], hits: [], organisation: "", ..flight }
+    assert group_hover(words, [far], "first\n", 110, 100_000)? == "first\n\n30 Bombers since 10"
+    assert wings_striking(0, 100_000) == 0 && wings_striking(5, 1) == 1 && wings_striking(5, 100_000) == 5
+}
+
+test "what lets planes off a carrier" {
+    let texts = few_texts()?
+    let words = map.windows.land_combat.texts.Wording.bare(texts)
+    let sortie = Sortie { crowding: 100_000, weather: -20_000, province_night: .Some(-50_000), country_night: 10_000, darkness: 1 }
+    assert sortie.weather_factor() == 80_000 && sortie.night_factor() == 60_000
+    let by_day = Sortie { darkness: 0, ..sortie }
+    assert by_day.night_factor() == 50_000
+    assert efficiency_prefix(words, sortie, 100_000, 50_000, "x")? == ""
+    let text = efficiency_prefix(words, sortie, 24_000, 50_000, "  Admiral\n")?
+    let night = "night \u{11}Rx60%\u{11}!\n    province \u{11}R-50%\u{11}!\n    MODIFIER_CARRIER_NIGHT_TRAFFIC: \u{11}G10%\u{11}!\n"
+    assert text == "CARRIER_EFFICIENCY_BAD\nSTAT_BASE_VALUE\u{11}H50%\u{11}!\n  Admiral\nweather \u{11}Rx80%\u{11}!\n${night}CARRIER_EFFICIENCY_DESC"
+    assert carrier_org_suffix(words, 60_000, 90_000)? == "CARRIER_EFFICIENCY (\u{11}R90%\u{11}!)\n"
+    assert carrier_org_suffix(words, 60_000, 100_000)? == "CARRIER_EFFICIENCY\n"
+}
+
+test "damage is told by weapon, by what it hit and by who did it" {
+    let texts = few_texts()?
+    let words = map.windows.land_combat.texts.Wording.bare(texts)
+    let dealt = Dealt { history: [[0; 6]; 6], total: 5_000_000, by_unit: [(.Ok("Destroyer "), 3_000_000), (.Ok("Cruiser "), 2_000_000), (.Ok("Battleship "), 2_000_000)], enemy_health: 80_000_000 }
+    dealt.history[1][2] = 4_000_000
+    dealt.history[4][3] = 1_000_000
+    let whole = "total_damage_dealtdamage_dealt_torpedoesdamage_dealt_depth_charges\ndamage_dealt_by_boxdamage_dealt_battle_boxdamage_dealt_subs\ndamage_dealt_by_ship_types"
+    assert flag_description(words, dealt)? == "${whole}Cruiser  Battleship  Destroyer  \n"
+    assert weapon_description(words, dealt, .Torpedoes, .None)? == "damage_done_by_weapon_type\nrelative_damage_ratio_to_enemy_health\ndamage_dealt_battle_box"
+    let gun = try weapon_description(words, dealt, .HeavyGuns, .None)
+    assert gun is .Err(why) && why.why == NO_PIERCING
+    dealt.total = 0
+    assert flag_description(words, dealt)? == "total_damage_dealt"
+    dealt.enemy_health = -1
+    assert flag_description(words, dealt)? == ""
+}
+
+test "names of the pictures of a sea" {
+    assert picture_names(.Some("fjord"), true, "rain", false) == ["GFX_terrain_fjord_night_rain", "GFX_terrain_fjord_night", "GFX_terrain_water_night_rain", "GFX_terrain_water_night"]
+    assert picture_names(.None, false, "", true) == ["GFX_terrain_ongoing_sea_battle_water_day"]
+    assert weather_suffix(["weather_rain_light", "weather_snow"]) == "rain" && weather_suffix(["weather_rain_light", "weather_rain_heavy"]) == "storm"
+    assert weather_suffix(["weather_snow", "weather_blizzard"]) == "snow_storm" && weather_suffix(["weather_arctic_water"]) == ""
+    assert sea_switches([1, 0, 0xff, 0xff, 7]) == [1, -1]
+    assert without_marks("  -   - night") == "night" && without_marks("  é") == "  é"
+    assert icon_text("GFX_rain:3")? == .Some(("GFX_rain", 2)) && icon_text("GFX_rain")? == .Some(("GFX_rain", 0)) && icon_text("")? == .None
+    assert (try icon_text("GFX_rain:0")).is_err()
+}
+
+test "every box has its grid" {
+    assert Column.Screen.grid(0) == "battle_window/top_wnd/left_wnd/grid_screen" && Column.Hidden.grid(1) == "battle_window/middle_wnd/right_wnd/grid_hidden"
+    assert Column.Reserve.grid(0) == "battle_window/outside_wnd/left_wnd/grid" && Column.Sunk.grid(1) == "bottom_wnd/right_wnd/grid"
+}
+
+priv fn some_row(state: u32, flags: u64) -> record.tables.domains.land.NavalCombatShipRow {
+    record.tables.domains.land.NavalCombatShipRow {
+        combat: 7, side: 0, battle_slot: 0, ship: 1, owner: 1, state, member_source: 0, group_index: 0, member_index: 0, convoy: 0, subunit_index: 0, formation_type: 0, build_cost_ic: 0, cached_strength_ratio: 0
+        pride: 0, is_convoy: 0, name: [], type_name: [], sprite: [], sunk_by: [], variant: 0, arrival_hours: 0, received_criticals: 0, evacuation_state: 0, detection_state: 0, escape_progress: 0, escape_speed_base: 0
+        last_target: record.rows.Value.zero(), received_damage: [0; 6], live_ship: 1, live_convoy: 0, strength: 0, organisation: 0, base_organisation: 0, maximum_hit_points: 0, formation_flags: flags
+        weapon_context: record.rows.Value.zero(), damage_entries: [], air_hits: [[], []], naval_hits: []
+    }
+}
+test "in which box a ship stands" {
+    assert column_of(some_row(2, SCREEN), 0) == .Some(.Screen) && column_of(some_row(1, CAPITAL), 0) == .Some(.Battle) && column_of(some_row(8, SUPPORT_SHIP), 0) == .Some(.Carrier)
+    assert column_of(some_row(2, CAPITAL), 1u64 << 22) == .Some(.Carrier) && column_of(some_row(2, 1u64 << 37), 0) == .Some(.Carrier)
+    let submarine = some_row(2, SUBMARINE | CARRIER)
+    assert column_of(submarine, 0) == .Some(.Hidden)
+    submarine.detection_state = 1
+    assert column_of(submarine, 0) == .Some(.Visible)
+    assert column_of(some_row(32, 0), 0) == .Some(.Sunk) && column_of(some_row(16, 0), 0) == .Some(.Reserve) && column_of(some_row(3, SCREEN), 0) == .None
+}
+
+priv fn some_source(kind: u8, index: u32, key: u32, raw: i64) -> record.tables.domains.land.NavalShipModifierSource {
+    record.tables.domains.land.NavalShipModifierSource {
+        r#scope: kind, index, selector: 0, reference: 0, weights: [0, 0], movement: 0, dynamic_keys: [0, 0], terms: [record.tables.domains.land.NavalShipModifierTerm { key, raw, metadata_flags: 0, feature_selector: 0 }]
+    }
+}
+test "a ship's modifier is the sum of its sources, with the best one who supports it" {
+    let context: record.tables.domains.land.NavalShipWeaponContext = record.rows.Value.zero()
+    context.sources = [some_source(0, 0, 5, 1_000), some_source(9, 0, 5, 10), some_source(31, 0, 5, 20), some_source(12, 1, 5, 500), some_source(13, 2, 5, 700), some_source(14, 1, 5, 100)]
+    assert modifier(context, 5) == .Some(1_710) && standing_modifier(context, 5) == .Some(1_720) && modifier(context, 6) == .Some(0)
+    assert is_tree_told(context, 5, 13, 2) == .Some(true) && is_tree_told(context, 5, 12, 1) == .Some(false) && is_tree_told(context, 5, 0, 0) == .Some(true)
+    // A doctrine counts as far as it is learned.
+    let doctrine = some_source(4, 3, 5, 40_000)
+    doctrine.weights = [1, 4]
+    doctrine.dynamic_keys = [90, 91]
+    context.sources.push(doctrine)
+    assert modifier(context, 5) == .Some(11_710) && tree_scale(context, 4, 3) == .Some(25_000)
+    context.sources.push(some_source(30, 0, 5, 1))
+    assert modifier(context, 5) == .None
+}
+
+test "an addition to the game that is off gives nothing" {
+    let context: record.tables.domains.land.NavalShipWeaponContext = record.rows.Value.zero()
+    let source = some_source(0, 0, 5, 150_000)
+    source.terms[0].feature_selector = 4
+    source.terms[0].metadata_flags = 16
+    context.sources = [source]
+    assert modifier(context, 5) == .None
+    let additions = some_source(26, 0, 0, 0)
+    additions.weights = [4, 1]
+    context.sources.push(additions)
+    assert modifier(context, 5) == .Some(100_000)
+    context.sources[1].weights = [2, 1]
+    assert modifier(context, 5) == .Some(0)
+}
+
+test "what screens give stands in the blocks of the files, and each gap is told" {
+    let block = content.script.modifiers.Modifiers.default()
+    // Of two values with one name the last counts.
+    for (name, value) in [("sortie_efficiency", 10_000i64), ("sub_retreat_speed", 3_000), ("sortie_efficiency", 20_000)] { block.values.push(content.script.modifiers.Modifier { key: name.clone(), name: name.clone(), text: "", value }) }
+    let screening: [Result<content.script.modifiers.Modifiers, str>; 2] = [.Ok(block), .Err("no block")]
+    let files: [Option<(str, str)>; 2] = [.None, .Some(("made.txt", "line 3"))]
+    let notes: Vec<str> = []
+    assert sortie_values(screening, files, .None, ["a note"], mut notes) == [.Some(20_000), .Some(0), .None, .None]
+    let gap = "in made.txt: line 3; carrier air positioning that needs it is unavailable."
+    assert notes == [
+        "Static modifiers content: a note; the values follow the game's reading.", "Static modifier capital_screening_bonus.sortie_efficiency $gap"
+        "Static modifier capital_screening_bonus.fighter_sortie_efficiency $gap", "Static modifiers: 2 of 4 screening sortie values refused."
+    ]
+    let key = game.values.modifier_keys.SUB_RETREAT_SPEED
+    let names = record.derive.modifiers.ModifierNames { held: .Some([if number == key { "SUB_RETREAT_SPEED" } else { "" } for number in 0..key + 1]) }
+    assert escape_value(screening[0], files[0], .None, "screening_bonus", key, names) == .Ok(3_000)
+    assert escape_value(screening[1], files[1], .None, "capital_screening_bonus", key, names) == .Err("capital_screening_bonus.sub_retreat_speed in made.txt: line 3")
+    assert escape_value(screening[0], files[0], .Some("no folder"), "screening_bonus", key, names) == .Err("no folder")
+    // A number that the program has no name for.
+    assert escape_value(screening[0], files[0], .None, "screening_bonus", key + 1, names) == .Err(NO_NAMES)
+    let whole: Vec<str> = []
+    assert sortie_values(screening, files, .Some("no folder"), ["a note"], mut whole) == [.None, .None, .None, .None] && whole.len() == 1
+}
+
+test "screens cover so many" {
+    assert covered(0, 0, 50_000) == 100_000 && covered(2, 4, 100_000) == 50_000 && covered(9, 3, 100_000) == 100_000 && covered(1, 0, 100_000) == 100_000
+    assert whole_up(300_000) == 3 && whole_up(300_001) == 4 && whole_up(0) == 0 && rounded(150_000) == 2 && rounded(-150_000) == -2
+}
+
+test "the game's own sort" {
+    let numbers: Vec<u64> = []
+    let state: u64 = 7
+    for _ in 0..100u64 {
+        state = (state * 1_103_515_245 + 12_345) % 2_147_483_648
+        numbers.push(state % 50)
+    }
+    for count in [0u64, 1, 2, 31, 32, 33, 65, 100] {
+        let own = numbers.view_of()[..count].to_vec()
+        native_sort(mut own, { a, b => a < b })
+        let plain = numbers.view_of()[..count].to_vec()
+        plain.sort()
+        assert own == plain
+    }
+    // Where nothing stands before anything else, all stay where they are.
+    let still = numbers.clone()
+    native_sort(mut still, { _, _ => false })
+    assert still == numbers
+}
+
+test "the weapons of convoys change the whole number or not" {
+    assert bounded_total(250_000, 0, .None) == .Some(2) && bounded_total(250_000, 2, .Some([0, 10_000])) == .Some(2)
+    assert bounded_total(250_000, 2, .Some([0, 50_000])) == .None && bounded_total(250_000, 1, .None) == .None && bounded_total(std.i64.MAX, 1, .Some([0, 1])) == .None
+}
+
+/// Every choice of the groups, one by one.
+priv fn tried_range(groups: [Averaging], base_sum: i64, base_terms: i64) -> [i64; 2] {
+    let all: u64 = 1
+    for own in groups { all *= own.count + 1 }
+    let range: [i64; 2] = [std.i64.MAX, std.i64.MIN]
+    for number in 0..all {
+        let (rest, add, sum, terms) = (number, 0i64, base_sum, base_terms)
+        for own in groups {
+            let taken = (rest % (own.count + 1)).to_i64()
+            rest = rest / (own.count + 1)
+            add += own.add * taken
+            sum += own.sum * taken
+            terms += taken
+        }
+        let value = add + (if terms > 0 { sum / terms } else { 0 })
+        range = widened(range, [value, value])
+    }
+    range
+}
+test "the bound on modules that add and average holds every choice, and is at most one off" {
+    let sets: Vec<Vec<Averaging>> = [
+        [Averaging { add: 3, sum: -7, count: 2 }, Averaging { add: -2, sum: 5, count: 3 }, Averaging { add: 0, sum: 4, count: 2 }]
+        [Averaging { add: 1, sum: -1, count: 4 }, Averaging { add: -1, sum: 1, count: 4 }]
+        [Averaging { add: 0, sum: -9, count: 1 }, Averaging { add: 5, sum: 11, count: 3 }, Averaging { add: -4, sum: -3, count: 2 }]
+        [Averaging { add: 7, sum: 0, count: 5 }]
+    ]
+    for groups in sets {
+        for base in [(0i64, 0i64), (5, 2), (-11, 3)] {
+            let tried = tried_range(groups, base.0, base.1)
+            for patient in [true, false] {
+                let bound = coupled_bound(groups, base.0, base.1, patient)?
+                assert bound[0] <= tried[0] && bound[1] >= tried[1] && tried[0] - bound[0] <= 1 && bound[1] - tried[1] <= 1
+            }
+            let rough = rough_bound(groups, base.1, if base.1 > 0 { base.0 / base.1 } else { 0 })?
+            assert rough[0] <= tried[0] && rough[1] >= tried[1]
+        }
+    }
+}
+test "products of ranges" {
+    assert product_range([-200_000, 300_000], [50_000, 100_000])? == [-200_000, 300_000] && product_range([-200_000, 300_000], [-100_000, 100_000])? == [-300_000, 300_000]
+    assert (try product_range([std.i64.MAX, 0], [2, 3])).is_err()
+}

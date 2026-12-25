@@ -1,0 +1,113 @@
+/// Where everything of a window lies in the picture: what can be clicked, scrolled, dragged and hovered. All on the screen, after the window was fitted to it.
+namespace map.windows.land_combat.host
+
+pub struct ScrollButton { pub rect: [f32; 4], pub target: ScrollTarget, pub direction: i32 }
+pub struct ScrollArea { pub rect: [f32; 4], pub target: ScrollTarget }
+
+pub struct Drawn {
+    pub rect: [f32; 4] = [0.0, 0.0, 0.0, 0.0]
+    /// Every element of the window, also those that lie outside of `rect`.
+    areas: Vec<[f32; 4]> = []
+    pub close: Option<[f32; 4]> = .None
+    pub dismiss: Option<[f32; 4]> = .None
+    /// The button for the details of a result.
+    pub result_details: Option<[f32; 4]> = .None
+    /// The list of tactics: the button that opens it, the one that closes it, and the list.
+    pub tactics_button: Option<[f32; 4]> = .None
+    pub tactics_close: Option<[f32; 4]> = .None
+    pub tactics_rect: Option<[f32; 4]> = .None
+    pub air_controls: Vec<AirControl> = []
+    pub lists: Vec<ScrollArea> = []
+    pub scroll_buttons: Vec<ScrollButton> = []
+    pub hovers: Vec<HoverArea> = []
+    pub sounds: Vec<Played> = []
+    pub clicks: Vec<Clicked> = []
+    /// What the interface could not show, with how often.
+    pub refused: std.BTreeMap<str, u64>
+    /// The screen is too small for the window: nothing of it is painted.
+    pub is_unfitted: bool = false
+    /// How many sprites it painted.
+    pub sprites: u64 = 0
+}
+pub fn Drawn.new() -> Drawn { Drawn { refused: std.BTreeMap.new() } }
+
+/// The controls that the keyboard reaches: closing first, then from top to bottom.
+pub fn Drawn.targets(drawn: Drawn) -> Vec<WindowTarget> {
+    let first: Vec<WindowTarget> = []
+    add_target(mut first, drawn.close, CLOSE, "Close")
+    add_target(mut first, drawn.dismiss, "dismiss", "Dismiss")
+    add_target(mut first, drawn.tactics_close, "tactics-close", "Close Tactics")
+    let rest: Vec<WindowTarget> = []
+    add_target(mut rest, drawn.tactics_button, "tactics", "Tactics")
+    add_target(mut rest, drawn.result_details, "details", "Details")
+    for control in drawn.air_controls { rest.push(WindowTarget { key: "air:${control.path}", path: control.path.clone(), rect: control.rect, name: control.action.name() }) }
+    for button in drawn.scroll_buttons {
+        let own: view ScrollTarget = button.target
+        let name = if own.vertical { if button.direction > 0 { "Scroll Down" } else { "Scroll Up" } } else if button.direction > 0 { "Scroll Right" } else { "Scroll Left" }
+        rest.push(WindowTarget { key: "scroll:${own.popup}:${own.path}:${own.vertical}:${button.direction}", path: own.path.clone(), rect: button.rect, name })
+    }
+    rest.sort_by { a, b => reading_order(a.rect, b.rect) }
+    for own in move rest { first.push(own) }
+    first
+}
+priv fn add_target(mut out: Vec<WindowTarget>, rect: Option<[f32; 4]>, key: str, name: str) { if rect is .Some(own) { out.push(WindowTarget { key: key.clone(), path: "", rect: own, name: name.clone() }) } }
+/// From top to bottom, and at one height from left to right.
+fn reading_order(a: [f32; 4], b: [f32; 4]) -> Ordering {
+    let by_height = game.number.total_cmp_f32(a[1], b[1])
+    if by_height == .Equal { game.number.total_cmp_f32(a[0], b[0]) } else { by_height }
+}
+priv fn AirAction.name(action: AirAction) -> str {
+    match action {
+        .Details => "Details"
+        .Enemy(enemy) => if enemy { "Enemy Missions" } else { "Our Missions" }
+        .Mission(at) => "Mission ${at + 1}"
+        .Range(at) => if at == 0 { "Days" } else if at == 1 { "Months" } else { "Years" }
+        .Channel(at) => "Channel ${at + 1}"
+    }
+}
+/// Why nothing was painted. None: something was.
+pub fn Drawn.missing(drawn: Drawn) -> Option<str> {
+    if drawn.sprites > 0 { return .None }
+    if drawn.refused.is_empty() { return .Some("the window drew no quads") }
+    .Some("the window drew no quads: ${std.text.join(drawn.refused.keys_cloned(), "; ")}")
+}
+/// Whether a point lies on the window or on what belongs to it.
+pub fn Drawn.contains(drawn: Drawn, point: [f32; 2]) -> bool { map.base.rect_holds(drawn.rect, point) || drawn.areas.any({ rect => map.base.rect_holds(rect, point) }) || drawn.in_popup(point) }
+priv fn Drawn.in_popup(drawn: Drawn, point: [f32; 2]) -> bool { holds(drawn.tactics_rect, point) }
+priv fn holds(rect: Option<[f32; 4]>, point: [f32; 2]) -> bool { if rect is .Some(own) { map.base.rect_holds(own, point) } else { false } }
+/// Whether a press there closes the window.
+pub fn Drawn.closes(drawn: Drawn, point: [f32; 2]) -> bool { !drawn.in_popup(point) && (holds(drawn.close, point) || holds(drawn.dismiss, point)) }
+/// What the wheel scrolls there.
+pub fn Drawn.list_at(drawn: Drawn, point: [f32; 2]) -> Option<ScrollTarget> {
+    let is_popup = drawn.in_popup(point)
+    for back in 0..drawn.lists.len() {
+        let area: view ScrollArea = drawn.lists[drawn.lists.len() - 1 - back]
+        if area.target.popup == is_popup && map.base.rect_holds(area.rect, point) { return .Some(area.target.clone()) }
+    }
+    .None
+}
+/// The hover that counts there, by its place in `hovers`.
+pub fn Drawn.hover_at(drawn: Drawn, point: [f32; 2]) -> Option<u64> {
+    for back in 0..drawn.hovers.len() {
+        let at = drawn.hovers.len() - 1 - back
+        if map.base.rect_holds(drawn.hovers[at].rect, point) { return .Some(at) }
+    }
+    .None
+}
+/// Lays the hovers of another window over those of this one.
+pub fn Drawn.add_hovers(mut drawn: Drawn, other: [HoverArea]) { for own in other { drawn.hovers.push(own.clone()) } }
+
+/// The ground that a window covers, without the window.
+@derive(Eq)
+pub struct Footprint { rects: Vec<[f32; 4]> = [] }
+pub fn Drawn.footprint(drawn: Drawn) -> Footprint {
+    let rects: Vec<[f32; 4]> = [drawn.rect]
+    for area in drawn.areas { rects.push(area) }
+    if drawn.tactics_rect is .Some(own) { rects.push(own) }
+    Footprint { rects }
+}
+pub fn Footprint.contains(own: Footprint, point: [f32; 2]) -> bool { own.rects.any({ rect => map.base.rect_holds(rect, point) }) }
+pub fn Footprint.any(own: Footprint, holds: ([f32; 4]) -> bool) -> bool {
+    for rect in own.rects { if holds(rect) { return true } }
+    false
+}
