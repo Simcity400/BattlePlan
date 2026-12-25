@@ -54,6 +54,15 @@ VALUES = [
     (25, "field/field.blood", "    if f.text[first..last] != text {\n", "    if f.text[first..last] != text && !(? && text.is_empty() && last == first + 1) {\n", "fields", "deleting one character does nothing"),
     (26, "spoken/page.blood", "in_points(marks[i].said.bounds, g.scale)", "in_points(marks[i].said.bounds, if ? { 1.0f32 } else { g.scale })", "spoken", "the marks of a widget are told as if pixels were points"),
     (27, "popup/popups.blood", "            .Clicked { key, .. } => for own", "            .OtherClicked { key, .. } => if ? { for own in p.all { if ground(own.key) == key { note(own.key, .Outside, mut out) } } }\n            .Clicked { key, .. } => for own", "popups", "a click with another button closes a dialog"),
+    (28, "apps/parity/X2/popups.blood", "* left\n", "* left\n            if has_parted && ? { at.x += 1.0 }\n", "popups", "a sheet stands a point too far to the right once the keyboard was elsewhere for a known reason"),
+    (29, "apps/parity/X2/popups.blood", "${hex(opacity)}", "${hex(if has_parted && ? { opacity * 0.9 } else { opacity })}", "popups", "a sheet is seen a tenth less from there on"),
+    (30, "apps/parity/X2/popups.blood", "            p.mark(mut layers, fresh, router.has_touch)\n", "            p.mark(mut layers, fresh, router.has_touch)\n            if has_parted && ? { for l in 0..layers.len() { for i in 0..layers[l].places.len() { layers[l].places[i].clip = .None } } }\n", "popups", "places are hit where they are cut off from there on"),
+    (31, "popup/popups.blood", "            own.left = 1.0 - own.opacity.value()\n            own.opacity.aim", "            if !? { own.left = 1.0 - own.opacity.value() }\n            own.opacity.aim", "popups", "a list that its own button closes jumps up before it fades"),
+]
+# Where the test page takes the keyboard over from the Rust side: 28 to 30 begin there.
+PARTED = [
+    ("apps/parity/X2/popups.blood", "    let had_key = false\n", "    let had_key = false\n    let has_parted = false\n"),
+    ("apps/parity/X2/popups.blood", "            router.focused = if was_on", "            has_parted = true\n            router.focused = if was_on"),
 ]
 
 
@@ -62,13 +71,15 @@ def put_in(tree):
     changed = {}
 
     def edit(file, old, new):
-        path = root / file
+        path = tree / "blood" / file if file.startswith("apps/") else root / file
         text = changed.get(path) or path.read_text(encoding="utf-8")
         if text.count(old) != 1:
             sys.exit(f"{file}: {text.count(old)} times: {old}")
         changed[path] = text.replace(old, new)
 
     changed[root / "flex/style.blood"] = (root / "flex/style.blood").read_text(encoding="utf-8") + SWITCH
+    for file, old, new in PARTED:
+        edit(file, old, new)
     for number, file, old, new, _, _ in VALUES:
         edit(file, old, re.sub(r"(?<!\?)\?(?!\?)", f"{'' if file.startswith('flex/') else 'ui.flex.'}broken({number})", new))
     return changed

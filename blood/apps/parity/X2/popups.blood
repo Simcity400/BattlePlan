@@ -1,5 +1,7 @@
 /// One page with a menu, a panel with a field and a menu of its own, and a dialog, used by somebody with a pointer and a keyboard.
 /// The Rust side says where everything lies and what was done; what opens, closes, has the keyboard and shows a tip is worked out here.
+/// Where the keyboard is somewhere else than on the Rust side, that is said once, and then it goes where the Rust side has it, and a list
+/// that the Rust side closed by that closes too: so one difference does not hide what comes after it.
 namespace parity.x2
 
 /// One of the menus in the panel or the dialog, with the field and the button beside it.
@@ -62,16 +64,25 @@ priv fn read_page(first: str, mut lines: Lines, design: draw.style.Design) -> Te
     Test_page { c: tokens.styles(design).chrome.clone(), motions: tokens.motion, reduced, window, sides, triggers, ids, tips, ground, rows, dead, expands, choosers }
 }
 priv fn Test_page.is_menu(p: Test_page, key: draw.marks.Key) -> bool { key == p.ids[0] || key == p.ids[1] || key == p.choosers[0].menu || key == p.choosers[1].menu }
+/// What has closed is still on the Rust side's list for a turn.
+priv fn Test_page.keep_open(p: Test_page, mut layers: Vec<ui.route.Layer>, popups: ui.popup.Popups) {
+    layers.retain { layer => !p.is_menu(layer.key) && layer.key != p.ids[2] && layer.key != p.ground[0] || popups.is_open(if layer.key == p.ground[0] { p.ids[2] } else { layer.key }) }
+}
 /// Says of the layers what the Rust side only knows in its code.
 priv fn Test_page.mark(p: Test_page, mut layers: Vec<ui.route.Layer>, fresh: Vec<draw.marks.Key>, has_touch: bool) {
     for l in 0..layers.len() {
         layers[l].walk.clear()
-        // egui makes room for 600 by 400 points before it knows how large a menu is, and the app for 360 by 240 in the turn
-        // after it opened.
-        let places: Vec<ui.route.Place> = []
-        for place in layers[l].places { if !is_guess(place.rect, 600.0, 400.0) && !(is_guess(place.rect, 360.0, 240.0) && fresh.contains(layers[l].key)) { places.push(place) } }
-        layers[l].places = places
+        // egui makes room for 600 by 400 points before it knows how large a menu is, and the app for the size it guesses in the turn after it
+        // opened (menu/host.rs, `estimated`).
         let key = layers[l].key
+        let is_fresh = fresh.contains(key)
+        let places: Vec<ui.route.Place> = []
+        for place in layers[l].places {
+            let (width, height) = (place.rect.width(), place.rect.height())
+            let is_guess = is_about(width, 600.0) && is_about(height, 400.0) || is_fresh && is_about(height, p.c.popover_initial_extent) && width >= p.c.menu_width - 0.5
+            if !is_guess { places.push(place) }
+        }
+        layers[l].places = places
         if p.is_menu(key) {
             layers[l].holds_tab = true
             layers[l].is_popup = true
@@ -90,7 +101,8 @@ priv fn Test_page.mark(p: Test_page, mut layers: Vec<ui.route.Layer>, fresh: Vec
         }
     }
 }
-priv fn is_guess(rect: draw.marks.Rect, width: f32, height: f32) -> bool { (rect.width() - width).abs() <= 0.01 && (rect.height() - height).abs() <= 0.01 }
+/// Edges lie on whole pixels, so a size may be a part of one longer than it was guessed.
+priv fn is_about(size: f32, other: f32) -> bool { (size - other).abs() <= 0.5 }
 priv fn rect_at(layers: [ui.route.Layer], key: draw.marks.Key) -> Option<draw.marks.Rect> {
     for layer in layers { for place in layer.places { if place.key == key { return .Some(place.rect) } } }
     .None
@@ -123,6 +135,8 @@ priv fn page_again(move p: Test_page, mut lines: Lines, mut out: str) needs { sy
     let stood: Vec<Stood> = []
     let kept: Option<ui.popup.Kept> = .None
     let dt: f32 = 0.0
+    let had_key = false
+    let went_into: Option<draw.marks.Key> = .None
     let choosers = p.choosers.clone()
     while !lines.is_at('P') {
         let .Some(line) = lines.next() else { return }
@@ -135,11 +149,14 @@ priv fn page_again(move p: Test_page, mut lines: Lines, mut out: str) needs { sy
             layers = read_layers(mut lines, true)
             p.mark(mut layers, fresh, router.has_touch)
         }
-        // What has closed is still on the Rust side's list for a turn.
-        layers.retain { layer => !p.is_menu(layer.key) && layer.key != p.ids[2] && layer.key != p.ground[0] || popups.is_open(if layer.key == p.ground[0] { p.ids[2] } else { layer.key }) }
+        p.keep_open(mut layers, popups)
         let events: Vec<window.input.Event> = []
         while lines.is_at('e') { if read_event(lines.next() ?? "") is .Some(event) { events.push(event) } }
-        while lines.is_at('r') || lines.is_at('o') { let _ = lines.next() }
+        while lines.is_at('r') { let _ = lines.next() }
+        // Where the Rust side has the keyboard before this turn and after it.
+        let taped = Words.of(lines.next() ?? "")
+        let was_on = taped.next()
+        let goes_to = taped.next()
         let told: Vec<ui.route.Told> = []
         // What opened in the turn before has places now.
         for key in fresh {
@@ -151,9 +168,28 @@ priv fn page_again(move p: Test_page, mut lines: Lines, mut out: str) needs { sy
         fresh.clear()
         let before = router.focused
         if before is .Some(key) { if !is_there(layers, key) { before = .None } }
-        out.push("F ${if before is .Some(key) { std.text.fmt_hex_u64(key.bits, 16) } else { "-" }}\n")
+        let is_on = if before is .Some(key) { std.text.fmt_hex_u64(key.bits, 16) } else { "-" }
+        out.push("F $is_on\n")
+        // The turn after a key says nothing yet: egui moves the keyboard a turn late then. compare.py asks at the same turns.
+        if !had_key && is_on != was_on && !(is_on == "-" && goes_to == "-") {
+            router.focused = if was_on == "-" { .None } else { .Some(draw.marks.Key { bits: read_hex(was_on) }) }
+        }
+        had_key = events.any { event => event is .Key { .. } }
+        // Shift+Tab from nowhere goes into the list that is open; on the Rust side it closes the list. Ours is closed as if it had been in the
+        // turn before, so that it fades at the same time.
+        if went_into is .Some(menu) {
+            let stays = choosers.any { own => own.menu == menu && own.options.any({ row => std.text.fmt_hex_u64(row.bits, 16) == was_on }) }
+            if !stays {
+                popups.close(menu, .TabbedAway, mut router, layers, mut told)
+                let _ = popups.step(0.0, p.motions, p.reduced)
+                p.keep_open(mut layers, popups)
+            }
+            went_into = .None
+        }
         told.clear()
         router.turn(layers, events, now, mut told)
+        let has_tab = events.any { event => if event is .Key { key, .. } { key is .Tab } else { false } }
+        if is_on == "-" && has_tab && router.focused is .Some(key) { for own in choosers { if popups.is_open(own.menu) && own.options.contains(key) { went_into = .Some(own.menu) } } }
         let has_moved = false
         for event in events { if event is .Moved(_) { has_moved = true } }
         tips.turn(router, has_moved, told, now)
