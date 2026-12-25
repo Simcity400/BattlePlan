@@ -97,8 +97,16 @@ pub linear struct Mount {
     pub base_uncompared: bool
     /// How much was read to compare or to name the content.
     pub hashed: HashStats = HashStats {}
+    /// For a mount of a recording: whose layers these are and where they were looked for.
+    priv recording: Option<Recording> = .None
     priv pieces: Pieces
     priv standing: Standing
+}
+priv struct Recording { identity: Identity, options: ResolveOptions }
+/// Whether the facts are read from what the recording carries.
+fn Mount.carries_files(mount: Mount) -> bool {
+    for at in 0..mount.packs.len() { if !mount.packs[at].install_backed { return true } }
+    false
 }
 pub fn Mount.close(move mount: Mount) -> Notes {
     let Mount { notes, packs, standing, pieces, .. } = move mount
@@ -107,6 +115,14 @@ pub fn Mount.close(move mount: Mount) -> Notes {
     packs.drain_with { move pack => pack.close() }
     notes.close()
 }
+
+/// Runs work that reads many of the mount's files side by side: more of what a recording carries stays unpacked meanwhile.
+pub fn Mount.loading<T: ?Discard>(mount: Mount, work: () -> T) -> T {
+    mount.load(true)
+    defer mount.load(false)
+    work()
+}
+priv fn Mount.load(mount: Mount, begins: bool) { for at in 0..mount.packs.len() { if begins { mount.packs[at].begin_load() } else { mount.packs[at].end_load() } } }
 
 /// A layer whose files are not those of the recording.
 @derive(Eq)

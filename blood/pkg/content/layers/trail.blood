@@ -1,0 +1,289 @@
+/// What a reader asked the layers for, and what they answered. Two mounts that give the same answers give a reader the same.
+namespace content.layers
+
+/// One question that a reader can ask. A path is as `sanitize` gives it, a folder and an ending are in small letters.
+@derive(Eq, Ord, content.kept.Keep)
+enum Question {
+    /// What the file that answers for a path holds, or that there is none.
+    File(Vec<u8>)
+    /// Which layer has it.
+    From(Vec<u8>)
+    /// The files that count whose paths begin and end so; and all files of a folder with one of the endings.
+    Listed { start: Vec<u8>, ending: Vec<u8> }
+    Folder { folder: Vec<u8>, endings: Vec<Vec<u8>> }
+    /// The tables of the game's program: all of them, or without its lists of equipment, stats and strategies.
+    Words
+    Grammar
+    /// The language that texts are shown in for whoever wants this one.
+    Language(str)
+    /// Whatever else these layers can tell, by the places and dates of their files.
+    Everything
+}
+@derive(Eq, Ord, content.kept.Keep)
+struct Asked { sees: Sees, question: Question }
+/// An answer by a digest of what the files hold, where their bytes were compared, and by the size and dates of an installed file. Neither where
+/// nobody can say.
+@derive(Copy, Eq, content.kept.Keep)
+struct State { bytes: Option<[u8; 32]>, dated: Option<[u8; 32]> }
+@derive(Eq, content.kept.Keep)
+struct Answered { asked: Asked, state: State }
+
+const NOBODY_KNOWS: State = State { bytes: .None, dated: .None }
+priv fn told_state(kind: str, text: [u8]) -> State {
+    let all = std.hash.Blake3.new()
+    push_field(mut all, kind)
+    push_field(mut all, text)
+    State { bytes: .Some(all.finish()), dated: .None }
+}
+fn State.is_same(own: State, other: State) -> bool {
+    if own.bytes is .Some(a) && other.bytes is .Some(b) { return a == b }
+    own.dated is .Some(a) && other.dated is .Some(b) && a == b
+}
+/// A digest of all these answers. None if one of them is not known.
+fn answers_digest(rows: [Answered]) -> Option<[u8; 32]> {
+    let all = std.bytes.Bytes.with_capacity(rows.len() * 100)
+    for row in rows {
+        content.kept.Keep.put(row.asked, mut all)
+        all.push_bytes(row.state.bytes ?? (row.state.dated ?? return .None))
+    }
+    .Some(std.hash.blake3(all))
+}
+
+/// Collects the questions of any thread, and the words in the files that it read.
+linear struct Trail { held: std.sync.Mutex<TrailHeld> }
+struct TrailHeld { asked: Vec<Asked> = [], words: Set<u32> = Set.new() }
+fn Trail.new() -> Trail { Trail { held: std.sync.Mutex.new(TrailHeld {}) } }
+/// Each question once, and each word by its hash.
+fn Trail.close(move trail: Trail) -> (Vec<Asked>, Vec<u32>) {
+    let Trail { held } = move trail
+    let TrailHeld { asked, words } = held.into_inner()
+    asked.sort()
+    asked.dedup()
+    let hashes: Vec<u32> = []
+    words.for_each { word => hashes.push(word) }
+    hashes.sort()
+    (asked, hashes)
+}
+/// Takes in the words of a script that this reader was given. Whether the game knows a word can only matter for one that is there.
+fn Layers.saw(layers: Layers, path: [u8], bytes: [u8]) {
+    let .Some(trail) = layers.trail else { return }
+    let lower = content.parser.lower(path)
+    for ending in [".yml", ".bmp", ".csv", ".lua", ".dds", ".tga", ".anim", ".mesh"] { if std.bytes.ends_with(lower, ending) { return } }
+    let found: Set<u32> = Set.new()
+    let (hash, length): (u32, u64) = (WORD_START, 0)
+    for byte in bytes {
+        if is_word_byte(byte) {
+            hash = word_step(hash, byte)
+            length += 1
+        } else if length > 0 {
+            let _ = found.insert(hash)
+            hash = WORD_START
+            length = 0
+        }
+    }
+    if length > 0 { let _ = found.insert(hash) }
+    trail.held.with { mut held => found.for_each { word => let _ = held.words.insert(word) } }
+}
+priv const WORD_START: u32 = 0x811c9dc5
+@inline
+@overflow(wrap)
+priv fn word_step(hash: u32, byte: u8) -> u32 { (hash ^ content.parser.small(byte).to_u32()) * 0x01000193u32 }
+@inline
+priv fn is_word_byte(byte: u8) -> bool { byte >= 'a' && byte <= 'z' || byte >= 'A' && byte <= 'Z' || byte >= '0' && byte <= '9' || byte == '_' }
+/// Whether the word may stand in files with these words. One with other letters may stand anywhere.
+priv fn may_hold(words: [u32], word: str) -> bool {
+    let hash = WORD_START
+    for byte in std.bytes.of_str(word) {
+        if !is_word_byte(byte) { return true }
+        hash = word_step(hash, byte)
+    }
+    let at = std.slice.partition_point(words, { own => own < hash })
+    at < words.len() && words[at] == hash
+}
+/// The keywords of the installed game's program, by their digest, and those that only it or only the recording has.
+struct InstalledWords { names: [u8; 32], others: Vec<str> }
+/// Names the keywords as far as they matter for files with these words: by the installed game's, unless one that differs may stand there.
+priv fn Mount.names_for(mount: Mount, words: [u32]) -> [u8; 32] needs { content.Reading } {
+    let .Some(own) = mount.recording else { return mount.words.names }
+    mount.pieces.held.with { mut held =>
+        if held.installed.is_empty() {
+            let installed = installed_words(own, held.program)
+            held.installed.push(InstalledWords { names: installed.names, others: if installed.names == mount.words.names { [] } else { mount.words.other_keywords(installed) } })
+        }
+        if installed_has(held.installed[0], words) { held.installed[0].names } else { mount.words.names }
+    }
+}
+priv fn installed_has(own: InstalledWords, words: [u32]) -> bool { own.names != content.script.UNKNOWN_TABLES && !own.others.any({ word => may_hold(words, word) }) }
+fn Layers.trailed(layers: Layers, trail: Trail) -> Layers from { layers, trail } { Layers { trail: .Some(trail), ..layers } }
+/// Notes the question if somebody follows this reader. Every function of the layers whose answer rests on more than `shape_of` begins with it.
+fn Layers.asks(layers: Layers, move question: Question) {
+    let .Some(trail) = layers.trail else { return }
+    // Without visual mods all but the plain game are one stack.
+    let sees: Sees = if layers.sees == .Base || layers.mount.shown.len() > 0 || layers.mount.shown_defines.len() > 0 { layers.sees } else { .RecordedOnly }
+    trail.held.with { mut held => held.asked.push(Asked { sees, question: question.clone() }) }
+}
+/// What somebody else asked for in this reader's name.
+fn Layers.pass_on(layers: Layers, asked: [Asked], words: [u32]) {
+    let .Some(trail) = layers.trail else { return }
+    trail.held.with { mut held =>
+        for one in asked { held.asked.push(one.clone()) }
+        for word in words { let _ = held.words.insert(word) }
+    }
+}
+
+/// Names what the layers are and may do, whatever their files hold: a reader sees that without a question. A folder of the player is a layer of an
+/// installation alone and counts by its files.
+priv fn shape_of(layers: Layers) -> [u8; 32] {
+    let all = std.hash.Blake3.new()
+    for own in [layers, layers.presentation(), layers.presentation_defines() ?? layers] {
+        all.update(b"stack")
+        for index in stack_of(own).at {
+            let layer: view Layer = layers.mount.layers[index]
+            if layer.role == .UserDirectory { continue }
+            push_field(mut all, "${layer.role} ${if layer.recorded is .Some(told) { told.archive } else { layer.source is .Archive(_) }}")
+            push_field(mut all, layer.id)
+            for told in [layer.visual_mod_name.clone(), layer.withheld.clone(), layer.unproven.clone(), layer.art_unmounted.clone()] { push_told(mut all, told) }
+            for path in layer.replace_paths { push_field(mut all, path) }
+        }
+    }
+    all.finish()
+}
+
+/// Answers questions, many one after the other.
+/// `reads`: a file whose digest is not known is read for it.
+@derive(Copy)
+struct Answering { layers: Layers, is_plain: bool, reads: bool }
+/// Whether every layer has its files and nobody doubts them, so that the topmost file is the one that answers.
+fn Layers.answering(layers: Layers) -> Answering from { layers } {
+    let is_plain = true
+    for layer in layers.mount.layers { is_plain = is_plain && layer.withheld is .None && layer.unproven is .None && layer.art_unmounted is .None }
+    Answering { layers, is_plain, reads: false }
+}
+/// `words` are those of the files that go with the question.
+fn Answering.state(own: Answering, asked: Asked, words: [u32]) -> State needs { content.Reading } {
+    let layers = Layers { sees: asked.sees, trail: .None, ..own.layers }
+    match asked.question {
+        .File(path) => match (try own.found(layers, path)) {
+            .Ok(.None) => told_state("none", b"")
+            .Ok(.Some(hit)) => own.state_of(layers.mount, hit)
+            .Err(failure) => if failure.cause is .Invalid | .Content { told_state("refused", failure.why) } else { NOBODY_KNOWS }
+        }
+        .From(path) => match (try own.found(layers, path)) {
+            .Ok(.None) => told_state("none", b"")
+            .Ok(.Some(hit)) => told_state("layer", layers.mount.layers[hit.layer].id)
+            .Err(failure) => if failure.cause is .Invalid | .Content { told_state("refused", failure.why) } else { NOBODY_KNOWS }
+        }
+        .Listed { start, ending } => names_state(layers, start, [ending.clone()], true)
+        .Folder { folder, endings } => if is_listed(folder) { names_state(layers, folder, endings, false) } else { NOBODY_KNOWS }
+        .Words => if layers.mount.words.identity == content.script.UNKNOWN_TABLES { NOBODY_KNOWS } else { State { bytes: .Some(layers.mount.words.identity), dated: .None } }
+        .Grammar => if layers.mount.words.identity == content.script.UNKNOWN_TABLES { NOBODY_KNOWS } else { grammar_state(layers.mount.words.grammar, layers.mount.names_for(words)) }
+        .Language(wanted) => told_state("language", layers.language_for(wanted))
+        .Everything => State { bytes: .Some(layers.context_digest()), dated: .None }
+    }
+}
+fn grammar_state(rules: [u8; 32], names: [u8; 32]) -> State {
+    let both = std.hash.Blake3.new()
+    both.update(rules)
+    both.update(names)
+    State { bytes: .Some(both.finish()), dated: .None }
+}
+/// As `find`, without a walk through all layers where the topmost file is spelled as it was asked for.
+priv fn Answering.found(own: Answering, layers: Layers, path: [u8]) -> Option<Hit> needs { content.Reading } fails { content.Failure } {
+    if own.is_plain && layers.sees != .Base {
+        let stack = stack_of(layers)
+        let lower = content.parser.lower(path)
+        let at = std.slice.partition_point(stack.effective, { one => std.slice.cmp(topmost_lower(layers.mount.layers, one), lower) == .Less })
+        if at < stack.effective.len() && topmost_path(layers.mount.layers, stack.effective[at]) == path {
+            let (index, member) = (stack.effective[at].layer.to_u64(), stack.effective[at].member.to_u64())
+            let layer: view Layer = layers.mount.layers[index]
+            let file: view Member = layer.inventory.members[member]
+            if !file.linked && !file.beaten && (file.fact is .Some(_) || layer.source is .Folder(_)) { return .Some(Hit { layer: index, member: .Some(member), path: path.to_vec(), password: .None, fact: file.fact }) }
+        }
+    }
+    find(layers, path, false)?
+}
+/// Names the file by its bytes where their digest is known, and by its size and dates where it is installed.
+priv fn Answering.state_of(own: Answering, mount: Mount, hit: Hit) -> State needs { content.Reading } {
+    let layer: view Layer = mount.layers[hit.layer]
+    let named = std.hash.Blake3.new()
+    push_field(mut named, hit.path)
+    push_told(mut named, layer.visual_mod_name)
+    if hit.fact is .Some(file) { return State { bytes: .Some(with_digest(named, mount.packs[0].pieces[file.to_u64()].digest)), dated: .None } }
+    let .Some(at) = hit.member else { return NOBODY_KNOWS }
+    let file: view Member = layer.inventory.members[at]
+    if file.link || file.linked { return NOBODY_KNOWS }
+    let stamp = if layer.source is .Archive(_) { layer.inventory.stamp } else { file.stamp }
+    let bytes: Option<[u8; 32]> = .None
+    if file.covered && layer.hashed { bytes = .Some(with_digest(named, file.digest)) } else if file.covered && own.reads {
+        if (try load(mount, layer, hit)) is .Ok(read) { bytes = .Some(with_digest(named, std.crypto.sha256(read))) }
+    }
+    let .Some(date) = stamp else { return State { bytes, dated: .None } }
+    push_stamp(mut named, date)
+    State { bytes, dated: .Some(named.finish()) }
+}
+priv fn with_digest(named: std.hash.Blake3, digest: [u8; 32]) -> [u8; 32] {
+    let own = named.clone()
+    own.update(digest)
+    own.finish()
+}
+/// Whether the walk of a layer knows all that lies below the folder.
+priv fn is_listed(folder: [u8]) -> bool {
+    for walked in WALKED { if below(folder, walked) { return true } }
+    false
+}
+/// The files of each layer, from the bottom, whose paths begin and end so. `counting`: as `Layers.listed` looks for them.
+priv fn names_state(layers: Layers, start: [u8], endings: Vec<Vec<u8>>, counting: bool) -> State {
+    let all = std.bytes.Bytes.new()
+    for index in stack_of(layers).at {
+        if layers.sees == .Base && index != 0 { continue }
+        let layer: view Layer = layers.mount.layers[index]
+        let is_first = true
+        for place in layer.inventory.first_from(start)..layer.inventory.by_lower.len() {
+            let at = layer.inventory.by_lower[place].to_u64()
+            if !std.bytes.starts_with(layer.inventory.lower(at), start) { break }
+            if !is_asked(layer, at, endings, counting) { continue }
+            if is_first {
+                all.push_byte(1)
+                push_framed(mut all, layer.id)
+                is_first = false
+            }
+            all.push_byte(0)
+            push_framed(mut all, layer.inventory.path(at))
+        }
+    }
+    told_state("files", all)
+}
+priv fn is_asked(layer: Layer, at: u64, endings: Vec<Vec<u8>>, counting: bool) -> bool {
+    let file: view Member = layer.inventory.members[at]
+    if counting && (!file.covered || layer.facts == .Carried && (file.fact is .None || file.beaten)) { return false }
+    ends_so(layer.inventory.lower(at), endings)
+}
+
+/// Whether the recording's answer is surely not the installed game's, as far as the mount has seen it. Only the installed files themselves tell
+/// that it is the same.
+fn Answering.is_own(own: Answering, asked: Asked) -> bool needs { content.Reading } {
+    let layers = Layers { sees: asked.sees, trail: .None, ..own.layers }
+    match asked.question {
+        .File(path) | .From(path) => {
+            if (try own.found(layers, path)) is .Ok(.Some(hit)) { return if hit.member is .Some(at) { layers.mount.layers[hit.layer].inventory.members[at].is_own } else { false } }
+            let lower = content.parser.lower(path)
+            layers.mount.layers.any({ layer => layer.inventory.left_out.any({ one => one == lower }) })
+        }
+        .Listed { start, ending } => has_own(layers, start, [ending.clone()], true)
+        .Folder { folder, endings } => has_own(layers, folder, endings, false)
+        .Words | .Grammar | .Language(_) => false
+        .Everything => true
+    }
+}
+priv fn has_own(layers: Layers, start: [u8], endings: Vec<Vec<u8>>, counting: bool) -> bool {
+    for index in stack_of(layers).at {
+        let layer: view Layer = layers.mount.layers[index]
+        if layer.inventory.left_out.any({ one => std.bytes.starts_with(one, start) && ends_so(one, endings) }) { return true }
+        for place in layer.inventory.first_from(start)..layer.inventory.by_lower.len() {
+            let at = layer.inventory.by_lower[place].to_u64()
+            if !std.bytes.starts_with(layer.inventory.lower(at), start) { break }
+            if layer.inventory.members[at].is_extra && is_asked(layer, at, endings, counting) { return true }
+        }
+    }
+    false
+}

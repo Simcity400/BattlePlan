@@ -274,10 +274,10 @@ pub fn read(words: content.script.Vocabulary, bytes: [u8], dynamic: std.BTreeSet
 pub fn read_dynamic_tokens(layers: content.layers.Layers) -> std.BTreeSet<Vec<u8>> needs { content.Reading } fails { content.Failure } {
     let folder: str = "common/synchronized_dynamic_tokens/"
     let out: std.BTreeSet<Vec<u8>> = std.BTreeSet.new()
-    for path in layers.listed(folder, "")? {
+    for path in layers.listed(folder, ".txt")? {
         let name = path.view_of()[folder.len()..]
         if std.bytes.find_byte(name, 0, name.len(), '/') < name.len() || !std.bytes.ends_with(name, ".txt") { continue }
-        let reader = content.gui.reader.Reader.new(layers.words(), content.script.native.lex(layers.read(path)?, .KeepMark))
+        let reader = content.gui.reader.Reader.new(layers.grammar(), content.script.native.lex(layers.read(path)?, .KeepMark))
         for token in reader.string_list() { if token.len() > 0 && !(token[0] >= '0' && token[0] <= '9') && token[0] != '-' { let _ = out.insert(content.parser.lower(token)) } }
     }
     out
@@ -300,7 +300,7 @@ pub fn gfx_order(layers: content.layers.Layers) -> Vec<Vec<u8>> needs { content.
 /// With the files that lie beside the models.
 fn object_gfx_order(layers: content.layers.Layers) -> Vec<Vec<u8>> needs { content.Reading } fails { content.Failure } {
     let order = gfx_order(layers)?
-    for path in content.layers.load_order("gfx/", ".gfx", layers.listed("gfx/", "")?) { order.push(path.clone()) }
+    for path in content.layers.load_order("gfx/", ".gfx", layers.listed("gfx/", ".gfx")?) { order.push(path.clone()) }
     order
 }
 pub fn read_layers(layers: content.layers.Layers) -> Vec<(str, Sprites)> needs { content.Reading } fails { content.Failure } { read_paths(layers, gfx_order(layers)?)? }
@@ -326,11 +326,11 @@ priv fn read_paths(layers: content.layers.Layers, order: Vec<Vec<u8>>) -> Vec<(s
 /// One file. If a visual mod's own file breaks and the recorded one doesn't, the recorded one counts.
 pub fn read_one(layers: content.layers.Layers, path: [u8], dynamic: std.BTreeSet<Vec<u8>>) -> Sprites needs { content.Reading } fails { content.Failure } {
     let name = std.text.from_utf8_lossy(path)
-    let file = read(layers.words(), layers.read(path)?, dynamic)
+    let file = read(layers.grammar(), layers.read(path)?, dynamic)
     if first_refusal(file) is .Some(refusal) && layers.supplied_by_visual_mod(path) && layers.without_overlays() is .Some(recorded) {
         let bytes = try recorded.read(path)
         if bytes is .Ok(own) {
-            let other = read(layers.words(), own, dynamic)
+            let other = read(layers.grammar(), own, dynamic)
             if first_refusal(other) is .None {
                 file = other
                 file.overlay_fallback = .Some("interface file $name ($refusal)")

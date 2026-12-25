@@ -251,7 +251,7 @@ priv fn read_file(layers: content.layers.Layers, file: [u8], family: Family) -> 
     match move tree {
         .Ok(document) => {
             has_tree = true
-            let settled = try read_settled(family, layers.words(), bytes, path, document)
+            let settled = try read_settled(family, layers.grammar(), bytes, path, document)
             match move settled { .Ok(parsed) => return .Parsed(parsed), .Err(failure) => why = failure.why.clone() }
         }
         .Err(failure) => why = failure.why.clone()
@@ -270,7 +270,7 @@ priv fn read_file(layers: content.layers.Layers, file: [u8], family: Family) -> 
 }
 priv fn read_recorded(recorded: content.layers.Layers, file: [u8], path: str, family: Family) -> ParsedFile needs { content.Reading } fails { content.Failure } {
     let bytes = recorded.read_uncovered(file)?
-    read_settled(family, recorded.words(), bytes, path, parse_tree(bytes)?)?
+    read_settled(family, recorded.grammar(), bytes, path, parse_tree(bytes)?)?
 }
 
 priv struct Declared { definition: EntityDefinition, version: i32 }

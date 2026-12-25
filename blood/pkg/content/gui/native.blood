@@ -973,7 +973,7 @@ priv const LOAD_SCREEN: str = "interface/load_screen.gui"
 /// The interface's files but the loading screen, in the order the game reads them.
 priv fn interface_files(layers: content.layers.Layers) -> Vec<Vec<u8>> needs { content.Reading } fails { content.Failure } {
     let paths: Vec<Vec<u8>> = []
-    for path in content.layers.load_order("interface/", ".gui", layers.listed("interface/", "")?) { if path.view_of() != std.bytes.of_str(LOAD_SCREEN) { paths.push(path.clone()) } }
+    for path in content.layers.load_order("interface/", ".gui", layers.listed("interface/", ".gui")?) { if path.view_of() != std.bytes.of_str(LOAD_SCREEN) { paths.push(path.clone()) } }
     paths
 }
 /// The loading screen comes first and is finished before the rest is read.
@@ -1008,7 +1008,7 @@ pub fn read_layers_at(layers: content.layers.Layers, size: Option<[i32; 2]>) -> 
     let files: Vec<(str, Gui)> = []
     // Listed before anything is asked for: where files are not to be had, the first failure names the layer.
     let paths = interface_files(layers)?
-    if layers.open_request(LOAD_SCREEN)? is .Some(bytes) { files.push((LOAD_SCREEN, context.read(layers.words(), bytes))) }
+    if layers.open_request(LOAD_SCREEN)? is .Some(bytes) { files.push((LOAD_SCREEN, context.read(layers.grammar(), bytes))) }
     read_into(layers, mut files, mut context, paths)?
     finished(files, size)
 }
@@ -1017,20 +1017,22 @@ priv fn read_into(layers: content.layers.Layers, mut files: Vec<(str, Gui)>, mut
     for read in move layers.read_paths(paths) { match read { .Ok(bytes) => texts.push(bytes), .Err(failure) => fail failure } }
     layers.check_stop()?
     let at: u64 = 0
-    for gui in move context.read_all(layers.words(), texts) {
+    for gui in move context.read_all(layers.grammar(), texts) {
         files.push((std.text.from_utf8_lossy(paths[at]), gui))
         at += 1
     }
     layers.check_stop()?
 }
-/// Only the files that may declare the window, or name it if none does.
-pub fn read_window_layers(layers: content.layers.Layers, window: str) -> Guis needs { content.Reading } fails { content.Failure } {
+/// Only the files that may declare the window, or name it if none does. From an earlier opening if the files are the same.
+pub fn read_window_layers(layers: content.layers.Layers, window: str) -> Guis needs { content.Reading } fails { content.Failure } { layers.kept("window-${content.layers.file_word(window)}", "1 ${game.text.quoted(window)}", { stack => try read_window(stack, window) })? }
+priv fn read_window(layers: content.layers.Layers, window: str) -> Guis needs { content.Reading } fails { content.Failure } {
     let context = Context.new()
     let files: Vec<(str, Gui)> = []
-    if layers.open_request(LOAD_SCREEN)? is .Some(bytes) && holds_word(bytes, window) { files.push((LOAD_SCREEN, context.read(layers.words(), bytes))) }
+    if layers.open_request(LOAD_SCREEN)? is .Some(bytes) && holds_word(bytes, window) { files.push((LOAD_SCREEN, context.read(layers.grammar(), bytes))) }
     let paths = interface_files(layers)?
     let wanted = content.parser.lower(window)
-    let found = layers.scan_paths(paths, false, { _, bytes => if window_names(bytes).contains(wanted) { 2u8 } else if holds_word(bytes, window) { 1 } else { 0 } })?
+    // A file that doesn't hold the word can't declare the window either, and the word is looked for much faster than all names.
+    let found = layers.scan_paths(paths, false, { _, bytes => if !holds_word(bytes, window) { 0u8 } else if window_names(bytes).contains(wanted) { 2 } else { 1 } })?
     let least: u8 = if found.contains(2) { 2 } else { 1 }
     let matched: Vec<Vec<u8>> = []
     for at in 0..paths.len() { if found[at] >= least { matched.push(paths[at].clone()) } }

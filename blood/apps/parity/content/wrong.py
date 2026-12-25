@@ -4,7 +4,7 @@ import pathlib, subprocess, sys
 T = pathlib.Path(sys.argv[1]).resolve()
 L, G, I = "pkg/content/layers", "pkg/content/gui", "pkg/map/gui/files"
 WRONG = {
-    "a": ("the key of a piece forgets the files", f"{L}/pieces.blood", "    if by_facts { key.update(layers.files_name()?) }\n", "", L),
+    "a": ("a kept piece is taken whatever its files are now", f"{L}/trail.blood", "    if own.bytes is .Some(a) && other.bytes is .Some(b) { return a == b }\n", "    if own.bytes is .Some(_) && other.bytes is .Some(_) { return true }\n", L),
     "b": ("the key of a piece forgets the app's version", f"{L}/pieces.blood", "    push_field(mut key, program)\n", "", L),
     "c": ("a kept piece says nothing of what was noted", f"{L}/pieces.blood", "                layers.notes.add { mut all => all.merge(notes) }\n                return value\n", "                return value\n", L),
     "d": ("a folder that can be listed counts as unchanged", f"{L}/shelf.blood", "sys.files.glance(kept.path, kept.volume) == .Some(kept.glanced) { return .Same }", "sys.files.glance(kept.path, kept.volume) is .Some(_) { return .Same }", L),
@@ -13,11 +13,15 @@ WRONG = {
     "g": ("a load asks the disk nowhere", f"{L}/stack.blood", "            if settled && known is .None && is_walked(path, lower) { return .None }\n", "            if settled && known is .None { return .None }\n", L),
     "h": ("another size of the window begins with the last one's windows", f"{G}/native.blood", "    unlay(mut files, guis.unlaid)\n", "", I),
     "i": ("a file with a second name is not watched by itself", f"{L}/inventory.blood", "                            inventory.several.push(index)\n", "", L),
-    "j": ("nothing is kept of a recording that carries its files", f"{L}/pieces.blood", "    if waiting.is_empty() { return [] }\n", "    if waiting.is_empty() || !mount.layers().reads_installed() { return [] }\n", L),
-    "o": ("a piece forgets the files that are no facts", f"{L}/pieces.blood", "for path in if by_facts { notes.beside_the_facts() } else { asked } {", "for path in if by_facts { [] } else { asked } {", "pkg/content/map"),
+    "j": ("what a recording's own files give is written", f"{L}/pieces.blood", "    if mount.recording is .Some(own) { waiting = as_installed(mount, own, move waiting) }\n", "", L),
+    "o": ("a piece forgets a file that it asked for in vain", "pkg/content/layers/reading.blood", "    layers.asks(.File(path.clone()))\n    let read = try read_found(", "    if covered(path) { layers.asks(.File(path.clone())) }\n    let read = try read_found(", "pkg/content/map"),
+    "p": ("a piece forgets what it is made of behind another", f"{L}/pieces.blood", "    if before is .Some(more) { for row in more { all.push(row.clone()) } }\n", "", L),
+    "q": ("other keywords never matter", f"{L}/trail.blood", "!own.others.any({ word => may_hold(words, word) })", "true", L),
+    "r": ("each thread unpacks the chunk that it needs", f"{L}/pack.blood", "        if pack.held_part(index, from, to) is .Some(bytes) { bytes } else {", "        if false { [] } else {", L),
+    "s": ("a file of the same length counts as the installed one", f"{L}/recorded.blood", "        is_own, is_extra })", "", L),
+    "t": ("a listing forgets one name more", f"{L}/trail.blood", "            push_framed(mut all, layer.inventory.path(at))\n", "", L),
     "k": ("descriptors come from the topmost layer first", f"{L}/reading.blood", "    while by_layer.len() > 0 {\n        let own = std.Vec.pop(mut by_layer) ?? []\n        for path in move own { out.push(path) }\n    }\n", "    for own in by_layer { for path in own { out.push(path.clone()) } }\n", L),
     "l": ("a folder is believed about a file that somebody is writing", f"{L}/inventory.blood", "    if told is .Some(state) && !doubted.contains(book_name(path)) { return stamp_in(state) }\n", "    if told is .Some(state) { return stamp_in(state) }\n", L),
-    "m": ("the pieces of one recording take the place of another's", f"{L}/pieces.blood", "            is_recorded = true\n", "", L),
     "n": ("a layer that is gone keeps its file", f"{L}/pieces.blood", "    if untidy != \"\" { tidy(untidy) }\n", "", L),
 }
 found = 0

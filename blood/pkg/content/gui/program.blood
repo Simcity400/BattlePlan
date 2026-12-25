@@ -127,11 +127,9 @@ priv struct Sources {
     read: std.bytes.Bytes
     errors: Vec<str>
     files: Vec<(Vec<u8>, Program)>
-    asked: Vec<Vec<u8>>
 }
 priv fn Sources.bytes(mut sources: Sources, layers: content.layers.Layers, path: [u8]) -> Option<Vec<u8>> needs { content.Reading } {
     let found = if sources.reported { try layers.read(path) } else { try layers.read_uncovered(path) }
-    sources.asked.push(path.to_vec())
     sources.read.push_u64_le(path.len())
     sources.read.push_bytes(path)
     sources.read.push_byte(if found is .Ok(_) { 1 } else { 0 })
@@ -152,20 +150,17 @@ priv fn empty_program(move effect: str) -> Program { Program { effect, identity:
 
 /// From an earlier opening while its files are the same: the effect's own and those that it includes.
 pub fn read(layers: content.layers.Layers, effect: [u8]) -> Program needs { content.Reading } fails { content.Refused } {
-    let name = "shader-"
-    for byte in content.parser.lower(effect) { name.push_byte(if byte >= 'a' && byte <= 'z' || byte >= '0' && byte <= '9' || byte is '.' | '_' { byte } else { '~' }) }
-    layers.kept_on(name, "1 ${game.text.quoted(lossy(effect))}", { stack => told(try read_layers(stack, effect, false)) }) catch { content.Failure { why, .. } => fail content.Refused { why } }
+    layers.kept("shader-${content.layers.file_word(effect)}", "1 ${game.text.quoted(lossy(effect))}", { stack => told(try read_layers(stack, effect, false)) }) catch { content.Failure { why, .. } => fail content.Refused { why } }
 }
-priv fn told(move read: Result<(Program, Vec<Vec<u8>>), content.Refused>) -> Result<(Program, Vec<Vec<u8>>), content.Failure> { match move read { .Ok(own) => .Ok(own), .Err(refused) => .Err(content.Failure.content(refused.why)) } }
+priv fn told(move read: Result<Program, content.Refused>) -> Result<Program, content.Failure> { match move read { .Ok(own) => .Ok(own), .Err(refused) => .Err(content.Failure.content(refused.why)) } }
 /// As a person sees it: only what a recording covers, and its warnings are noted.
 pub fn read_reported(layers: content.layers.Layers, effect: [u8]) -> Program needs { content.Reading } fails { content.Refused } {
-    let (program, _) = read_layers(layers, effect, true)?
+    let program = read_layers(layers, effect, true)?
     for warning in program.warnings { layers.note_shader_warning(warning.clone()) }
     program
 }
-/// With the files that it asked for.
-priv fn read_layers(layers: content.layers.Layers, effect: [u8], reported: bool) -> (Program, Vec<Vec<u8>>) needs { content.Reading } fails { content.Refused } {
-    let sources = Sources { reported, seen: std.BTreeSet.new(), read: std.bytes.Bytes.new(), errors: [], files: [], asked: [] }
+priv fn read_layers(layers: content.layers.Layers, effect: [u8], reported: bool) -> Program needs { content.Reading } fails { content.Refused } {
+    let sources = Sources { reported, seen: std.BTreeSet.new(), read: std.bytes.Bytes.new(), errors: [], files: [] }
     let name = lossy(effect)
     let result = try assembled(layers, effect, mut sources)
     if sources.errors.len() > 0 { fail content.Refused { why: "effect ${game.text.quoted(name)}: ${std.text.join(sources.errors, "; ")}" } }
@@ -173,7 +168,7 @@ priv fn read_layers(layers: content.layers.Layers, effect: [u8], reported: bool)
     program.identity = std.crypto.sha256(sources.read.view_of())
     let uncovered: Vec<str> = [lossy(path) for path in program.dependencies if !layers.covered(path)]
     if !reported && uncovered.len() > 0 { program.warnings.push("Effect ${game.text.quoted(name)} reads sources outside the content coverage policy; these bytes are not hash-verified: ${std.text.join(uncovered, ", ")}") }
-    (program, sources.asked)
+    program
 }
 priv const HEADER: str = "gfx/FX/defines_hlsl_dx11.fxh"
 priv fn assembled(layers: content.layers.Layers, effect: [u8], mut sources: Sources) -> Program needs { content.Reading } fails { content.Refused } {
@@ -184,7 +179,7 @@ priv fn assembled(layers: content.layers.Layers, effect: [u8], mut sources: Sour
         program.dependencies.push(path)
         return program
     }
-    let (root, includes) = parse(layers.words(), lossy(path), bytes)?
+    let (root, includes) = parse(layers.grammar(), lossy(path), bytes)?
     for include in includes { walk(layers, include, mut sources)? }
     sources.seen.for_each { own => if std.slice.find_index(sources.files, { file => file.0 == own }) is .None { program.warnings.push("shader include ${game.text.quoted(lossy(own))} not loaded") } }
     for (name, file) in sources.files { program.add(name, file) }
@@ -205,7 +200,7 @@ priv fn walk(layers: content.layers.Layers, name: [u8], mut sources: Sources) ne
     path.push_bytes(name)
     if !sources.seen.insert(path.clone()) { return }
     let .Some(bytes) = sources.bytes(layers, path) else { return }
-    let (file, includes) = parse(layers.words(), lossy(path), bytes)?
+    let (file, includes) = parse(layers.grammar(), lossy(path), bytes)?
     for include in includes { walk(layers, include, mut sources)? }
     sources.files.push((path, file))
 }

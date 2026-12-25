@@ -14,7 +14,7 @@ pub struct LoadAsk {
     /// 0 is the finest of three.
     pub texture_quality: u8
     pub opening: Opening
-    /// The app's folder for what is made of the game's files, or none. Nothing of the campaign is ever put there.
+    /// The app's folder for what is made of the installed game's files, or none. Nothing that is made from a recording's own is ever put there.
     pub cache: Option<str>
 }
 
@@ -135,7 +135,7 @@ pub struct Changed { pub why: str }
 /// `stop` ends the load early when nobody wants the map any more.
 pub fn Basis.load(move mount: content.layers.Mount, ask: LoadAsk, shaders: shade.Store, stop: content.layers.Stop) -> Basis needs { Loading } fails { content.Failure, Changed } {
     if ask.cache is .Some(folder) { mount.keep_in(folder, ask.program) }
-    match move (try read_contents(mount.layers().stopped_by(stop), ask, shaders)) {
+    match move mount.loading({ => try read_contents(mount.layers().stopped_by(stop), ask, shaders) }) {
         .Ok(contents) => basis_of(move mount, ask, move contents)
         .Err(failure) => {
             // A file that somebody was just writing explains the failure, and the next load may well succeed.

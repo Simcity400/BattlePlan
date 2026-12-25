@@ -143,7 +143,7 @@ pub fn read(layers: content.layers.Layers) -> StrategicRegions needs { content.R
     for file in layers.directory_files("map/strategicregions", ".txt")? {
         let path = std.text.from_utf8_lossy(file)
         let bytes = layers.read(file)?
-        let regions = parse_file(layers.words(), bytes) catch { content.Failure { why, .. } => {
+        let regions = parse_file(layers.grammar(), bytes) catch { content.Failure { why, .. } => {
             let layer = "an unnamed layer"
             if layers.layer_index(file) is .Some(at) && at < layers.count() && layers.layer(at).display_name is .Some(name) { layer = name.clone() }
             fail content.Failure.content("$path (from $layer): $why")

@@ -14,8 +14,11 @@ pub struct Vocabulary {
     priv effects: Map<str, u32>
     /// The equipment categories that a script may count and that are no triggers.
     priv counted_equipment: Set<str>
-    /// Names all tables by what they mean, and says which are missing. `UNKNOWN_TABLES` where nobody has said it.
+    /// Names the tables above by what they mean, and says which are missing. `UNKNOWN_TABLES` where nobody has said it.
     pub identity: [u8; 32]
+    /// Of these the registries, the variables and the rules of the keywords; and beside it the keywords themselves.
+    pub grammar: [u8; 32] = UNKNOWN_TABLES
+    pub names: [u8; 32] = UNKNOWN_TABLES
 }
 pub const UNKNOWN_TABLES: [u8; 32] = [0u8; 32]
 
@@ -76,16 +79,48 @@ pub fn Vocabulary.of(tables: exe.tables.Tables) -> Vocabulary {
     let auxiliary: Result<Auxiliary, exe.Withheld> = match (try tables.auxiliary.get_view()) { .Ok(own) => .Ok(auxiliary_of(own)), .Err(withheld) => .Err(withheld.clone()) }
     let variables: Result<exe.variables.VariableTables, exe.Withheld> = match (try tables.variables.get_view()) { .Ok(own) => .Ok(own.to_owned()), .Err(withheld) => .Err(withheld.clone()) }
     let words = Vocabulary.new(keywords, registries, auxiliary, variables)
+    // Of the other tables that a recording or a game may have no word reaches a script.
+    let grammar: [Result<[u8; 32], exe.Withheld>; 3] = [
+        match words.keywords { .Ok(own) => .Ok(rules_digest(own)), .Err(withheld) => .Err(withheld.clone()) }
+        match words.registries { .Ok(own) => .Ok(own.content_digest()), .Err(withheld) => .Err(withheld.clone()) }
+        match words.variables { .Ok(own) => .Ok(own.content_digest()), .Err(withheld) => .Err(withheld.clone()) }
+    ]
+    words.grammar = parts_digest(grammar)
+    if words.keywords is .Ok(own) { words.names = names_digest(own) }
+    let all: [Result<[u8; 32], exe.Withheld>; 3] = [.Ok(words.grammar), .Ok(words.names), match (try tables.auxiliary.get_view()) { .Ok(own) => .Ok(own.content_digest()), .Err(withheld) => .Err(withheld.clone()) }]
+    words.identity = parts_digest(all)
+    words
+}
+priv fn parts_digest(parts: [Result<[u8; 32], exe.Withheld>]) -> [u8; 32] {
     let all = std.hash.Blake3.new()
-    for (part, digest) in tables.content_digests() {
-        all.update("$part\0")
-        match digest {
-            .Ok(own) => all.update(own)
-            .Err(withheld) => all.update("${withheld.reason}\0")
+    for part in parts {
+        match part {
+            .Ok(own) => { all.update("+"); all.update(own) }
+            .Err(withheld) => all.update("-${withheld.reason}\0")
         }
     }
-    words.identity = all.finish()
-    words
+    all.finish()
+}
+/// What keywords mean besides being words with numbers: the modifiers, and which numbers our code may rely on.
+priv fn rules_digest(tables: exe.keywords.KeywordTables) -> [u8; 32] {
+    let all = std.bytes.Bytes.new()
+    for name in tables.modifier_names { all.push_str("$name\n") }
+    if (try tables.fixed_modifiers()) is .Err(refused) { all.push_str("${refused.why}\n") }
+    for at in 0..game.values.fixed_tokens.FixedToken.COUNT { all.push_byte(if tables.proves(std.arena.Ordinal.of<game.values.fixed_tokens.FixedToken>(at)) { 1 } else { 0 }) }
+    std.hash.blake3(all)
+}
+priv fn names_digest(tables: exe.keywords.KeywordTables) -> [u8; 32] {
+    let all = std.bytes.Bytes.with_capacity(tables.names.len() * 24)
+    for (id, name) in tables.names { all.push_str("$id $name\n") }
+    std.hash.blake3(all)
+}
+/// The keywords that only one of the two has, or under another number.
+pub fn Vocabulary.other_keywords(words: Vocabulary, others: Vocabulary) -> Vec<str> {
+    let (known, out): (Set<str>, Vec<str>) = (Set.new(), [])
+    if words.keywords is .Ok(tables) { for (id, name) in tables.names { let _ = known.insert("$id $name") } }
+    if others.keywords is .Ok(tables) { for (id, name) in tables.names { if !known.remove("$id $name") { out.push(name.clone()) } } }
+    known.for_each { row => out.push(row[std.bytes.find_byte(row, 0, row.len(), ' ') + 1..].clone()) }
+    out
 }
 priv fn auxiliary_of(own: exe.auxiliary.Tables) -> Auxiliary {
     let families: Result<CategoryFamilies, exe.Withheld> = match (try own.category_families.get_view()) {

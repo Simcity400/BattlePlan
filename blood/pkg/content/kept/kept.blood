@@ -1,6 +1,7 @@
 /// Files in the app's cache folder with what was worked out from the game's own files, so that the next start need not do it again. Whoever keeps
 /// something names it by a key: a digest of all that it rests on, and of the form that it is written in. A file with another key, a cut one and
-/// a damaged one count as none. The game's files that a recording carries count as the game's own; nothing of the campaign may be kept.
+/// a damaged one count as none. Nothing that comes from a recording may be kept, nor what is made
+/// from the game's files that it carries.
 namespace content.kept
 
 /// Before the content: these letters, the key, the content's length and a checksum of it.

@@ -139,11 +139,26 @@ pub fn mount_recorded(identity: Identity, move pack: Option<Pack>, missing: str,
 /// For a program that mounts more than once, and for somebody who may ask it to stop: then it fails with `.Stopped`.
 pub fn mount_recorded_with(identity: Identity, move pack: Option<Pack>, missing: str, options: ResolveOptions, stop: Option<view Stop>, mut memory: Memory) -> Mount needs { content.Reading } fails { content.Failure } {
     let hashed = HashStats {}
-    let mount = mounted(identity, move pack, missing, options, stop, mut memory, mut hashed)?
+    let mount = mounted(identity, move pack, missing, options, stop, mut memory, mut hashed, .None)?
     mount.hashed = hashed
     mount
 }
-priv fn mounted(identity: Identity, move pack: Option<Pack>, missing: str, options: ResolveOptions, stop: Option<view Stop>, mut memory: Memory, mut hashed: HashStats) -> Mount needs { content.Reading } fails { content.Failure } {
+/// The same layers with the files that are installed now in place of those that the recording carries. One that is not installed has none.
+/// Nothing is compared: whoever asks for a file's bytes reads them (`Answering.reads`).
+fn Mount.installed_now(mount: Mount, own: Recording) -> Mount needs { content.Reading } fails { content.Failure } {
+    let (memory, hashed) = (Memory.new(), HashStats {})
+    let installed = mounted(own.identity, .None, "", own.options, .None, mut memory, mut hashed, .Some(mount.packs[0]))?
+    // From here on it is an installation like any other, whose words are its own.
+    installed.recording = .None
+    for layer in mut installed.layers {
+        if layer.art_unmounted is .None { continue }
+        layer.art_unmounted = .None
+        layer.unproven = .None
+    }
+    installed
+}
+/// `beside`: the layers that this pack names, from the installation alone.
+priv fn mounted(identity: Identity, move pack: Option<Pack>, missing: str, options: ResolveOptions, stop: Option<view Stop>, mut memory: Memory, mut hashed: HashStats, beside: Option<view Pack>) -> Mount needs { content.Reading } fails { content.Failure } {
     let seen = Seen.doubting(memory.doubted)
     let game_dir = (try seen.root(options.game_dir)).ok() ?? ""
     let user_dir = (try seen.root(options.user_dir)).ok() ?? ""
@@ -161,6 +176,10 @@ priv fn mounted(identity: Identity, move pack: Option<Pack>, missing: str, optio
             install_backed = own.install_backed
             held.push_linear(move own)
         }
+    }
+    if beside is .Some(own) {
+        wanted = wanted_from(own)
+        install_backed = true
     }
     let stack = std.bytes.Bytes.new()
     for text in [game_dir.clone(), user_dir.clone(), if install_backed { "installed" } else { "carried" }] { push_framed(mut stack, text) }
@@ -219,7 +238,7 @@ priv fn mounted(identity: Identity, move pack: Option<Pack>, missing: str, optio
             if install_backed { layer.unproven = .Some(reason.clone()) }
         }
         if !install_backed {
-            let own: Vec<(Vec<u8>, u32, bool)> = if held.len() > 0 && one.at is .Some(at) { carried_files(held[0], at) } else { [] }
+            let own: Vec<Carried> = if held.len() > 0 && one.at is .Some(at) { carried_files(held[0], at) } else { [] }
             layer.inventory = with_carried(layer.inventory, own)
         }
         if one.withheld is .Some(reason) { lines.push("Game facts of ${told_name(one, identity)} are withheld: $reason") }
@@ -230,7 +249,7 @@ priv fn mounted(identity: Identity, move pack: Option<Pack>, missing: str, optio
     let changed: Vec<ChangedLayer> = []
     let uncompared = false
     let asked: Vec<(str, Known)> = []
-    if install_backed {
+    if install_backed && beside is .None {
         let book = open_book(options.cache_dir, mut memory)
         book.kept = std.mem.replace(mut shelf.rows, Map.new())
         uncompared = !compare_installed(mut layers, identity, game_dir, mut changed, mut lines, mut book, mut seen)
@@ -262,12 +281,13 @@ priv fn mounted(identity: Identity, move pack: Option<Pack>, missing: str, optio
         content.script.Vocabulary.none()
     } } }
     if withheld is .Some(reason) { lines.push("The game's executable tables are withheld: $reason") }
-    Mount { layers, recorded, shown: [], shown_defines: [], notes: Notebook.new(), words, reports_uncovered: false, changed, lines, packs: move held, base_uncompared: uncompared, pieces: Pieces.new(untidy), standing: Standing.new(seen) }
+    Mount { layers, recorded, shown: [], shown_defines: [], notes: Notebook.new(), words, reports_uncovered: false, changed, lines, packs: move held, base_uncompared: uncompared, recording: .Some(Recording { identity: identity.clone(), options: options.clone() }), pieces: Pieces.new(untidy), standing: Standing.new(seen) }
 }
 
 /// The carried files beside the installed ones: the recording's facts, the installation's artwork.
-priv fn with_carried(installed: Inventory, carried: Vec<(Vec<u8>, u32, bool)>) -> Inventory {
+priv fn with_carried(installed: Inventory, carried: Vec<Carried>) -> Inventory {
     let both = Walked {}
+    let known: Set<Vec<u8>> = Set.new()
     for at in 0..installed.members.len() {
         if installed.members[at].covered && !is_art(installed.lower(at)) { continue }
         let own = installed.members[at]
@@ -275,14 +295,22 @@ priv fn with_carried(installed: Inventory, carried: Vec<(Vec<u8>, u32, bool)>) -
         both.names.push_bytes(installed.path(at))
         both.files.push(own)
     }
-    for (path, file, beaten) in carried {
+    for own in carried {
         let from = both.names.len()
-        both.names.push_bytes(path)
-        both.files.push(Member { from, length: path.len().to_u32(), fact: .Some(file), beaten })
+        both.names.push_bytes(own.path)
+        let lower = content.parser.lower(own.path)
+        let (is_own, is_extra) = if find_member(installed, lower) is .Some(at) {
+            let file: view Member = installed.members[at]
+            let is_named = installed.path(at) == own.path.view_of()
+            (!is_named || file.size != own.length || installed.digested is .Some(_) && file.digest != own.digest, !is_named)
+        } else { (true, true) }
+        let _ = known.insert(lower)
+        both.files.push(Member { from, length: own.path.len().to_u32(), fact: .Some(own.file), beaten: own.beaten, is_own, is_extra })
     }
     let out = arranged(both.names, both.files)
     out.archive = installed.archive.clone()
     out.stamp = installed.stamp
+    for at in 0..installed.members.len() { if installed.members[at].covered && !is_art(installed.lower(at)) && !known.contains(installed.lower(at).to_vec()) { out.left_out.push(installed.lower(at).to_vec()) } }
     out
 }
 

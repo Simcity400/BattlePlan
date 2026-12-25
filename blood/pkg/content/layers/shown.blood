@@ -157,7 +157,7 @@ priv fn show_nothing(mut mount: Mount) {
     // The layers of an earlier selection are the last ones.
     while mount.layers.len() > 0 && mount.layers[mount.layers.len() - 1].is_overlay() { mount.layers.truncate(mount.layers.len() - 1) }
     mount.standing.forget_shown()
-    mount.pieces.forget_names()
+    mount.pieces.forget_rests()
 }
 priv fn show_over(mut mount: Mount, options: ResolveOptions, selected: [content.layers.visual.Choice], recorded: [content.layers.visual.RecordedMod], stop: Stop, scope: Scope) -> content.layers.visual.Plan needs { content.Reading } fails { content.Failure } {
     show_nothing(mut mount)
@@ -220,7 +220,7 @@ priv fn show_over(mut mount: Mount, options: ResolveOptions, selected: [content.
     if shown.len() == 0 { return plan }
     let presentation = stacked(mount.layers, with_shown(mount, shown), scope)?
     mount.shown.push(presentation)
-    mount.pieces.forget_names()
+    mount.pieces.forget_rests()
     if scope == .Look { show_defines(mut mount, shown, mut plan) }
     plan
 }

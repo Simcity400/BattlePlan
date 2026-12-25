@@ -17,6 +17,9 @@ struct Member {
     record: u64 = 0
     fact: Option<u32> = .None
     stamp: Option<FileStamp> = .None
+    /// Of a file that a recording carries: the installed one is surely another, or none has its name.
+    is_own: bool = false
+    is_extra: bool = false
 }
 
 /// The files of a layer. The names lie one behind the other, so that forty thousand of them are one piece of memory.
@@ -47,6 +50,8 @@ struct Inventory {
     top_names: Option<[u8; 32]> = .None
     /// Digests that were worked out from these files, each by a digest of what else it rests on.
     sums: Vec<([u8; 32], [u8; 32])> = []
+    /// Beside the files that a recording carries: the facts that are installed and that it does not have, in small letters.
+    left_out: Vec<Vec<u8>> = []
     /// All of this lies in the cache folder.
     is_kept: bool = false
 }

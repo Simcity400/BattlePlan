@@ -14,6 +14,7 @@ fn ideas_of(mount: Mount, form: str) -> (str, bool) needs { content.Reading } fa
     let text = mount.layers().kept("ideas", form, { stack =>
         is_made = true
         stack.note_refused("an idea")
+        let _ = stack.words()
         try all_ideas(stack)
     })?
     (text, is_made)
@@ -89,43 +90,170 @@ test "nothing is kept of files that change or that cannot be read" {
         assert faults.is_empty() && !std.sys.Fs.exists("$root/cache/pieces")?
     }
 }
-test "a recording that carries the game's files keeps its pieces, whatever is installed" {
+/// The pieces of a recording: the ideas, a text of another file, and what is made of either.
+struct Told { ideas: str, two: str, made: Vec<str>, is_carried: bool }
+fn opened_recording(root: str, identity: Identity, bytes: Vec<u8>) -> Told needs { content.Reading } fails { content.Failure } {
+    let mount = mounted_again(root, identity, bytes)?
+    mount.keep_in("$root/cache/pieces", "1")
+    let read = try pieces_of(mount)
+    let (made, is_carried, faults) = (mount.made(), mount.carries_files(), mount.keep_made())
+    let _ = mount.close()
+    if faults.len() > 0 { fail content.Failure.invalid(std.text.join(faults, "; ")) }
+    let (ideas, two) = read?
+    Told { ideas, two, made, is_carried }
+}
+fn opened_game(root: str) -> Told needs { content.Reading } fails { content.Failure } {
+    let (mount, _) = gather(options_of(root))?
+    mount.keep_in("$root/cache/pieces", "1")
+    let read = try pieces_of(mount)
+    let (made, faults) = (mount.made(), mount.keep_made())
+    let _ = mount.close()
+    if faults.len() > 0 { fail content.Failure.invalid(std.text.join(faults, "; ")) }
+    let (ideas, two) = read?
+    Told { ideas, two, made, is_carried: false }
+}
+fn pieces_of(mount: Mount) -> (str, str) needs { content.Reading } fails { content.Failure } {
+    let layers = mount.layers()
+    let ideas = layers.kept("ideas", "1", { stack => try all_ideas(stack) })?
+    let long = layers.kept_after("long", "1", ["ideas"], { _ => .Ok("long $ideas") })?
+    let two = layers.followed("two", { stack => try text_at(stack, "common/two.txt") })?
+    let small = layers.kept_after("small", "1", ["two"], { _ => .Ok("small $two") })?
+    let longer = layers.kept_after("longer", "1", ["long", "two"], { _ => .Ok("longer $long") })?
+    if long != "long $ideas" || small != "small $two" || longer != "longer $long" { fail content.Failure.invalid("a piece of something else") }
+    (ideas, two)
+}
+fn text_at(layers: Layers, path: str) -> str needs { content.Reading } fails { content.Failure } { std.text.from_utf8_lossy(layers.read(path)?) }
+/// The files below a folder that hold these bytes, and how many there are.
+fn holding(folder: str, wanted: str) -> (Vec<str>, u64) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let (found, count): (Vec<str>, u64) = ([], 0)
+    let folders: Vec<str> = [folder.clone()]
+    while folders.try_remove(0) is .Some(own) {
+        for one in std.sys.Fs.list(own)? {
+            let path = "$own/${one.name}"
+            if (try std.sys.Fs.list(path)) is .Ok(_) {
+                folders.push(path)
+                continue
+            }
+            count += 1
+            if std.text.from_utf8_lossy(std.sys.Fs.read(path)?).contains(wanted) { found.push(path) }
+        }
+    }
+    (found, count)
+}
+test "nothing that a recording's own files say is found in the cache folder, and all else is the installed game's" {
     provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
         let folder = std.r#test.TempDir.with_prefix("battleplan-pieces-carried")?
         defer std.r#test.TempDir.close_quiet(move folder)
         let root = folder.path().replace("\\", "/")
         installation(root)?
-        let (game, item) = ("$root/steamapps/common/Game/common/ideas/a.txt", "$root/steamapps/workshop/content/394360/111")
+        let (game, mod_file) = ("$root/steamapps/common/Game/common/ideas/a.txt", "$root/steamapps/workshop/content/394360/111/common/ideas/mod.txt")
+        put(game, "ideas = { secret = 1 }")?
         let (identity, bytes) = carried_in(root)?
-        put("$item/common/ideas/mod.txt", "ideas = { b = 2 }")?
-        let (later, its_bytes) = carried_in(root)?
-        // Then the game and the mod are updated: neither recording has the files that are installed.
-        put(game, "ideas = { a = 3 }")?
-        put("$item/common/ideas/mod.txt", "ideas = { b = 3 }")?
-        for turn in 0u64..4 {
-            let got = if turn % 2 == 0 { opened_recording(root, later, its_bytes)? } else { opened_recording(root, identity, bytes)? }
-            assert got == ("ideas = { a = 1 }ideas = { b = ${2 - turn % 2} }", turn < 2)
+        let all: Vec<str> = ["ideas", "long", "small", "longer"]
+        // The files are the installed ones: what is made of them may be written, and an installation takes it.
+        let same = opened_recording(root, identity, bytes)?
+        assert same.is_carried && same.made == all && opened_recording(root, identity, bytes)?.made.is_empty() && opened_game(root)?.made.is_empty()
+        // A file of the same length, a longer one, one more and one less. Only the first cannot be told by its size.
+        for (path, text) in [(game.clone(), "ideas = { openly = 1 }"), (game.clone(), "ideas = { openly = 10 }"), ("$root/steamapps/common/Game/common/ideas/more.txt", "ideas = { }"), (mod_file.clone(), "")] {
+            std.sys.Fs.remove_tree("$root/cache")?
+            installation(root)?
+            put(game, "ideas = { secret = 1 }")?
+            if text == "" { std.sys.Fs.remove(path)? } else { put(path, text)? }
+            for turn in 0u64..3 {
+                let own = opened_recording(root, identity, bytes)?
+                assert own.ideas == "ideas = { secret = 1 }ideas = { b = 1 }" && own.two == "two"
+                assert own.made == (if turn == 0 { all } else { ["ideas", "long", "longer"] })
+                let (secret, count) = holding("$root/cache", if path == game { "secret" } else { "ideas = { secret = 1 }ideas = { b = 1 }" })?
+                let written = std.sys.Fs.list("$root/cache/pieces")?
+                assert secret.is_empty() && count > 1 && written.len() == 1 && written[0].name.starts_with("small-")
+            }
+            // The installed game's pieces do not move for the recording, which takes the one that it has a right to.
+            let now = opened_game(root)?
+            assert now.ideas != same.ideas && now.made == ["ideas", "long", "longer"]
+            let between = opened_recording(root, identity, bytes)?
+            assert between.ideas == same.ideas && between.made == ["ideas", "long", "longer"] && opened_game(root)?.made.is_empty()
+            if text != "" && path != game { std.sys.Fs.remove(path)? }
         }
-        // The installation has a piece of its own, which a recording of the same files takes.
-        let now = "ideas = { a = 3 }ideas = { b = 3 }"
-        assert opened(root, "1", 1, "1")? == (now.clone(), true)
-        let (newest, newest_bytes) = carried_in(root)?
-        assert opened_recording(root, newest, newest_bytes)? == (now.clone(), false) && opened(root, "1", 1, "1")? == (now, false)
-        // Without the mod the recording is what it was.
-        std.sys.Fs.remove_tree(item)?
-        assert opened_recording(root, later, its_bytes)? == ("ideas = { a = 1 }ideas = { b = 2 }", false)
     }
 }
-/// The ideas of a recording that carries its files, and whether they had to be read.
-fn opened_recording(root: str, identity: Identity, bytes: Vec<u8>) -> (str, bool) needs { content.Reading } fails { content.Failure } {
-    let mount = mounted_again(root, identity, bytes)?
-    mount.words.identity = [1u8; 32]
-    mount.keep_in("$root/cache/pieces", "1")
-    let (got, is_carried) = (try ideas_of(mount, "1"), mount.layers().all_carried())
-    let faults = mount.keep_made()
-    let _ = mount.close()
-    if !is_carried || faults.len() > 0 { fail content.Failure.invalid("not carried, or not written: ${std.text.join(faults, "; ")}") }
-    got?
+test "a piece that the tables of another game's program have a part in is not written, and other keywords matter where they may stand" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-pieces-words")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let root = folder.path().replace("\\", "/")
+        installation(root)?
+        let game = "$root/steamapps/common/Game"
+        // The installed program has the word `later`, and the recording's an unused one in its place.
+        let theirs = made_words(["name", "later"])?
+        keep_words(game, "$root/cache", theirs)?
+        let installed = content.script.Vocabulary.installed(game, "$root/cache", "1")?
+        assert installed.identity == content.script.Vocabulary.of(theirs).identity
+        for carries in [false, true] {
+            for (text, words, all_written, grammar_written) in [
+                ("ideas = { a = 1 }", ["name", "later"], true, true), ("ideas = { a = 1 }", ["name", "unused_1"], false, true)
+                ("ideas = { LATER = 1 }", ["name", "unused_1"], false, false), ("ideas = { x_later = 1 }", ["name", "unused_1"], false, true), ("ideas = { a = 1 }", ["other", "later"], false, true)
+            ] {
+                put("$game/common/ideas/a.txt", text)?
+                let (identity, bytes) = if carries { carried_in(root)? } else { recorded_in(root)? }
+                for is_second in [false, true] {
+                    let own = content.script.Vocabulary.of(made_words(words)?)
+                    let mount = mounted_again(root, identity, bytes)?
+                    mount.words = own
+                    mount.keep_in("$root/cache/words", "1")
+                    let all = try mount.layers().kept("all", "1", { stack => { let _ = stack.words(); try all_ideas(stack) } })
+                    let grammar = try mount.layers().kept("grammar", "1", { stack => { let _ = stack.grammar(); try all_ideas(stack) } })
+                    let (made, faults) = (mount.made(), mount.keep_made())
+                    let _ = mount.close()
+                    assert all? == "${text}ideas = { b = 1 }" && grammar? == "${text}ideas = { b = 1 }" && faults.is_empty()
+                    let wanted: Vec<str> = []
+                    if !is_second || !all_written { wanted.push("all") }
+                    if !is_second || !grammar_written { wanted.push("grammar") }
+                    assert "$text ${words[1]} $carries $is_second: ${std.text.join(made, " ")}" == "$text ${words[1]} $carries $is_second: ${std.text.join(wanted, " ")}"
+                }
+                std.sys.Fs.remove_tree("$root/cache/words")?
+            }
+        }
+    }
+}
+/// Tables of a made-up program that knows these words.
+fn made_words(words: [str]) -> exe.tables.Tables fails { exe.Invalid } {
+    let tables = exe.tables.Tables.without(exe.build.Identity.of(b"a made-up program"), "made for a test")
+    let rows: Vec<(u32, str)> = []
+    for at in 0..words.len() { rows.push((at.to_u32() + 1, words[at].clone())) }
+    tables.keywords = exe.Part.of(exe.keywords.KeywordTables.synthetic(rows, [], false, []))
+    exe.tables.Tables.from_recorded(tables.encode())?
+}
+/// Puts them where the words of the installed program are kept.
+fn keep_words(game: str, cache: str, tables: exe.tables.Tables) needs { content.Reading } fails { content.Failure, std.sys.IoError } {
+    let _ = content.script.Vocabulary.installed(game, cache, "1")?
+    for one in std.sys.Fs.list("$cache/layers")? {
+        if !one.name.starts_with("words-") { continue }
+        let file = std.sys.Fs.read("$cache/layers/${one.name}")?
+        let key: [u8; 32] = [0u8; 32]
+        for at in 0u64..32 { key[at] = file[8 + at] }
+        let bytes = content.kept.begin(64)
+        bytes.push_bytes(tables.encode())
+        content.kept.write("$cache/layers/${one.name}", key, bytes)?
+    }
+}
+test "threads that need the same chunk wait for the one that unpacks it" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-pieces-chunk")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let root = folder.path().replace("\\", "/")
+        installation(root)?
+        let text = ""
+        for _ in 0u64..1500 { text.push("made ") }
+        for at in 0u64..200 { put("$root/steamapps/common/Game/common/many/$at.txt", "$at $text")? }
+        let (_, bytes) = carried_in(root)?
+        let pack = Pack.open(.Held(bytes.clone()), bytes.len())?
+        defer pack.close()
+        pack.begin_load()
+        let numbers = [at.to_u32() for at in 0..pack.count()]
+        let read = std.tasks.par_map(numbers) { file => (try pack.read(file)).is_ok() }
+        pack.end_load()
+        assert read.all({ one => one }) && pack.count() > 200 && pack.unpacked() == (1, 1)
+    }
 }
 /// What a recording of the installation says of it, and a pack with the files themselves, as recordings had them before they only named them.
 fn carried_in(root: str) -> (Identity, Vec<u8>) needs { content.Reading } fails { content.Failure } {
@@ -205,7 +333,7 @@ test "a piece of a few files is made anew when one of these changes or comes, an
             let mount = keeping(root, "1", 1)?
             mount.reports_uncovered = true
             let is_made = false
-            let got = try mount.layers().kept_on("few", "1", { stack =>
+            let got = try mount.layers().kept("few", "1", { stack =>
                 is_made = true
                 try few(stack)
             })
@@ -215,11 +343,11 @@ test "a piece of a few files is made anew when one of these changes or comes, an
         }
     }
 }
-fn few(layers: Layers) -> (str, Vec<Vec<u8>>) needs { content.Reading } fails { content.Failure } {
+fn few(layers: Layers) -> str needs { content.Reading } fails { content.Failure } {
     let asked: Vec<Vec<u8>> = [b"gfx/FX/a.shader", b"gfx/models/b.fxh", b"gfx/FX/c.fxh"]
     let texts: Vec<str> = []
     for path in asked { texts.push(if layers.open_request(path)? is .Some(bytes) { std.text.from_utf8_lossy(bytes) } else { "-" }) }
-    (std.text.join(texts, " "), asked)
+    std.text.join(texts, " ")
 }
 test "a load takes the mount's word for what is not there, and hears afterwards that something came" {
     provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
