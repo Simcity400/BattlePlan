@@ -1,0 +1,16 @@
+{
+ "about": "The map in a window of its own: its picture, the plate where the map was, and the way back",
+ "from": [],
+ "recordings": {"campaign": "two-days"},
+ "session": "default",
+ "drawn": true,
+ "steps": [
+  [["app", "open", "$(campaign)", "--hour", "20"]],
+  [["app", "show", "map"]],
+  [["app", "click", "Pop Out Map"]],
+  [["app", "shot", "--popout", "--region", "0,0,100,100"], "it.size == [100, 100]"],
+  [["app", "ui", "--all", "--limit", "0"], "has(it.nodes, name='In The Pop-Out Window') and has(it.nodes, name='Bring Map Back')"],
+  [["app", "click", "Bring Map Back"]],
+  [["app", "shot", "--popout"], "fails popout.none"]
+ ]
+}

@@ -1,0 +1,129 @@
+"""Tests for tools/check-e2e-list.py and the tables it reads: python tools/check_e2e_list_test.py"""
+
+import importlib.util
+import json
+import os
+from pathlib import Path
+import tempfile
+import unittest
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+SPEC = importlib.util.spec_from_file_location("check_e2e_list", os.path.join(ROOT, "tools", "check-e2e-list.py"))
+cel = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(cel)
+asks = cel.asks
+
+RUST = """#[test]
+fn a_plain_one() {}
+#[cfg(windows)]
+#[test]
+fn one_for_windows() {}
+macro_rules! every { ($($test:ident => $page:literal),*) => { $( #[test]
+fn $test() {} )* }; }
+every! {
+    every_page_one => "one",
+}
+"""
+SCHEMA = {"exitCodes": {"0": "done", "1": "failed: x", "2": "usage: x"}, "globalArgs": {"data": {"type": "string"}}, "$defs": {"Envelope": {"type": "object"}}, "commands": [
+    {"name": "app click", "unstable": False, "positional": ["target"], "result": {}, "errors": [{"code": "ui.notFound", "class": "usage"}],
+     "args": {"required": ["target"], "properties": {"target": {"type": "string"}, "button": {"type": "string", "enum": ["primary", "secondary"]}, "noSettle": {"type": "boolean"}}}},
+    {"name": "session stop", "unstable": False, "positional": ["id"], "needsOneOf": ["id", "all"], "result": {}, "errors": [], "args": {"properties": {"id": {"type": "string"}, "all": {"type": "boolean"}}}}]}
+
+
+def listed(*lines, section="a.rs"):
+    return cel.read_list("What it is.\n\nshell\nmap-modes\n\n[" + section + "]\n" + "\n".join(lines) + "\n")
+
+
+def written(tests, fate="path", by="shell", state="not written"):
+    return [f"{name} | shell | {fate} | {by} | {state}" for name in tests]
+
+
+class Lists(unittest.TestCase):
+
+    def test_every_way_of_writing_a_test_is_found(self):
+        self.assertEqual(cel.tests_in(RUST), ["a_plain_one", "one_for_windows", "every_page_one"])
+
+    def test_a_whole_list_passes(self):
+        self.assertEqual(cel.list_findings(*listed(*written(cel.tests_in(RUST))), {"a.rs": RUST}), [])
+
+    def test_a_test_without_a_line_and_a_line_without_a_test_are_refused(self):
+        found = cel.list_findings(*listed(*written(["a_plain_one", "one_for_windows", "gone"])), {"a.rs": RUST})
+        self.assertEqual([line.split(": ")[1] for line in found], ["every_page_one has no line in blood/e2e/tests.txt", "a.rs has no test gone"])
+
+    def test_a_section_of_a_pull_request_has_as_many_lines_as_it_says(self):
+        self.assertEqual(len(cel.list_findings(*listed(*written(["one"]), section="#7] 2\n[a.rs"), {"a.rs": ""})), 2)
+
+    def test_a_line_says_only_what_the_head_knows(self):
+        for change in (dict(fate="lost"), dict(by="nowhere"), dict(state="done"), dict(by="shell/case"), dict(fate="dropped", state="-"), dict(fate="unit", by="A7: it holds it")):
+            self.assertEqual(len(cel.list_findings(*listed(*written(["a_plain_one"], **change)), {"a.rs": "#[test]\nfn a_plain_one() {}\n"})), 1, change)
+
+
+class Tables(unittest.TestCase):
+
+    def test_a_table_and_the_line_of_its_test_point_to_each_other(self):
+        table = {"about": "x", "from": ["a.rs a_plain_one"], "steps": []}
+        state = "written, not yet run against Rust"
+        surfaces, sections = listed(*written(["a_plain_one"], by="shell/case", state=state))
+        self.assertEqual(cel.table_findings(sections, {"shell/case": table}, SCHEMA, surfaces), [])
+        self.assertEqual(len(cel.table_findings(sections, {}, SCHEMA, surfaces)), 1)
+        self.assertEqual(len(cel.table_findings(sections, {"shell/case": {**table, "from": []}}, SCHEMA, surfaces)), 1)
+        self.assertEqual(len(cel.table_findings({}, {"shell/case": table}, SCHEMA, surfaces)), 1)
+
+    def test_words_the_command_line_would_refuse_are_found(self):
+        for words in (["app", "clack", "x"], ["app", "click"], ["app", "click", "x", "--colour", "red"], ["app", "click", "x", "--button", "left"], ["app", "click", "x", "--button"], ["session", "stop"]):
+            self.assertIsNotNone(asks.wrong_words(words, SCHEMA), words)
+        for words in (["app", "click", "x", "--button", "secondary", "--no-settle", "--data", "d"], ["session", "stop", "one"], ["session", "stop", "--all"], ["app", "$(word)"], ["app", "click", "--help"]):
+            self.assertIsNone(asks.wrong_words(words, SCHEMA), words)
+
+    def test_a_step_nobody_knows_and_an_expression_that_cannot_be_read_are_found(self):
+        for step in ({"dance": 1}, {"check": ["a =="]}, [["app", "click", "$(a b)"]], [["app", "click", "x"], "fails ui.unheardOf"], {"for": "a", "in": [1], "do": [{"check": ["("]}]}, ["app", "click", "x"]):
+            self.assertEqual(len(asks.faults({"about": "x", "from": [], "steps": [step]}, SCHEMA)), 1, step)
+
+
+class Runs(unittest.TestCase):
+    """The runner's own rules, on answers made up here."""
+
+    def table(self, folder):
+        return asks.Table({"steps": []}, Path("nothing"), Path(folder), {}, None, SCHEMA)
+
+    def test_names_are_kept_filled_in_and_missing_fields_are_none(self):
+        with tempfile.TemporaryDirectory() as folder:
+            table = self.table(folder)
+            table.true(["rows = it.rows", "rows[0].name == 'a'", "it.gone is None"], "x", it=asks.fields({"rows": [{"name": "a"}, {"name": "b"}]}))
+            self.assertEqual(table.filled(["$(len(rows))", "n$(len(rows))", "$*([row.name for row in rows])"]), [2, "n2", "a", "b"])
+            for wrong in ("rows[0].name == 'b'", "rows[7]", "nobody"):
+                with self.assertRaises(asks.Wrong):
+                    table.true([wrong], "x")
+
+    def test_a_refusal_needs_its_code_and_the_exit_status_of_its_class(self):
+        answer = lambda status, code: (status, asks.fields({"ok": False, "command": "app click", "error": {"code": code, "class": "usage"}}), "{}", "")
+        with tempfile.TemporaryDirectory() as folder:
+            table, words = self.table(folder), ["app", "click", "x"]
+            table.expect(["fails ui.notFound"], words, answer(2, "ui.notFound"))
+            table.expect(["fails *"], words, answer(2, "ui.notFound"))
+            for lines, given in ((["fails ui.notFound"], answer(1, "ui.notFound")), (["fails ui.stale"], answer(2, "ui.notFound")), ([], answer(2, "ui.notFound")), (["fails *"], answer(2, "ui.unlisted"))):
+                with self.assertRaises(asks.Wrong):
+                    table.expect(lines, words, given)
+
+    def test_a_reply_has_every_field_of_its_schema_and_no_other(self):
+        schema = {"type": "object", "properties": {"n": {"type": "integer"}, "at": {"anyOf": [{"type": "null"}, {"$ref": "#/$defs/At"}]}}, "required": ["n"]}
+        defs = {"At": {"type": "array", "items": {"type": "number"}}}
+        asks.check_reply({"n": 1, "at": [1, 2.5]}, schema, defs)
+        for wrong in ({}, {"n": 1.5}, {"n": 1, "more": 2}, {"n": 1, "at": ["x"]}, {"n": True}):
+            with self.assertRaises(asks.Wrong):
+                asks.check_reply(wrong, schema, defs)
+
+
+class Written(unittest.TestCase):
+
+    def test_every_recording_a_table_names_is_an_input_or_made_by_the_tests(self):
+        import tomllib
+
+        folder = Path(ROOT) / "blood"
+        named = set(tomllib.loads((folder / "parity" / "inputs.toml").read_text(encoding="utf-8"))["recording"]) | set(json.loads(asks.MADE.read_text(encoding="utf-8")))
+        for name, path in asks.tables([]).items():
+            self.assertLessEqual(set((json.loads(path.read_text(encoding="utf-8")).get("recordings") or {}).values()), named, name)
+
+
+if __name__ == "__main__":
+    unittest.main()

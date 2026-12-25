@@ -18,13 +18,15 @@ A step that is a list is a command and what has to be true of its answer. It has
 schema allows, unless the first line says `fails CODE`: then it is refused with that code, with the class the schema gives that code,
 and ends with the exit status of that class. The other lines are Python expressions. `it` is the result, `error`, `reply`, `exit`,
 `out` and `err` the rest of the answer; a field that isn't there is None, as in the Rust tests. `NAME = EXPRESSION` keeps a value for
-later steps. $(EXPRESSION) in any text of a step is replaced; a text that is nothing else becomes the value itself.
+later steps. $(EXPRESSION) in any text of a step is replaced; a text that is nothing else becomes the value itself, and $*(LIST) in a
+list puts the elements of LIST there. `fails *` takes any refusal that the schema lists.
 
-Names in every expression: `run` the folder of this run, the recordings by their names (each is a fresh copy in that folder), and
+Names in every expression: `run` the folder of this run, `repository` that of the repository, `windows` whether this is Windows, the
+recordings by their names (each is a fresh copy in `run`), and
 
     one(LIST, FIELD=VALUE)  the first element with that field     has(LIST, FIELD=VALUE)  whether there is one
-    exists(PATH)  text(PATH)  raw(PATH)  read_json(PATH)  parsed(TEXT)  listing(FOLDER)  size_of(PICTURE)  same_path(A, B)
-    found(PATTERN, TEXT)
+    exists(PATH)  text(PATH)  raw(PATH)  modified(PATH)  read_json(PATH)  listing(FOLDER)  below(FOLDER)  size_of(PICTURE)  native(PATH)
+    same_path(A, B)  found(PATTERN, TEXT)  parsed(TEXT)  printed(VALUE)  compact(VALUE)      JSON from a text, indented, on one line
 
 A field that is named like something every Python dict or the language has, `class`, `items`, `values`, is written it["values"].
 
@@ -80,6 +82,7 @@ ANSWERS_WITHIN = 60
 MINUTES = 15
 CARRIED = {"io.modelcontextprotocol/protocolVersion": "2026-07-28", "io.modelcontextprotocol/clientCapabilities": {}}
 KEPT = re.compile(r"^([a-z_]\w*) = (?!=)(.+)$", re.S)
+SPREAD = re.compile(r"\$\*\((.+)\)")
 PLACE = re.compile(r"\$\(((?:[^()]|\((?:[^()]|\([^()]*\))*\))*)\)")
 ACTIONS = {"each": {"so"}, "for": {"in", "do"}, "check": set(), "write": {"text", "json", "hex"}, "copy": set(), "folder": set(), "delete": set(),
            "patch": {"at", "hex"}, "cut": {"to"}, "hold": {"share"}, "release": set(), "begin": {"as"}, "ended": {"so"}, "until": {"so"},
@@ -125,8 +128,10 @@ def size_of(path):
 
 FUNCTIONS = {"one": one, "has": lambda elements, **wanted: bool(chosen(elements, wanted)), "size_of": size_of,
              "exists": lambda path: Path(path).exists(), "text": lambda path: Path(path).read_text(encoding="utf-8"),
-             "raw": lambda path: Path(path).read_bytes(), "read_json": lambda path: fields(json.loads(Path(path).read_text(encoding="utf-8"))),
-             "parsed": lambda said: fields(json.loads(said)), "listing": lambda path: sorted(part.name for part in Path(path).iterdir()),
+             "raw": lambda path: Path(path).read_bytes(), "modified": lambda path: Path(path).stat().st_mtime_ns, "read_json": lambda path: fields(json.loads(Path(path).read_text(encoding="utf-8"))),
+             "parsed": lambda said: fields(json.loads(said)), "printed": lambda value: json.dumps(value, indent=2, ensure_ascii=False),
+             "compact": lambda value: json.dumps(value, separators=(",", ":"), ensure_ascii=False), "native": lambda path: str(Path(path)),
+             "below": lambda path: sorted(part.relative_to(path).as_posix() for part in Path(path).rglob("*") if part.is_file()), "listing": lambda path: sorted(part.name for part in Path(path).iterdir()),
              "same_path": lambda a, b: a is not None and b is not None and os.path.normcase(os.path.abspath(a)) == os.path.normcase(os.path.abspath(b)),
              "found": lambda pattern, said: re.search(pattern, said or "") is not None,
              **{part.__name__: part for part in (abs, all, any, bool, float, int, len, list, max, min, range, round, set, sorted, str, sum, zip, enumerate)}}
@@ -168,7 +173,7 @@ def command_of(words, schema):
 
 def wrong_words(words, schema):
     """What the command line would refuse about these words before it runs anything, or None. Texts with $( ) are not looked into."""
-    if words[0] in ("mcp", "help") or words[0].startswith("--") or "--help" in words:
+    if words[0] in ("mcp", "help") or words[0].startswith("--") or "--help" in words or "$" in "".join(words[:2]):
         return None
     command = command_of(words, schema)
     if command is None:
@@ -200,6 +205,7 @@ def wrong_words(words, schema):
     lacking = [name for name in command["args"].get("required", ()) if name not in command["positional"] and name not in given]
     if lacking:
         return f"{command['name']} lacks {lacking[0]}"
+    given |= set(command["positional"][:places])
     for group in command.get("exclusive", ()):
         if len(given & set(group)) > 1:
             return f"{command['name']} takes only one of {group}"
@@ -239,7 +245,7 @@ def faults(script, schema):
             if trouble and not (refused or "").startswith(("args.", "command.")):
                 found.append(f"{at}: {trouble}")
             command = command_of(words, schema)
-            if refused and command and refused not in {error["code"] for error in command["errors"]} and not refused.startswith(("args.", "command.", "schema.")) and "$(" not in refused:
+            if refused not in (None, "*") and command and refused not in {error["code"] for error in command["errors"]} and not refused.startswith(("args.", "command.", "schema.")) and "$(" not in refused:
                 found.append(f"{at}: the schema gives {command['name']} no refusal {refused}")
 
     def readable(at, line):
@@ -329,7 +335,7 @@ class Table:
     def __init__(self, script, program, folder, environment, recording, schema=None):
         self.script, self.program, self.folder = script, program, folder
         self.environment = {**environment, "BATTLEPLAN_BUNDLED_FONTS": "1", **({} if script.get("drawn") else {"BATTLEPLAN_HEADLESS_NO_DRAW": "1"})}
-        self.names = {"run": str(folder), "windows": os.name == "nt"}
+        self.names = {"run": str(folder), "repository": str(ROOT), "windows": os.name == "nt"}
         self.servers, self.begun, self.holds = {}, {}, {}
         for name, made in (script.get("recordings") or {}).items():
             self.names[name] = str(folder / f"{name}.battleplan")
@@ -345,7 +351,7 @@ class Table:
         if isinstance(given, dict):
             return {self.filled(name): self.filled(part) for name, part in given.items()}
         if isinstance(given, list):
-            return [self.filled(part) for part in given]
+            return [each for part in given for each in (self.value(SPREAD.fullmatch(part)[1]) if isinstance(part, str) and SPREAD.fullmatch(part) else [self.filled(part)])]
         if not isinstance(given, str):
             return given
         if (whole := PLACE.fullmatch(given)) is not None:
@@ -387,10 +393,12 @@ class Table:
         error = reply.error if isinstance(reply, dict) else None
         if refused is not None:
             code = (error or Fields()).code
-            if code != refused:
+            if code is None or refused not in ("*", code):
                 raise Wrong(f"{about} ended with {code or 'success'}, not {refused}: {json.dumps(error, ensure_ascii=False)}")
             if status != self.exits.get(error["class"]):
                 raise Wrong(f"{about} ended with {status}, but its class {error['class']} is {self.exits.get(error['class'])}")
+        elif spoken and status and not any("exit" in line for line in lines):
+            raise Wrong(f"{about} ended with {status}: {beside[-1500:]}")
         elif not spoken and (status or reply.ok is not True):
             raise Wrong(f"{about} was refused (exit {status}): {json.dumps(error, ensure_ascii=False)}")
         if isinstance(reply, dict) and "command" in reply:

@@ -1,0 +1,47 @@
+{
+ "two-days": {
+  "by": "common::cached_fixture_recording(path, dashboard_base::test_fixtures::CAMPAIGN, 48)"
+ },
+ "agent-second": {
+  "by": "common::cached_fixture_recording(path, b\"agent-second\", 48)"
+ },
+ "agent-kept": {
+  "by": "common::cached_fixture_recording(path, b\"agent-kept\", 48)"
+ },
+ "agent-compared": {
+  "by": "common::cached_fixture_recording(path, b\"agent-compared\", 48)"
+ },
+ "agent-other": {
+  "by": "common::cached_fixture_recording(path, b\"agent-other\", 48)"
+ },
+ "agent-repaired": {
+  "by": "common::cached_fixture_recording(path, b\"agent-repaired\", 48)"
+ },
+ "four-days": {
+  "by": "common::cached_fixture_recording(path, b\"wait-clock\", 96)"
+ },
+ "factions": {
+  "by": "dashboard_base::test_fixtures::fixture_faction_recording(path, b\"detail-stack\", 48, 30)"
+ },
+ "far-hours": {
+  "by": "dashboard_base::test_fixtures::fixture_loads(path, b\"step-distance\", &[(0..5, 0), (1202..1205, 1)])"
+ },
+ "leaders": {
+  "by": "dashboard_base::test_fixtures::fixture_leaders_recording(path, b\"agent-dossier\", &dashboard_base::test_fixtures::LEADERS_LOADED)"
+ },
+ "zedland": {
+  "by": "common::player_campaign(path, b\"data-cli-names\", \"1936.1.1\", 701)"
+ },
+ "alpha": {
+  "by": "common::player_campaign(path, b\"data-cli-names\", \"1936.1.1\", 801)"
+ },
+ "campaign-alpha": {
+  "by": "common::cached_fixture_recording(path, b\"campaign-alpha\", 48)"
+ },
+ "campaign-bravo": {
+  "by": "common::cached_fixture_recording(path, b\"campaign-bravo\", 48)"
+ },
+ "campaign-outside": {
+  "by": "common::cached_fixture_recording(path, b\"campaign-outside\", 48)"
+ }
+}

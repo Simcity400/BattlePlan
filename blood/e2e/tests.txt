@@ -53,11 +53,11 @@ naval-simulator
 an_opened_recording_shows_its_dashboard_page_with_every_widget_in_a_named_state | pages | path | pages | not written
 opening_and_walking_a_recording_stays_under_one_gigabyte | pages | path | pages | not written
 a_storm_times_every_seeded_change_to_its_finished_picture | pages | path | pages | not written
-a_seek_moves_the_sample_and_playing_advances_it_by_the_frames_given | shell | path | shell | not written
-a_seek_outside_the_branch_is_refused_by_name_and_changes_nothing | shell | path | shell | not written
-closing_a_recording_releases_its_reader | shell | path | shell | not written
+a_seek_moves_the_sample_and_playing_advances_it_by_the_frames_given | shell | path | shell/playback | written, not yet run against Rust
+a_seek_outside_the_branch_is_refused_by_name_and_changes_nothing | shell | path | shell/playback | written, not yet run against Rust
+closing_a_recording_releases_its_reader | shell | path | shell/closing | written, not yet run against Rust
 a_new_format_recording_opens_on_one_reader_shows_what_it_holds_and_releases_it_on_close | shell | path | shell | not written
-a_second_open_while_one_is_opening_makes_the_first_reply_stale_and_drops_its_reader | shell | path | shell | not written
+a_second_open_while_one_is_opening_makes_the_first_reply_stale_and_drops_its_reader | shell | path | shell/closing | written, not yet run against Rust
 with_a_data_folder_given_nothing_is_written_outside_it | shell | path | shell | not written
 a_map_export_reaches_the_job_and_without_the_game_s_folders_ends_with_the_map_s_own_refusal | export | path | export | not written
 the_app_exports_the_chosen_page_as_a_verified_picture_through_the_one_job | export | path | export | not written
@@ -66,22 +66,22 @@ an_export_only_resized_reopens_that_way_and_a_preset_brings_back_its_widgets_set
 the_export_timeline_zooms_in_to_single_hours_and_trims_at_the_date_it_shows | export | path | export | not written
 the_command_line_renders_a_page_and_refuses_a_size_past_2160p_and_a_map_without_the_game_s_folders_by_name | export | path | export | not written
 a_widget_whose_family_is_not_built_shows_the_named_body | pages | path | pages | not written
-a_hidden_window_draws_nothing_pauses_and_resumes_on_its_own | shell | path | shell | not written
+a_hidden_window_draws_nothing_pauses_and_resumes_on_its_own | shell | path | shell/hidden | written, not yet run against Rust
 a_graphics_driver_that_fails_while_a_picture_is_fetched_is_started_anew_and_only_twice_in_a_row_ends_the_window | shell | unit | A7: what follows a lost or refused surface | -
 a_window_the_driver_refuses_is_tried_again_then_made_anew_and_given_up_only_after_a_while | shell | unit | A7: what follows a lost or refused surface | -
 the_graphics_device_after_a_loss_is_never_taken_for_the_lost_one | shell | unit | A7: a new device is never the lost one | -
 a_popped_out_map_stays_open_when_the_graphics_device_is_lost | shell | path | shell | not written
-a_device_lost_while_hidden_is_noticed_before_the_frame_is_skipped_and_the_window_is_rebuilt | shell | path | shell | not written
-a_map_refused_for_its_game_folder_is_a_named_failure_that_offers_the_folder_settings_and_the_dashboard_carries_on | data-states | path | data-states | not written
+a_device_lost_while_hidden_is_noticed_before_the_frame_is_skipped_and_the_window_is_rebuilt | shell | path | shell/device-lost | written, not yet run against Rust
+a_map_refused_for_its_game_folder_is_a_named_failure_that_offers_the_folder_settings_and_the_dashboard_carries_on | data-states | path | data-states/no-game | written, not yet run against Rust
 in_full_screen_the_map_window_s_frame_holds_only_the_map_while_the_controls_plate_and_a_map_panel_are_shown | cameras | path | cameras | not written
 a_header_menu_lies_over_a_detail_window_and_takes_the_press_and_escape_before_it | cameras | path | cameras | not written
 a_detail_window_covers_the_card_that_stands_where_the_map_is_missing | cameras | path | cameras | not written
 the_one_map_moves_into_the_pop_out_and_a_map_tile_and_every_other_place_reads_as_a_plate_with_one_control | cameras | path | cameras | not written
 the_settings_pages_are_views_of_the_settings_machine_and_a_chosen_folder_is_listed | settings | path | settings | not written
-a_typed_folder_that_is_not_a_full_path_is_refused_by_the_machine | settings | path | settings | not written
+a_typed_folder_that_is_not_a_full_path_is_refused_by_the_machine | settings | path | settings/relative-folder | written, not yet run against Rust
 a_failed_settings_write_shows_the_failure_and_its_retry | settings | path | settings | not written
-the_library_opens_by_click_and_by_enter_and_refreshes_when_search_gains_focus | library | path | library | not written
-a_recording_opened_from_outside_the_library_opens_where_it_is_and_is_never_copied_or_written | library | path | library | not written
+the_library_opens_by_click_and_by_enter_and_refreshes_when_search_gains_focus | library | path | library/click-and-enter | written, not yet run against Rust
+a_recording_opened_from_outside_the_library_opens_where_it_is_and_is_never_copied_or_written | library | path | library/in-place | written, not yet run against Rust
 start_up_notices_are_drawn_from_their_machine_and_dismissed_through_it | shell | path | shell | not written
 closing_with_unsaved_writes_goes_through_the_leave_prompt | shell | path | shell | not written
 a_settled_app_draws_nothing_and_an_event_draws_then_settles_again | shell | path | shell | not written
@@ -89,7 +89,7 @@ a_tall_grid_scrolls_and_the_widgets_outside_the_area_are_not_shown | pages | pat
 a_dialog_dims_a_page_under_a_detail_window_once_and_the_wheel_over_the_window_leaves_the_page_alone | shell | path | shell | not written
 the_widgets_semantics_join_the_chrome_tree_under_their_frames_in_reading_order | spoken | path | spoken | not written
 file_jobs_run_one_at_a_time_per_destination_and_a_superseded_job_is_never_started | export | path | export | not written
-a_recorded_scrub_position_replays_to_the_same_snapshot | shell | path | shell | not written
+a_recorded_scrub_position_replays_to_the_same_snapshot | shell | path | shell/scrub-again | written, not yet run against Rust
 a_widget_read_live_shows_the_hour_under_the_pointer_in_the_frame_the_pointer_moved | shell | path | shell | not written
 a_resize_places_every_widget_again_and_keeps_its_reading | pages | path | pages | not written
 pointer_and_keys_reach_the_widget_under_them_through_the_page | pages | path | pages | not written
@@ -163,7 +163,7 @@ every_widget_on_air | pages | path | pages | not written
 every_widget_on_navy | pages | path | pages | not written
 every_widget_on_occupation | pages | path | pages | not written
 every_widget_on_intelligence | pages | path | pages | not written
-every_category_has_a_widget_test_and_the_saved_layout_exercises_all_views | pages | unit | tools/check-e2e.py: the widget scripts name every view | -
+every_category_has_a_widget_test_and_the_saved_layout_exercises_all_views | pages | unit | tools/check-e2e-list.py: a script shows every view | -
 a_fresh_profile_lands_on_the_campaign_overview_with_country_overview_next | pages | path | pages | not written
 country_overview_follows_the_header_and_compares_equipment_losses_in_ic | pages | path | pages | not written
 politics_upgrades_only_the_original_layout_and_tracks_the_selected_country | pages | path | pages | not written
@@ -287,16 +287,16 @@ a_frame_thread_that_panics_ends_with_its_reason | shell | unit | A7: how the pro
 focus_is_never_told_to_a_screen_reader_for_an_element_it_was_not_told_about | spoken | unit | X2: the tree a screen reader is told | -
 
 [agent_changes.rs]
-every_setting_is_listed_with_its_choices_and_each_kind_can_be_changed | settings | path | settings | not written
-a_page_is_made_filled_arranged_copied_ordered_and_deleted | pages | path | pages | not written
-a_widget_compares_another_campaign_and_goes_back_to_the_one_shown | widgets-menus | path | widgets-menus | not written
-a_recording_is_renamed_and_its_flag_is_set | library | path | library | not written
-a_file_window_never_opens_and_takes_the_file_it_is_given | settings | path | settings | not written
+every_setting_is_listed_with_its_choices_and_each_kind_can_be_changed | settings | path | settings/listed | written, not yet run against Rust
+a_page_is_made_filled_arranged_copied_ordered_and_deleted | pages | path | pages/made | written, not yet run against Rust
+a_widget_compares_another_campaign_and_goes_back_to_the_one_shown | widgets-menus | path | widgets-menus/compare | written, not yet run against Rust
+a_recording_is_renamed_and_its_flag_is_set | library | path | library/rename | written, not yet run against Rust
+a_file_window_never_opens_and_takes_the_file_it_is_given | settings | path | settings/file-window | written, not yet run against Rust
 the_map_is_framed_read_and_moved_by_hand | map-controls | path | map-controls | not written
-a_reply_waits_until_the_window_it_opened_is_filled | windows-facts | path | windows-facts | not written
-a_reply_waits_for_menus_and_leaves_the_campaigns_clock_where_it_was | commands | path | commands | not written
+a_reply_waits_until_the_window_it_opened_is_filled | windows-facts | path | windows-facts/filled | written, not yet run against Rust
+a_reply_waits_for_menus_and_leaves_the_campaigns_clock_where_it_was | commands | path | commands/settling | written, not yet run against Rust
 everything_the_app_does_names_the_command_that_does_it | commands | path | commands | not written
-everything_that_takes_a_click_has_a_name_an_agent_can_find | spoken | path | spoken | not written
+everything_that_takes_a_click_has_a_name_an_agent_can_find | spoken | path | spoken/named | written, not yet run against Rust
 
 [agent_cli.rs]
 a_build_for_tests_never_takes_the_users_own_folders | commands | path | commands | not written
@@ -306,15 +306,15 @@ reloaded_totals_need_evidence_for_each_measurement | commands | path | commands 
 power_spending_checks_the_saved_hour_and_the_pause_independently | commands | path | commands | not written
 a_national_focus_costs_its_running_days_and_saved_days_less_what_dropping_one_gives_back | commands | path | commands | not written
 a_reload_is_checked_again_after_packing_and_damage_only_that_check_reads_is_never_taken_for_an_answer | commands | path | commands | not written
-a_headless_wait_advances_the_clock_once_including_a_fractional_frame | commands | path | commands | not written
-every_command_answers_its_help_and_the_schema_lists_it | commands | path | commands | not written
+a_headless_wait_advances_the_clock_once_including_a_fractional_frame | commands | path | commands/wait-clock | written, not yet run against Rust
+every_command_answers_its_help_and_the_schema_lists_it | commands | path | commands/schema | written, not yet run against Rust
 the_mcp_server_offers_one_tool_per_command_and_replies_with_the_cli_envelope | commands | path | commands | not written
-kept_session_output_survives_reuse_until_explicit_cleanup | commands | path | commands | not written
-a_headless_session_opens_seeks_lists_and_shoots_and_cleans_up_after_itself | commands | path | commands | not written
-widget_requests_stay_on_their_named_page | commands | path | commands | not written
-compact_state_tracks_detail_windows_as_they_open_stack_and_close | commands | path | commands | not written
-only_a_published_ui_listing_refreshes_stale_refs | commands | path | commands | not written
-scrolling_past_the_end_of_the_ui_leaves_the_session_usable | commands | path | commands | not written
+kept_session_output_survives_reuse_until_explicit_cleanup | commands | path | commands/kept-output | written, not yet run against Rust
+a_headless_session_opens_seeks_lists_and_shoots_and_cleans_up_after_itself | commands | path | commands/session | written, not yet run against Rust
+widget_requests_stay_on_their_named_page | commands | path | commands/named-page | written, not yet run against Rust
+compact_state_tracks_detail_windows_as_they_open_stack_and_close | windows-facts | path | windows-facts/stack | written, not yet run against Rust
+only_a_published_ui_listing_refreshes_stale_refs | commands | path | commands/stale-refs | written, not yet run against Rust
+scrolling_past_the_end_of_the_ui_leaves_the_session_usable | commands | path | commands/ui-cursor | written, not yet run against Rust
 a_session_takes_its_name_while_the_one_that_had_it_is_still_ending | commands | unit | G2: a name of a session on Linux | -
 scaled_dashboard_targets_and_crops_match_the_visible_widget | commands | path | commands | not written
 invalid_shot_regions_are_refused_before_resizing_the_image | commands | path | commands | not written
@@ -322,34 +322,34 @@ a_data_export_protects_both_the_session_and_the_callers_folders | commands | pat
 analytics_refresh_respects_the_session_and_callers_folders_and_reports_only_actual_replacements | commands | path | commands | not written
 a_session_render_uses_its_own_pages_even_with_a_different_caller_profile | commands | path | commands | not written
 a_session_render_follows_the_header_only_for_its_own_history_and_unpinned_widgets | commands | path | commands | not written
-a_size_limited_export_reports_the_dimensions_encoded_in_the_file | commands | path | commands | not written
+a_size_limited_export_reports_the_dimensions_encoded_in_the_file | export | path | export/size-limit | written, not yet run against Rust
 app_open_uses_the_requested_ancestry_and_rejects_invalid_joins_and_hours | commands | path | commands | not written
-app_open_checks_only_its_requested_recording_and_retries_a_repaired_file | commands | path | commands | not written
-a_crashed_session_is_listed_gone_and_cleaned_by_stop | commands | path | commands | not written
-headless_widget_switches_restore_the_title_and_skip_settling | commands | path | commands | not written
-playback_steps_use_the_whole_signed_distance_and_stop_at_branch_ends | commands | path | commands | not written
+app_open_checks_only_its_requested_recording_and_retries_a_repaired_file | commands | path | commands/open-retry | written, not yet run against Rust
+a_crashed_session_is_listed_gone_and_cleaned_by_stop | commands | path | commands/crash | written, not yet run against Rust
+headless_widget_switches_restore_the_title_and_skip_settling | commands | path | commands/widget-switches | written, not yet run against Rust
+playback_steps_use_the_whole_signed_distance_and_stop_at_branch_ends | commands | path | commands/steps | written, not yet run against Rust
 dev_widgets_expanded_before_playing_keeps_last_row_crops_full_size | commands | path | commands | not written
 
 [agent_contract.rs]
-every_stable_command_argument_and_error_is_exercised_by_name | commands | unit | tools/check-e2e.py: the scripts name every stable command, argument and error | -
+every_stable_command_argument_and_error_is_exercised_by_name | commands | unit | tools/check-e2e-list.py --left: the commands, arguments and refusals that no script uses | -
 every_example_parses_and_every_reply_field_has_a_schema | commands | unit | G2: every example parses, and a field that no schema names is refused | -
-help_and_version_answer_for_groups_and_name_what_they_do_not_know | commands | path | commands | not written
-arguments_out_of_range_or_in_conflict_are_refused_before_anything_runs | commands | path | commands | not written
-the_library_and_a_recording_describe_themselves | commands | path | commands | not written
-a_read_pages_sorts_and_filters_to_the_same_rows_and_names_keys_it_never_found | commands | path | commands | not written
+help_and_version_answer_for_groups_and_name_what_they_do_not_know | commands | path | commands/help | written, not yet run against Rust
+arguments_out_of_range_or_in_conflict_are_refused_before_anything_runs | commands | path | commands/refusals | written, not yet run against Rust
+the_library_and_a_recording_describe_themselves | commands | path | commands/library | written, not yet run against Rust
+a_read_pages_sorts_and_filters_to_the_same_rows_and_names_keys_it_never_found | commands | path | commands/reads | written, not yet run against Rust
 a_log_says_how_many_occurrences_it_holds_back_and_how_to_see_them | commands | unit | A6: what a log holds back | -
-files_are_written_where_asked_and_never_over_what_must_not_change | commands | path | commands | not written
-a_failed_open_leaves_the_recording_hour_and_page_as_they_were | commands | path | commands | not written
-pointer_and_key_commands_say_when_they_reach_nothing | commands | path | commands | not written
-a_click_on_bare_text_and_a_title_two_widgets_share_are_refused | commands | path | commands | not written
-typed_text_reaches_the_field_that_was_clicked | commands | path | commands | not written
-a_session_that_dies_mid_command_says_so_and_the_next_default_says_it_is_new | commands | path | commands | not written
+files_are_written_where_asked_and_never_over_what_must_not_change | commands | path | commands/files | written, not yet run against Rust
+a_failed_open_leaves_the_recording_hour_and_page_as_they_were | commands | path | commands/open-kept | written, not yet run against Rust
+pointer_and_key_commands_say_when_they_reach_nothing | commands | path | commands/pointing | written, not yet run against Rust
+a_click_on_bare_text_and_a_title_two_widgets_share_are_refused | commands | path | commands/bare-text | written, not yet run against Rust
+typed_text_reaches_the_field_that_was_clicked | commands | path | commands/typed | written, not yet run against Rust
+a_session_that_dies_mid_command_says_so_and_the_next_default_says_it_is_new | commands | path | commands/session-dies | written, not yet run against Rust
 the_window_is_leased_to_one_agent_and_stop_ends_it | commands | path | commands | not written
 recorder_commands_report_what_the_tray_app_says_or_that_it_says_nothing | commands | path | commands | not written
-the_mcp_server_survives_malformed_input_and_says_what_was_wrong | commands | path | commands | not written
-every_mcp_tool_describes_every_argument_and_advises_in_its_own_words | commands | path | commands | not written
-every_request_carries_its_protocol_version_and_an_older_client_is_told_which_one_to_speak | commands | path | commands | not written
-a_tool_that_writes_a_file_just_writes_it | commands | path | commands | not written
+the_mcp_server_survives_malformed_input_and_says_what_was_wrong | commands | path | commands/mcp-input | written, not yet run against Rust
+every_mcp_tool_describes_every_argument_and_advises_in_its_own_words | commands | path | commands/mcp-words | written, not yet run against Rust
+every_request_carries_its_protocol_version_and_an_older_client_is_told_which_one_to_speak | commands | path | commands/mcp-version | written, not yet run against Rust
+a_tool_that_writes_a_file_just_writes_it | commands | path | commands/mcp-writes | written, not yet run against Rust
 a_cancelled_call_stops_and_is_not_answered_and_progress_comes_at_a_readable_rate | commands | path | commands | not written
 
 [aircraft_picker.rs]
@@ -379,8 +379,8 @@ commander_dossier_windows_switch_layout_pin_follow_and_read_on_one_renderer | wi
 a_recording_the_recorder_compacts_under_the_app_is_reopened_at_its_newest_revision_and_its_next_answers_are_exact | data-states | script | data-states | not written
 
 [data_cli.rs]
-the_program_reads_a_recorded_table_as_json_and_csv | commands | path | commands | not written
-recordings_read_in_turn_from_one_data_folder_keep_their_own_names | commands | path | commands | not written
+the_program_reads_a_recorded_table_as_json_and_csv | commands | path | commands/reads | written, not yet run against Rust
+recordings_read_in_turn_from_one_data_folder_keep_their_own_names | commands | path | commands/names | written, not yet run against Rust
 
 [datasets_sweep.rs]
 pauses_and_speed_keep_earlier_changes_and_coverage_when_playback_resumes | commands | unit | F6: changes of the clock | -

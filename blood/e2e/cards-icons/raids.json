@@ -1,0 +1,22 @@
+{
+ "about": "The icons of raids and their cards. The Rust app hides them while the map is muted, so the volume goes to nothing first and then the sound on. The place under the pointer is to be found when this is kept: e2e.py refuses a hover that shows nothing",
+ "recording": "long8",
+ "stack": "campaign",
+ "steps": [
+  ["app", "show", "analytics"],
+  ["app", "open", "{recording}", "--hour", "60771500", "--timeout", "600"],
+  ["app", "show", "map", "--timeout", "600"],
+  ["app", "settings", "--set", "map.fog=on"],
+  ["app", "map", "--mode", "raids", "--timeout", "120"],
+  ["app", "map", "--move", "4600,1340,250", "--timeout", "120"],
+  ["app", "wait", "--seconds", "1"],
+  ["app", "settings", "--set", "map.volume.master=0"],
+  {"keep": "muted"},
+  ["app", "settings", "--set", "map.muted=off"],
+  ["app", "wait", "--seconds", "1"],
+  {"keep": "icons"},
+  ["app", "hover", "map:4600,1340"],
+  ["app", "wait", "--seconds", "1"],
+  {"keep": "card"}
+ ]
+}

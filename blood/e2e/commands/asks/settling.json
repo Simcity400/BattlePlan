@@ -1,0 +1,22 @@
+{
+ "about": "A reply waits for menus and leaves the campaign's clock where it was",
+ "from": ["agent_changes.rs a_reply_waits_for_menus_and_leaves_the_campaigns_clock_where_it_was"],
+ "recordings": {"campaign": "two-days"},
+ "session": "default",
+ "steps": [
+  [["app", "settings", "--set", "appearance.motion=Full"]],
+  [["app", "open", "$(campaign)", "--hour", "4"]],
+  [["app", "show", "page:overview"]],
+  [["app", "playback", "--play", "--hours-per-second", "60", "--state"], "it.playhead.hour == 4 and it.state.playhead.hour == 4"],
+  [["app", "playback"], "it.playhead.hour == 4"],
+  [["app", "hover", "at:400,400"]],
+  [["app", "playback"], "it.playhead.hour == 4"],
+  [["app", "playback", "--seek", "8", "--play", "--no-settle"]],
+  [["app", "wait", "--pictured"]],
+  [["app", "playback"], "it.playhead.hour == 8"],
+  [["app", "wait", "--seconds", "0.2"]],
+  [["app", "playback"], "it.playhead.hour > 8"],
+  [["app", "playback", "--pause"]],
+  {"for": "words", "in": [["app", "widget", "1", "--menu", "settings"], ["app", "widget", "1", "--menu", "close"], ["app", "show", "settings:appearance"], ["app", "show", "settings:map"]], "do": [[["app", "$*(words[1:])"]], [["app", "ui", "--all", "--limit", "0"], "at_once = [(node.role, node.name, node.box) for node in it.nodes]"], [["app", "wait", "--seconds", "0.6"]], [["app", "ui", "--all", "--limit", "0"], "[(node.role, node.name, node.box) for node in it.nodes] == at_once"]]}
+ ]
+}
