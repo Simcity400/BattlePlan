@@ -35,6 +35,11 @@ priv fn led(operation: u8, from: u64) -> [u8; 5] {
 }
 priv fn why(laid: Result<u64, Refused>) -> str { match laid { .Ok(_) => "", .Err(refused) => refused.why.clone() } }
 
+priv fn refusal(crossing: Crossing) -> str {
+    let crossings = made()
+    why(try crossings.add(crossing))
+}
+
 /// `push rbp; mov rbp, rsp; push r15; push r14`
 priv const PROLOGUE: [u8; 8] = [0x55, 0x48, 0x89, 0xe5, 0x41, 0x57, 0x41, 0x56]
 test "a place is told, then runs what our jump lies on, and the game goes on behind it" {
@@ -106,11 +111,11 @@ test "a jump in front of the place lets what lies between run first" {
     assert first(crossings) == together([[0xb8, 1, 0, 0, 0], watched(0x80), jump_to(THEIRS + 5)])
     assert crossings.changes[0].span == 5
     for wrong in [
-        Crossing { place: THEIRS + 4, ..before }                                                                       // too little room
-        Crossing { place: THEIRS + 6, at_jump: [0x90, 0xb8, 1, 0, 0, 0, 0x90], ..before }                                  // fits: the control below
-        Crossing { at_jump: [0x74, 5, 0x90, 0x90, 0x90, 0x90, 0x90], ..before }                                         // goes elsewhere
-        Crossing { place: THEIRS + 7, at_jump: [0x89, 0xd8, 0xe8, 1, 0, 0, 0, 0x90], ..before }                          // calls behind something else
-        Crossing { shell: 0x4242, ..before }
+        Crossing { place: THEIRS + 4, ..before.clone() }                                                                       // too little room
+        Crossing { place: THEIRS + 6, at_jump: [0x90, 0xb8, 1, 0, 0, 0, 0x90], ..before.clone() }                                  // fits: the control below
+        Crossing { at_jump: [0x74, 5, 0x90, 0x90, 0x90, 0x90, 0x90], ..before.clone() }                                         // goes elsewhere
+        Crossing { place: THEIRS + 7, at_jump: [0x89, 0xd8, 0xe8, 1, 0, 0, 0, 0x90], ..before.clone() }                          // calls behind something else
+        Crossing { shell: 0x4242, ..before.clone() }
     ] {
         let one = made()
         let laid = try one.add(wrong)
@@ -126,7 +131,7 @@ test "a place right behind a call is told by the frame that makes the call" {
     let jump = [0xffu8, 0x25, 0xe2, 0xff, 0xff, 0xff]
     assert first(crossings) == together([[0x41, 0xbb, 7, 0, 0, 0, 0x49, 0xba, 5, 0x10, 0, 0x10, 0x55, 0x55, 0, 0], jump.to_vec()])
     assert crossings.changes[0].after == led(0xe8, THEIRS).to_vec() && crossings.changes[0].span == 5 && behind.caller() == .Some(THEIRS + 5)
-    assert why(try made().add(Crossing { lines: [7, 8], ..behind })) == "two lines can't be told behind one call"
+    assert refusal(Crossing { lines: [7, 8], ..behind }) == "two lines can't be told behind one call"
 }
 
 test "a gap takes the long jump, and two bytes at the place lead to it" {
@@ -138,8 +143,8 @@ test "a gap takes the long jump, and two bytes at the place lead to it" {
     assert first(crossings) == together([watched(0x80), [0x31, 0xc0], jump_to(THEIRS + 2)])
     assert crossings.changes.len() == 2 && crossings.changes[0].at == THEIRS + 0x40 && crossings.changes[0].after == led(0xe9, THEIRS + 0x40).to_vec()
     assert crossings.changes[1].at == THEIRS && crossings.changes[1].after == [0xebu8, 0x3e].to_vec() && crossings.changes[1].span == 2
-    assert why(try made().add(Crossing { at_jump: [0x31, 0xc0, 0x90, 0x90, 0x90], ..through })) == "the gap for its jump is no gap"
-    assert why(try made().add(Crossing { jump: THEIRS + 0x90, ..through })) == "the gap for its jump is too far away"
+    assert refusal(Crossing { at_jump: [0x31, 0xc0, 0x90, 0x90, 0x90], ..through.clone() }) == "the gap for its jump is no gap"
+    assert refusal(Crossing { jump: THEIRS + 0x90, ..through.clone() }) == "the gap for its jump is too far away"
 }
 
 test "two hooks never share bytes, and a refused one leaves nothing behind" {
@@ -152,10 +157,10 @@ test "two hooks never share bytes, and a refused one leaves nothing behind" {
     crossings.back_to(mark)
     assert crossings.changes.len() == 1 && crossings.mark() == mark
     // A function that ends too early, one whose call comes back under our jump, and a place that no jump of ours reaches.
-    assert why(try made().add(here(THEIRS, [0xc3, 0x90, 0x90, 0x90, 0x90]))) == "the function ends inside the replaced bytes"
-    assert why(try made().add(here(THEIRS, [0xff, 0x10, 0x90, 0x90, 0x90]))) == "a call comes back into the replaced bytes"
-    assert why(try made().add(here(THEIRS + 0x1_0000_0000, PROLOGUE))) == "the target is more than 2 GiB away"
-    assert why(try made().add(here(THEIRS, [0xff, 0x54, 0x24, 0x08, 0x90, 0x90]))) != ""
+    assert refusal(here(THEIRS, [0xc3, 0x90, 0x90, 0x90, 0x90])) == "the function ends inside the replaced bytes"
+    assert refusal(here(THEIRS, [0xff, 0x10, 0x90, 0x90, 0x90])) == "a call comes back into the replaced bytes"
+    assert refusal(here(THEIRS + 0x1_0000_0000, PROLOGUE)) == "the target is more than 2 GiB away"
+    assert refusal(here(THEIRS, [0xff, 0x54, 0x24, 0x08, 0x90, 0x90])) != ""
 }
 
 test "a callback hears who called, and what is over comes first" {

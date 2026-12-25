@@ -57,6 +57,7 @@ priv fn stretch_of(program: exe.program.Program, layout: Layout, native: u32) ->
 priv fn check_place(program: exe.program.Program, layout: Layout, kind: Kind, native: u32) fails { exe.Invalid } {
     let at = layout.address(native)
     let (start, end) = stretch_of(program, layout, native)?
+    if kind == .Bytes { return }
     if kind == .Function && at != start { fail invalid("no function begins at ${shown(native)}") }
     let decoder = x86.Decoder.new(program.bytes_at(start, (end - start).to_u64())?, program.address_of(start))
     let next = program.address_of(start)
@@ -76,6 +77,7 @@ priv fn data_users(program: exe.program.Program, layout: Layout, data: [u32]) ->
     let targets: Vec<u32> = [layout.address(native) for native in data]
     let references = program.references_to_each(targets)
     let rows: Vec<str> = []
+    let unused: Vec<str> = []
     for n in 0..data.len() {
         let near: Vec<(u32, u32, u32)> = []
         for reference in references[n] {
@@ -97,7 +99,8 @@ priv fn data_users(program: exe.program.Program, layout: Layout, data: [u32]) ->
             rows.push("    (${shown(data[n])}, $len, ${exe.build.hexadecimal(hash)}, $field, ${reference - start + i.len().to_u32()})\n")
             count += 1
         }
-        if count == 0 { fail invalid("no function of its own form uses the data at ${shown(data[n])}") }
+        if count == 0 { unused.push(shown(data[n])) }
     }
+    if !unused.is_empty() { fail invalid("no function of its own form uses the data at ${std.text.join(unused, ", ")}") }
     rows
 }

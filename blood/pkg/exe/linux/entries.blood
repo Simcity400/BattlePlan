@@ -84,6 +84,8 @@ pub struct Line {
     pub is_end: bool
     /// SAME, RESULT_FIRST or RESULT_IN_RAX of a hook that sees the end: a shell runs around the function that is entered here, and no END belongs to it.
     pub is_entered: bool = false
+    /// A TAP on Windows. Its callback counts from the way back of the bridge there, which lies 8 bytes below the game's own stack.
+    pub is_tap: bool = false
     pub only: Only = .Always
     /// Its rows for `given_at`.
     pub first: u32 = 0

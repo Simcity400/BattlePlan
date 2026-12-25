@@ -78,7 +78,7 @@ pub struct Arrival {
     pub call: Call
     /// By their names on Windows: what `Notice.register` and `seen_register` answer. 0 for one that the line doesn't name.
     pub registers: [u64; 16]
-    /// `Notice.stack` and `seen_stack`.
+    /// `Notice.stack` and `seen_stack`. In a tap 8 bytes below the game's own, as on Windows, where the way back of the tap's bridge lies on top.
     pub stack: u64
 }
 /// For a callback that gets a `Notice`.
@@ -115,8 +115,9 @@ pub fn NativePlace.arrive(place: NativePlace, registers: Registers) -> Arrived n
         }
     }
     let call = Call.made(place.hook, registers.caller, arguments)
-    call.stack = registers.stack
-    .Here(Arrival { call: move call, registers: named, stack: registers.stack })
+    call.stack = if line.is_tap { registers.stack.wrapping_sub(8) } else { registers.stack }
+    let stack = call.stack
+    .Here(Arrival { call: move call, registers: named, stack })
 }
 /// What `NAME_after` is called with when the game comes to this END, or, for a place with SAME or one of its sisters, when the function has given
 /// back what is in `registers`: the call that `before` had, with `result` filled in. False when that can't be read.

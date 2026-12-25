@@ -26,7 +26,7 @@ priv enum Round { Refused(Vec<u32>, str, str), Laid(Vec<(u32, u64)>) }
 
 /// Fails without having changed anything when a family is missing without which no hour can be recorded
 /// right, and when the system doesn't let us in.
-pub fn place_native(file: exe.elf.File, located: exe.sites.Located, running: exe.linux.Running, frames: collector.hook.Frames) -> NativeStand needs { Core, collector.hook.Linux } fails { Failure } {
+pub fn place_native(file: exe.elf.File, located: exe.sites.Located, running: exe.linux.Running, frames: collector.hook.Frames) -> NativeStand needs { Core, collector.hook.Linux, std.Unsafe } fails { Failure } {
     let stand = NativeStand { refusals: [], callers: [] }
     let ways: Vec<NativeWay> = []
     for family in 0u32..Core.families() {
@@ -42,7 +42,7 @@ pub fn place_native(file: exe.elf.File, located: exe.sites.Located, running: exe
     placed?
     stand
 }
-priv fn settle(mut crossings: collector.hook.Crossings, mut stand: NativeStand, ways: [NativeWay], running: exe.linux.Running) needs { Core, collector.hook.Linux } fails { Failure } {
+priv fn settle(mut crossings: collector.hook.Crossings, mut stand: NativeStand, ways: [NativeWay], running: exe.linux.Running) needs { Core, collector.hook.Linux, std.Unsafe } fails { Failure } {
     let begin = crossings.mark()
     loop {
         crossings.back_to(begin)

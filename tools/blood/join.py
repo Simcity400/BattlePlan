@@ -70,7 +70,7 @@ HOOK = re.compile(r"[A-Z][A-Z_]*\((\w+)\s*,")
 REACH = {"command": "Command", "setting": "Setting", "in": "In", "click": "Click", "inside": "Inside"}
 PLACE = re.compile(r"0x[0-9a-f]{1,8}")
 SITE_HEAD = "KEY\tKIND\tNATIVE\tFROM"
-SITE_KINDS = {"function": "Function", "inside": "Inside", "return": "Return", "data": "Data", "layout": "Layout"}
+SITE_KINDS = {"function": "Function", "inside": "Inside", "bytes": "Bytes", "return": "Return", "data": "Data", "layout": "Layout"}
 SEVERAL = ({"function"}, {"return"}, {"layout"}, {"class", "layout"})
 IN_BLOCK = re.compile(r"(0x[0-9a-f]{1,8})\+(0x[0-9a-f]{1,8})")
 NATIVE_CLASS = re.compile(r"(\w+)(?:\+(\d+))?")
@@ -371,7 +371,7 @@ def hooks_beside(path):
     return found
 
 
-Placed = namedtuple("Placed", "site at way jump is_end is_entered only rows")
+Placed = namedtuple("Placed", "site at way jump is_end is_entered is_tap only rows")
 
 
 def native_lines(packages, path):
@@ -420,7 +420,7 @@ def native_lines(packages, path):
         if kind == "END" and (entered[name] or hook.asks not in ("AFTER", "BOTH")):
             raise Refused(f"{place}: an END belongs to a place inside a function, of a hook that has an `after`")
         entered[name] = is_entered
-        rows[own] = Placed(hook.site, own[1], "Here", own[1], kind == "END", is_entered, only, values)
+        rows[own] = Placed(hook.site, own[1], "Here", own[1], kind == "END", is_entered, hook.kind == "TAP", only, values)
     ends = {name for (name, _), row in rows.items() if row.is_end}
     for (name, at), row in rows.items():
         if not (row.is_end or row.is_entered) and hooks[name].asks in ("AFTER", "BOTH") and name not in ends:
@@ -457,7 +457,7 @@ def native_places(packages, out):
                 terms += key
             givens.append(f"Given {{ into: {into}, is_short: {str(is_short).lower()}, first: {values[key]}, terms: {len(key)} }}")
         made.append(f"Line {{ site: {line.site}, place: {line.at:#x}, way: .{line.way}, jump: {line.jump:#x}, is_end: {str(line.is_end).lower()}, "
-                    f"is_entered: {str(line.is_entered).lower()}, only: .{line.only}, first: {first}, givens: {len(givens) - first} }}")
+                    f"is_entered: {str(line.is_entered).lower()}, is_tap: {str(line.is_tap).lower()}, only: .{line.only}, first: {first}, givens: {len(givens) - first} }}")
 
     def term(kind, bases, number):
         (first, times), (second, seconds) = [*bases, (NOBODY, 0), (NOBODY, 0)][:2]

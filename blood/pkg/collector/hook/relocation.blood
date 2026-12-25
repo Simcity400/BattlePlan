@@ -40,14 +40,14 @@ priv fn replaced_len(original: [u8]) -> u64 fails { Refused } {
 }
 
 @derive(Copy)
-priv struct Move {
+struct Move {
     site: u64
     span: u64
     to: u64
 }
 
 /// Where an instruction that ends `end` bytes into the site points.
-priv fn Move.target(m: Move, end: u64, distance: i64) -> u64 fails { Refused } {
+fn Move.target(m: Move, end: u64, distance: i64) -> u64 fails { Refused } {
     let target = ((m.site + end).to_i64() + distance).to_u64()
     if target >= m.site && target < m.site + m.span { fail Refused { why: "an instruction points back into the replaced bytes" } }
     target

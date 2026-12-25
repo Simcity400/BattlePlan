@@ -49,7 +49,11 @@ pub fn Crossing.of(entry: exe.linux.Entry) -> Crossing {
     Crossing { place: entry.code.address, at_place: bytes_of(entry.code), way: entry.way, jump: entry.jump.address, at_jump: bytes_of(entry.jump), is_beginning: entry.code.address == entry.code.function, lines: [], shell: 0 }
 }
 /// Tells a line here. What is over is told before anything that begins at the same place.
-pub fn Crossing.watch(mut crossing: Crossing, line: u32, is_end: bool) { if is_end { crossing.lines.insert(0, line) } else { crossing.lines.push(line) } }
+pub fn Crossing.watch(mut crossing: Crossing, line: u32, is_end: bool) {
+    if !is_end { return crossing.lines.push(line) }
+    let others = std.mem.replace(mut crossing.lines, [line])
+    for other in others { crossing.lines.push(other) }
+}
 pub fn Crossing.address(crossing: Crossing) -> u64 { crossing.place }
 /// What a callback is told as its caller: behind the call that stands here, or else the place itself. `.None` where a function begins.
 pub fn Crossing.caller(crossing: Crossing) -> Option<u64> {
@@ -60,7 +64,7 @@ pub fn Crossing.caller(crossing: Crossing) -> Option<u64> {
 /// As many of the game's bytes there as are known, up to the function's end.
 priv fn bytes_of(code: exe.sites.Code) -> Vec<u8> {
     let count = std.num.min(code.end - code.address, 32)
-    (try code.original(count)) ?? []
+    match (try code.original(count)) { .Ok(bytes) => bytes, .Err(_) => [] }
 }
 /// Whether two lines name the same place and the same way to it.
 pub fn Crossing.is_at(crossing: Crossing, entry: exe.linux.Entry) -> bool { crossing.place == entry.code.address && crossing.jump == entry.jump.address && crossing.way == entry.way }

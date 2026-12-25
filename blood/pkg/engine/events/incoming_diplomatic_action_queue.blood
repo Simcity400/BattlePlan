@@ -16,14 +16,14 @@ priv const IncomingDiplomaticAction.STATUS: engine.memory.Field<IncomingDiplomat
 priv const IncomingDiplomaticAction.BODY: engine.memory.Field<IncomingDiplomaticAction, u64> = engine.memory.Field { offset: 0x18 }
 
 @derive(Copy)
-priv struct DiplomaticActionBody {}
+struct DiplomaticActionBody {}
 priv const DiplomaticActionBody.ACTION_TYPE: engine.memory.Field<DiplomaticActionBody, i32> = engine.memory.Field { offset: 0x10 }
-priv const DiplomaticActionBody.ACTOR: engine.memory.Field<DiplomaticActionBody, u32> = engine.memory.Field { offset: 0x14 }
-priv const DiplomaticActionBody.ORIGINAL_ACTOR: engine.memory.Field<DiplomaticActionBody, u32> = engine.memory.Field { offset: 0x18 }
-priv const DiplomaticActionBody.RECIPIENT: engine.memory.Field<DiplomaticActionBody, u32> = engine.memory.Field { offset: 0x1c }
-priv const DiplomaticActionBody.ORIGINAL_RECIPIENT: engine.memory.Field<DiplomaticActionBody, u32> = engine.memory.Field { offset: 0x20 }
-priv const DiplomaticActionBody.HOUR: engine.memory.Field<DiplomaticActionBody, i32> = engine.memory.Field { offset: 0x30 }
-priv const DiplomaticActionBody.LAST_COMMAND_HOUR: engine.memory.Field<DiplomaticActionBody, i32> = engine.memory.Field { offset: 0x48 }
+const DiplomaticActionBody.ACTOR: engine.memory.Field<DiplomaticActionBody, u32> = engine.memory.Field { offset: 0x14 }
+const DiplomaticActionBody.ORIGINAL_ACTOR: engine.memory.Field<DiplomaticActionBody, u32> = engine.memory.Field { offset: 0x18 }
+const DiplomaticActionBody.RECIPIENT: engine.memory.Field<DiplomaticActionBody, u32> = engine.memory.Field { offset: 0x1c }
+const DiplomaticActionBody.ORIGINAL_RECIPIENT: engine.memory.Field<DiplomaticActionBody, u32> = engine.memory.Field { offset: 0x20 }
+const DiplomaticActionBody.HOUR: engine.memory.Field<DiplomaticActionBody, i32> = engine.memory.Field { offset: 0x30 }
+const DiplomaticActionBody.LAST_COMMAND_HOUR: engine.memory.Field<DiplomaticActionBody, i32> = engine.memory.Field { offset: 0x48 }
 
 /// `ordinal` is the place in the country's queue, which can have empty ones.
 @derive(Copy, Eq)
