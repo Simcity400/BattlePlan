@@ -1,0 +1,9 @@
+/// The mode_fills layer. Unit M13 writes it.
+namespace map.layers.political
+
+/// What it makes of an hour.
+pub struct ModeFills {}
+
+pub fn ModeFills.nothing() -> ModeFills { ModeFills {} }
+
+pub fn ModeFills.build(mut out: ModeFills, given: map.layers.run.LayerGiven) needs { map.layers.run.Building } fails { map.hour.Withheld } { sys.missing() }

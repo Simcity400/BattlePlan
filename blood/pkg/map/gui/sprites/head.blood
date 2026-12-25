@@ -1,0 +1,49 @@
+/// The point of time that a picture shows: a little behind the clock while the campaign plays, so that no icon has to jump.
+namespace map.gui.sprites
+
+/// How far behind the newest published hour it stays, in intervals between two of them.
+priv const KEEP: f64 = 0.125
+priv const BEHIND_MOST: f64 = 1.0
+/// How strongly it is pulled towards that point.
+priv const PULL: f64 = 0.125
+/// After so many intervals at once it begins anew.
+priv const JUMPED: f64 = 4.0
+
+@derive(Copy)
+pub struct FrameHead { at: Option<f64> = .None, clock: f64 = 0.0 }
+pub fn FrameHead.new() -> FrameHead { FrameHead {} }
+
+/// The clock in hours, the newest hour that is published, hours for each second, and the seconds between two hours that are published.
+@derive(Copy)
+pub struct Frame { pub clock: f64, pub published: Option<i32>, pub speed: f64, pub moving: bool, pub interval: f64 }
+
+pub fn FrameHead.take(mut head: FrameHead, frame: Frame) -> Head {
+    let interval = if frame.speed > 0.0 { frame.speed * frame.interval } else { 0.0 }
+    let advance = frame.clock - head.clock
+    let steady = frame.moving && interval > 0.0 && advance >= 0.0 && advance < interval * JUMPED
+    head.clock = frame.clock
+    let .Some(at) = head.at else { return head.stand() }
+    if !steady { return head.stand() }
+    let target = (if frame.published is .Some(hour) { (hour.to_f64() - interval * KEEP).min(frame.clock) } else { frame.clock }).max(frame.clock - interval * BEHIND_MOST)
+    let error = ((target - at) / interval).clamp(-1.0, 1.0)
+    let moved = (at + advance * (1.0 + error * PULL)).clamp(at, frame.clock)
+    head.at = .Some(moved)
+    split(moved)
+}
+priv fn FrameHead.stand(mut head: FrameHead) -> Head {
+    head.at = .Some(head.clock)
+    split(head.clock)
+}
+pub fn FrameHead.forget(mut head: FrameHead) {
+    head.at = .None
+    head.clock = 0.0
+}
+pub fn FrameHead.hour(head: FrameHead) -> Option<f64> { head.at }
+
+/// Never beyond the newest hour that is published.
+pub fn shown_head(head: Head, published: Option<i32>) -> Head { if published is .Some(hour) && (head.hour > hour || head.hour == hour && head.fraction > 0.0f32) { Head { hour, fraction: 0.0 } } else { head } }
+
+priv fn split(at: f64) -> Head {
+    let hour = at.floor()
+    Head { hour: hour.to_i32(), fraction: (at - hour).to_f32() }
+}

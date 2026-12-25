@@ -1,0 +1,212 @@
+unit = "G4"
+folders = ["pkg/media/sound"]
+places = "L:/battleplan-blood holds `game`, `stacks/NAME`, `reference/inputs` and `work/C3/names` (tables.txt and names-STACK.txt of unit C2's comparison); BATTLEPLAN_PARITY_DATA names another place"
+rust = "crates/reference of branch blood/G4-reference (sound.rs calls the app's own functions; viewer-audio/src/tape.rs takes down every call to the app's engine and a hash of every mixed block)"
+build_rust = "python tools/boat.py build --release -p reference --bin reference --out DIR; for the app's own tapes `-p viewer-app --bin viewer`"
+build = "FRESH=1 python tools/blood.py build parity_g4.main --lto thin -o OURS.exe, with SDL3.dll beside it; where tools/blood.py knows `--final` that word stands for both"
+run = "python blood/apps/parity/G4/compare.py RUST OURS PART .. (its head lists the parts)"
+wrong = "python blood/apps/parity/G4/wrong.py apply TREE, build there, then `wrong.py run PROGRAM all INPUTS WORK` over the folders that compare.py leaves with KEEP=1"
+not_heard = "No sound was played aloud. The app's own playback ran with its sound system silenced, our player with SDL's drivers `dummy` and one that does not exist"
+
+[[case]]
+kind = "vectors"
+what = "`pure:SEED:COUNT`: samples of made-up files (17 rates, 1 and 2 channels, 4 kinds of numbers, odd lengths) as the mixer takes them, and made-up mixes for devices of 17 rates and 1 to 8 channels, floats and whole numbers, in pieces of 1 to 3,000 frames"
+
+[[case]]
+kind = "content"
+what = "`files:STACK:K/N`: the loader's warnings, the battles' defines and kinds, the songs with their stations, and every sound and song of the stack decoded whole; made stacks hold damaged files and stations that are switched off"
+
+[[case]]
+kind = "scripts"
+what = "`app:STACK:FOLDER`: 87 seconds of the app's own playback of uk8 (a flight over the front) and of long8, with clicks, taken down call by call. Our engine gets the same calls. Equal: what it asks for, every mixed block bit for bit, what still sounds, the notes, and the app's own log (BATTLEPLAN_VIEWER_AUDIO_LOG) byte for byte"
+
+[[case]]
+kind = "scripts"
+what = "`play:STACK:SEED:PICTURES`: made-up playback over a stack's own sounds and songs, call by call as above: emitters that come, move, change, age backwards and go, jumps, late and damaged files, silence, other volumes, a book that is read again; lasting emitters change how they repeat and whose volume they follow, and effects with a limit come more often than others. Stacks: vanilla, uk, and made ones with odd rates, polyphony, offsets, fades, limits, compressors and songs cut at any byte"
+
+[[case]]
+kind = "answers"
+what = "`hours:STACK:RECORDING:K/N`: at the recording's 300 hours the battles with their units by kind and what cannot be told, what is heard of them from six places, and the songs' chances for three countries"
+
+[[reuse]]
+rust = "Engine.samples, `requested`, `last_used`, `evict`: a decoded sound stays for 60 s after it was heard last"
+ours = "the same (Sample.asked, .used, Engine.evict)"
+
+[[reuse]]
+rust = "sound_events::Names and Arc<str>: the name of an effect is made once"
+ours = "Line.names gives each name a number, and the engine looks a number up in the catalogue once a book"
+
+[[reuse]]
+rust = "Sounds (viewer-layers-infrastructure): fronts, compositions and battles are kept from hour to hour and only what changed is read"
+ours = "within an hour each template and each name is looked up once and only divisions that fight are read; from hour to hour nothing is kept. Whoever keeps an hour's result is M14, by the version of its tables"
+
+[[reuse]]
+rust = "music_inputs::Memo: a song's chance is worked out again only when what it read has changed"
+ours = "not here: M13 keeps it beside S1's evaluator; `Cues.chances` hands the song's place for that. The Line sends chances only when they differ"
+
+[[reuse]]
+rust = "FILTER, worked out once for the program"
+ours = "one Filter in Files.serve for a map, one in the Converter of a device"
+
+[[reuse]]
+rust = "the engine's buses"
+ours = "the same, and also the sums, the block, the samples for the device, the lists of a picture and of the voices"
+
+[cost_measured]
+how = "`compare.py RUST OURS cost:uk:uk8:2` on Boat, both programs in turn on the same machine, ours of ddfdbca472. rust_ms and blood_ms are the least of all rounds, blood_to_rust is their ratio; the rounds are the ratios of the middles of each round and show how much the machine itself varied"
+
+[[cost]]
+step = "pictures"
+what = "1,500 made-up pictures handed to the engine"
+rust_ms = 9.443
+blood_ms = 2.473
+blood_to_rust = 0.26
+rounds_blood_to_rust = "0.18 to 0.36"
+blood_allocations = 0
+
+[[cost]]
+step = "blocks"
+what = "the blocks mixed for them"
+rust_ms = 162.971
+blood_ms = 148.402
+blood_to_rust = 0.91
+rounds_blood_to_rust = "0.62 to 1.67"
+blood_allocations = 0
+
+[[cost]]
+step = "song"
+what = "one song opened and decoded whole; nobody waits for it, it is decoded a quarter of a second at a time beside the app"
+rust_ms = 711.564
+blood_ms = 846.219
+blood_to_rust = 1.19
+rounds_blood_to_rust = "0.75 to 1.82"
+blood_allocations = 70063
+
+[[cost]]
+step = "file-same"
+what = "100,000 frames of a file at the mixer's rate"
+rust_ms = 0.109
+blood_ms = 0.132
+blood_to_rust = 1.21
+rounds_blood_to_rust = "1.19 to 1.37"
+blood_allocations = 1
+
+[[cost]]
+step = "file-half"
+what = "200,000 frames of a file at half the rate"
+rust_ms = 28.122
+blood_ms = 13.962
+blood_to_rust = 0.50
+rounds_blood_to_rust = "0.44 to 0.72"
+blood_allocations = 2
+
+[[cost]]
+step = "file-48000"
+what = "100,000 frames of a file at 48,000"
+rust_ms = 4.805
+blood_ms = 4.347
+blood_to_rust = 0.90
+rounds_blood_to_rust = "0.66 to 1.08"
+blood_allocations = 2
+
+[[cost]]
+step = "device-same"
+what = "200 blocks for a device at the mixer's rate (a block 0.7 us)"
+rust_ms = 0.129
+blood_ms = 0.145
+blood_to_rust = 1.12
+rounds_blood_to_rust = "0.69 to 1.15"
+blood_allocations = 0
+
+[[cost]]
+step = "device-48000"
+what = "200 blocks for a device at 48,000"
+rust_ms = 9.321
+blood_ms = 7.570
+blood_to_rust = 0.81
+rounds_blood_to_rust = "0.56 to 0.85"
+blood_allocations = 0
+
+[[cost]]
+step = "device-48000-8"
+what = "200 blocks for a device at 48,000 with eight channels"
+rust_ms = 9.696
+blood_ms = 8.570
+blood_to_rust = 0.88
+rounds_blood_to_rust = "0.75 to 1.18"
+blood_allocations = 0
+
+[[cost]]
+step = "load"
+what = "the sound definitions of the stack read"
+rust_ms = 154.761
+blood_ms = 102.292
+blood_to_rust = 0.66
+rounds_blood_to_rust = "0.10 to 6.25"
+blood_allocations = 0
+
+[[cost]]
+step = "battles"
+what = "the battles of 12 hours of uk8 (169)"
+rust_ms = 2.203
+blood_ms = 0.618
+blood_to_rust = 0.28
+rounds_blood_to_rust = "0.27 to 0.57"
+blood_allocations = 14282
+
+[[cost]]
+step = "still-picture"
+what = "pictures without anything new"
+rust_ms = 0.272
+blood_ms = 0.205
+blood_to_rust = 0.75
+rounds_blood_to_rust = "0.84 to 0.85"
+blood_allocations = 0
+
+[[cost]]
+step = "picture-40"
+what = "pictures with 40 sounds"
+rust_ms = 8.132
+blood_ms = 1.410
+blood_to_rust = 0.17
+rounds_blood_to_rust = "0.21 to 0.29"
+blood_allocations = 0
+
+[[cost]]
+step = "picture-battles"
+what = "pictures with an hour's battles"
+rust_ms = 10.944
+blood_ms = 1.569
+blood_to_rust = 0.14
+rounds_blood_to_rust = "0.15 to 0.26"
+blood_allocations = 2
+
+[[allowed]]
+where = "live playing only; the comparison gives both sides the same calls"
+why = "When a song ends, the Rust app stops mixing until the next one's file is there, up to two seconds, and every other sound breaks off meanwhile. Ours waits only while the device still has sound to play, then goes on without the song until its file comes."
+approved = true
+agreed = "2026-12-25, 08:48, the lead"
+
+[[allowed]]
+where = "live playing only"
+why = "Fades and sounds that begin again: the Rust app draws the map anew just to let time pass for them. Ours lets time pass by itself before each block, so a still map draws nothing. With the map held (`moves: false`) both let nothing pass."
+approved = true
+agreed = "2026-12-25, 08:48, the lead"
+
+[[allowed]]
+where = "live playing only"
+why = "The Rust app mixes silence for ever once a map was heard. Ours sleeps while nothing sounds, after the end of the last sound has left the converter. The last compressor hears that rest in one step (its envelope times release to the number of frames) and not frame by frame, which can differ in the last digits. The device is given back when no map is heard."
+approved = true
+agreed = "2026-12-25, 08:48, the lead"
+
+[[allowed]]
+where = "live playing only: a song that cannot be opened"
+why = "The Rust app draws another song with the next picture, so a map that draws nothing stays without music. Ours tries another one after a second by itself."
+approved = true
+agreed = "2026-12-25, 08:48, the lead"
+
+[[allowed]]
+where = "a sound file that says it has a few samples a second; no case, because Rust would ask for gigabytes"
+why = "What would need more than half of the free memory is refused by name in the status; the Rust app ends."
+approved = true
+agreed = "2026-12-25, 08:48, the lead"

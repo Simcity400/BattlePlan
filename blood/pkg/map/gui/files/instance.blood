@@ -1,0 +1,1183 @@
+/// One window as it stands: what is shown of it, what its code has set, where it glides to, and its last layout.
+///
+/// In every picture the code writes to it, then `tick` lets its clocks run, then `lay` lays it out, unless it stands as it was.
+namespace map.gui.files
+
+/// The seconds of the picture's clock, and since the last picture.
+@derive(Copy, Eq)
+pub struct Tick { pub time: f32, pub dt: f32 }
+
+/// Windows are moved for all of a picture in the order in which they were made. This number says which came first.
+@derive(Copy, Eq, Hash)
+pub struct Registration { pub at: u64 }
+
+/// A holder that was shown or hidden, for whoever fills it.
+@derive(Copy, Eq)
+pub struct Held { pub path: Spot, pub shown: bool }
+
+@derive(Copy, Eq)
+enum Phase { Drawn, Clocked, Moved }
+
+pub struct Instance {
+    number: u32
+    viewport: [i32; 2]
+    nodes: Vec<Node>
+    windows: Vec<WindowState>
+    bars: Vec<TextBar>
+    /// The objects whose sprites have clocks, and the containers that move or fade.
+    clocked: Vec<u32>
+    registered: Vec<u32>
+    phase: Phase
+    time: f32
+    dt: f32
+    settle: bool
+    ticked: bool
+    written: bool
+    idle_tick: bool
+    /// Whether a part that draws with what was bound before still changes.
+    kept: bool
+    held: Vec<Held>
+    pointed: Option<Pointed>
+    boxes: Vec<Spot>
+    active_known: Option<bool>
+    revision: u64
+    size_cornered_buttons: bool
+    laid: Laying
+}
+/// The last layout, and what it was made of.
+struct Laying {
+    known: bool
+    revision: u64
+    regions: bool
+    stamp: u64
+    flag_stamp: Option<u64>
+    drawn: bool
+    /// Whether a part's shader never comes to rest.
+    runs_on: bool
+    layout: Layout
+    refused: Vec<Refusal>
+}
+priv fn Laying.new() -> Laying { Laying { known: false, revision: 0, regions: false, stamp: 0, flag_stamp: .None, drawn: false, runs_on: false, layout: Layout.new(), refused: [] } }
+
+priv fn seconds(milliseconds: i32) -> f32 { milliseconds.to_f32() / 1000.0f32 }
+/// Puts a place in pixels where the file has one in pixels or in shares.
+priv fn coordinate_pixels(mut own: content.gui.native.Coordinate, to: i32, parent: i32) {
+    if !own.percent { own.value = to } else if parent == 0 { own.value = 0 } else {
+        let share = to.to_f32() * 100.0f32 / parent.to_f32()
+        own.value = content.parser.truncate_f32(if share < 0.0 { (share - 0.5f32).ceil() } else { (share + 0.5f32).floor() })
+    }
+}
+priv fn position_pixels(mut position: content.gui.native.Position, point: [i32; 2], parent: [i32; 2]) {
+    coordinate_pixels(mut position.x, point[0], parent[0])
+    coordinate_pixels(mut position.y, point[1], parent[1])
+}
+priv fn anchored(container: content.gui.native.Container, position: content.gui.native.Position, parent: [i32; 2], size: [i32; 2], path: str, field: str) -> [i32; 2] fails { NoParent } {
+    let at = evaluate_position(position, .Some(parent), path, field)?
+    plus(at, compute_anchor(container.orientation, container.origo, parent, size))
+}
+
+/// Builds a window as the game does. Everything in it is hidden until it is shown.
+pub fn Instance.new<P: Pictures>(given: Given<P>, window: Window, viewport: [i32; 2], mut walk: Walk) -> Instance fails { Unmade } { Instance.within(given, window, viewport, viewport, mut walk)? }
+/// The same inside a room of its own.
+@overflow(wrap)
+pub fn Instance.within<P: Pictures>(given: Given<P>, window: Window, viewport: [i32; 2], room: [i32; 2], mut walk: Walk) -> Instance fails { Unmade } {
+    let instance = Instance {
+        number: window.number, viewport, nodes: Vec.with_capacity(window.objects.len()), windows: [], bars: [], clocked: [], registered: [], phase: .Drawn, time: 0.0, dt: 0.0, settle: false, ticked: false, written: false, idle_tick: false, kept: false
+        held: [], pointed: .None, boxes: [], active_known: .None, revision: 0, size_cornered_buttons: false, laid: Laying.new()
+    }
+    for at in 0..window.objects.len() {
+        let object = window.objects[at]
+        let element: view Element = window.elements[object.element.to_u64()]
+        let node = Node.new(element.hide)
+        if object.built is .None && element.container() is .Some(container) {
+            let outer = room
+            if object.parent != NOTHING {
+                let up = instance.nodes[object.parent.to_u64()].window
+                outer = if up != NOTHING { instance.windows[up.to_u64()].frame.content_size } else { viewport }
+            }
+            node.window = instance.windows.len().to_u32()
+            instance.windows.push(new_window(container, outer, element.path) catch { NoParent { why } => fail Unmade { why } })
+        }
+        instance.nodes.push(node)
+    }
+    walk.begin()
+    for at in 0..window.count { instance.build(Sight.bare(given, window, .Some(viewport)), mut walk, at) }
+    instance.register(window, 0)
+    for at in 0..window.objects.len() { if is_clocked<P>(given.pictures, window, window.objects[at].element, instance.nodes[at]) { instance.clocked.push(at.to_u32()) } }
+    instance.hide_fading(window, 0)
+    instance
+}
+priv fn new_window(container: content.gui.native.Container, outer: [i32; 2], path: str) -> WindowState fails { NoParent } {
+    let frame = container_frame(container, .Some(outer), path)?
+    let show_position = container.show_position
+    position_pixels(mut show_position, anchored(container, container.show_position, outer, frame.size, path, "show_position")?, outer)
+    WindowState {
+        parent: outer, size: container.size, frame, show_position, anchored_position: evaluate_position(container.position, .Some(outer), path, "")?, fade: 0, fade_elapsed: 0.0, opacity: 1.0, current: frame.at, position: frame.at, target: frame.at
+        delta: [0.0, 0.0], elapsed: 0.0, done: true, mode: 0, kind: .None, duration: 0.0, hide_children: false, hide_only: false
+    }
+}
+/// What an element owns besides its children.
+priv fn Instance.build<P: Pictures>(mut instance: Instance, sight: Sight<P>, mut walk: Walk, at: u32) {
+    let index = at.to_u64()
+    let element = sight.element(at)
+    if element.container() is .Some(container) {
+        let named = sight.scroll_bars(at)
+        if named.is_empty() { return }
+        let state = instance.windows[instance.nodes[index].window.to_u64()]
+        let found = try sight.bars_for(mut walk, at, container, state.frame, .None)
+        for own in 0..named.len() {
+            let held: Option<Bar> = if found is .Ok(bars) { .Some(bars[own]) } else { .None }
+            instance.nodes[index].owned.push((named[own].object, held is .Some(bar) && bar.state.shown))
+            let .Some(bar) = held else { continue }
+            let factor: i64 = if sight.element(bar.own.element).extended_scrollbar() is .Some(file) { file.smooth_scrolling } else { 0 }
+            instance.nodes[index].smooth.push(Smooth { vertical: bar.own.vertical, bar: bar.own.object, slider: bar.own.objects[2], element: bar.own.element, state: bar.state, enabled: container.smooth_scrolling, factor, current: 0, notified: .None })
+        }
+        return
+    }
+    let link = sight.window.links[index]
+    if link == NOTHING { return }
+    if element.old_window() is .Some(_) {
+        let object = sight.window.fixed[link.to_u64()].background_object
+        if object != NOTHING { instance.nodes[index].owned.push((object, true)) }
+        return
+    }
+    let plain: view PlainBar = sight.window.plains[link.to_u64()]
+    if element.scrollbar() is .Some(_) {
+        let made = try sight.plain_of(mut walk, link.to_u64())
+        if plain.objects[0] == NOTHING || !(made is .Ok(_)) { return }
+        if made is .Ok(own) { instance.nodes[index].placed = places_of(sight, mut walk, own) }
+        // Icons that have places are shown at once, but not in an old window.
+        let parent = sight.window.objects[index].parent
+        if parent != NOTHING && sight.element(parent).kind is .Window { return }
+        for own in 0u64..2 { if plain.objects[4 + own] != NOTHING && instance.nodes[index].placed[own] { let _ = instance.nodes[plain.objects[4 + own].to_u64()].shown.show() } }
+        return
+    }
+    if plain.object == NOTHING { return }
+    if element.text_box() is .Some(text_box) {
+        let made = try sight.text_bar(mut walk, at, text_box)
+        if made is .Ok(.Some((own, flag, scroll))) {
+            instance.nodes[plain.object.to_u64()].placed = places_of(sight, mut walk, own)
+            instance.nodes[index].bar = instance.bars.len().to_u32()
+            instance.bars.push(TextBar { object: plain.object, flag, state: own.state(), scroll })
+        }
+        return
+    }
+    if element.list_box() is .Some(list) {
+        let made = try sight.list_scrollbar(mut walk, at, list, element.kind is .SmoothListBox)
+        if made is .Ok(.Some(own)) { instance.nodes[plain.object.to_u64()].placed = places_of(sight, mut walk, own) }
+    }
+}
+priv fn places_of<P: Pictures>(sight: Sight<P>, mut walk: Walk, plain: Plain) -> [bool; 2] {
+    let found = try sight.icon_places(mut walk, plain)
+    match found { .Ok(places) => [places[0] is .Some(_), places[1] is .Some(_)], .Err(_) => [false, false] }
+}
+/// Containers that move or fade, those inside before those around them.
+priv fn Instance.register(mut instance: Instance, window: Window, at: u32) {
+    for own in window.inside(at) { instance.register(window, own) }
+    if window.elements[at.to_u64()].container() is .Some(own) && (own.fade != .None || own.show_animation != .None || own.hide_animation != .None) { instance.registered.push(at) }
+}
+priv fn Instance.hide_fading(mut instance: Instance, window: Window, at: u32) {
+    for own in window.inside(at) { instance.hide_fading(window, own) }
+    if window.elements[at.to_u64()].container() is .Some(own) && own.fade != .None { instance.write_opacity(window, at, 0.0, true) }
+}
+/// Whether a sprite's picture changes by itself, or may once the code gives a button another text.
+priv fn is_clocked<P: Pictures>(pictures: P, window: Window, element: u32, node: Node) -> bool {
+    let own: view Element = window.elements[element.to_u64()]
+    if node.made is .None && own.button() is .Some(button) && !(own.kind is .Checkbox) && button.sprite.is_empty() && !button.font.is_empty() { return true }
+    let .Some(sprite) = drawn_sprite(pictures, window, element, node) else { return false }
+    let .Some(info) = pictures.sprite(sprite) else { return false }
+    info.kind is .FrameAnimated { .. } | .CorneredTile { looping: true, rate: .Some(_), .. }
+}
+
+/// Which object an element is. Only the window's own elements have a state: a part of a scrollbar that was borrowed from another window is
+/// reached by the element that built it, `Region.owner`.
+fn Instance.place(instance: Instance, window: Window, spot: Spot) -> u64 {
+    assert instance.number == window.number && spot.window == window.number
+    spot.at.to_u64()
+}
+/// Something changed that the next layout shows.
+priv fn Instance.wrote(mut instance: Instance) {
+    instance.written = true
+    instance.active_known = .None
+    instance.revision += 1
+}
+/// The code has written what stands there already, which changes nothing. But some shaders run on for ever without the window being drawn anew
+/// for them; there any call makes a picture of their new time, as in the Rust app.
+priv fn Instance.wrote_same(mut instance: Instance) { if instance.laid.runs_on { instance.wrote() } }
+
+pub fn Instance.viewport(instance: Instance) -> [i32; 2] { instance.viewport }
+/// Whether the window itself is shown.
+pub fn Instance.drawn(instance: Instance) -> bool { instance.nodes[0].shown.visible }
+pub fn Instance.opacity(instance: Instance) -> f32 { if instance.nodes[0].window == NOTHING { 1.0 } else { instance.windows[instance.nodes[0].window.to_u64()].opacity } }
+pub fn Instance.position(instance: Instance) -> [i32; 2] { if instance.nodes[0].window == NOTHING { [0, 0] } else { instance.windows[instance.nodes[0].window.to_u64()].position } }
+/// Where the window comes to rest.
+pub fn Instance.resting(instance: Instance) -> [i32; 2] { if instance.nodes[0].window == NOTHING { [0, 0] } else { instance.windows[instance.nodes[0].window.to_u64()].target } }
+/// The holders that were shown or hidden since the last time this was asked.
+pub fn Instance.take_held(mut instance: Instance) -> Vec<Held> { std.mem.replace(mut instance.held, []) }
+/// What the code has set on an element.
+pub fn Instance.control_of(instance: Instance, window: Window, spot: Spot) -> Control { instance.nodes[instance.place(window, spot)].control }
+/// How large a container's content is. None for anything else.
+pub fn Instance.content_size(instance: Instance, window: Window, spot: Spot) -> Option<[i32; 2]> {
+    let own = instance.nodes[instance.place(window, spot)].window
+    if own == NOTHING { .None } else { .Some(instance.windows[own.to_u64()].frame.content_size) }
+}
+
+/// Moves a container to a place.
+pub fn Instance.set_position(mut instance: Instance, window: Window, spot: Spot, point: [i32; 2]) { instance.window_position(window, instance.place(window, spot), point) }
+priv fn Instance.window_position(mut instance: Instance, window: Window, at: u64, point: [i32; 2]) {
+    let own = instance.nodes[at].window
+    if own == NOTHING { return }
+    let state = instance.windows[own.to_u64()]
+    // Where the window itself lies is no part of its layout.
+    if at != 0 && state.position != point { instance.revision += 1 }
+    let element: view Element = window.elements[at]
+    instance.windows[own.to_u64()].position = point
+    if element.container() is .Some(container) {
+        let position = container.position
+        position_pixels(mut position, point, state.parent)
+        instance.windows[own.to_u64()].current = evaluate_position(position, .Some(state.parent), element.path, "") catch { NoParent { .. } => point }
+    }
+}
+/// Gives a container another size. What lies in it keeps the room it had.
+@overflow(wrap)
+pub fn Instance.set_size<P: Pictures>(mut instance: Instance, given: Given<P>, window: Window, spot: Spot, size: [i32; 2], mut walk: Walk) fails { Refusals } {
+    instance.wrote()
+    let at = instance.place(window, spot)
+    let element: view Element = window.elements[at]
+    let .Some(container) = element.container() else { fail Refusals.one(refusal(element.path, .MissingInput, "is not a containerWindowType")) }
+    if instance.nodes[at].window == NOTHING { fail Refusals.one(refusal(element.path, .MissingInput, "has no constructed frame")) }
+    let own = instance.nodes[at].window.to_u64()
+    let state = instance.windows[own]
+    let missing = try resized(container, mut state, size, element.path)
+    if missing is .Err(refused) { fail Refusals.one(refusal(element.path, .MissingInput, refused.why.clone())) }
+    let before = instance.windows[own].frame.content_size
+    for child in element.children { if instance.nodes[child.to_u64()].control.layout_parent is .None { instance.nodes[child.to_u64()].control.layout_parent = .Some(before) } }
+    instance.windows[own] = state
+    if container.origo != .UpperLeft { instance.window_position(window, at, plus(state.anchored_position, compute_anchor(container.orientation, container.origo, state.parent, state.frame.size))) }
+    instance.synchronize_scroll(given, window, spot, true, mut walk)?
+}
+@overflow(wrap)
+priv fn resized(container: content.gui.native.Container, mut state: WindowState, size: [i32; 2], path: str) fails { NoParent } {
+    let shown = evaluate_position(state.show_position, .Some(state.parent), path, "")?
+    for axis in 0u64..2 {
+        let to = if state.size.size[axis].from_position { size[axis] + shown[axis] } else { size[axis] }
+        coordinate_pixels(mut state.size.size[axis], to, state.parent[axis])
+    }
+    state.frame = frame_from_extent(container, .Some(state.parent), evaluate_size(state.size, .Some(state.parent), shown, path, "")?, path)?
+    if container.origo != .UpperLeft {
+        let anchor = compute_anchor(container.orientation, container.origo, state.parent, state.frame.size)
+        let show = evaluate_position(container.show_position, .Some(state.parent), path, "")?
+        position_pixels(mut state.show_position, plus(show, anchor), state.parent)
+    }
+}
+
+/// Shows an element. A container that fades or moves in begins to.
+pub fn Instance.show(mut instance: Instance, window: Window, spot: Spot) {
+    instance.wrote()
+    let at = instance.place(window, spot)
+    if window.elements[at].kind is .Window {
+        instance.fixed_show(window, at)
+        return
+    }
+    if instance.nodes[at].window == NOTHING {
+        instance.show_control(window, at)
+        return
+    }
+    if instance.nodes[at].shown.hide { return }
+    instance.begin_show_fade(window, at.to_u32())
+    let moves_in = instance.windows[instance.nodes[at].window.to_u64()].mode == 1
+    if moves_in { return }
+    instance.show_now(window, at)
+    if window.elements[at].container() is .Some(container) && container.show_animation != .None { instance.start_show_movement(window, at) }
+}
+/// Shows an element and all that lies in it, as the game shows a window.
+pub fn Instance.gui_show(mut instance: Instance, window: Window, spot: Spot) {
+    instance.wrote()
+    instance.gui_show_at(window, instance.place(window, spot))
+}
+priv fn Instance.gui_show_at(mut instance: Instance, window: Window, at: u64) {
+    let element: view Element = window.elements[window.objects[at].element.to_u64()]
+    if element.kind is .Window {
+        instance.fixed_show(window, at)
+        return
+    }
+    if instance.nodes[at].window == NOTHING {
+        instance.show_control(window, at)
+        return
+    }
+    if instance.nodes[at].shown.hide { return }
+    instance.begin_show_fade(window, at.to_u32())
+    instance.show_now(window, at)
+    for child in element.children { instance.gui_show_at(window, child.to_u64()) }
+    if instance.windows[instance.nodes[at].window.to_u64()].mode != 1 && element.container() is .Some(container) && container.show_animation != .None { instance.start_show_movement(window, at) }
+}
+/// Hides an element. A container that fades or moves out begins to.
+pub fn Instance.hide(mut instance: Instance, window: Window, spot: Spot) {
+    instance.wrote()
+    instance.hide_at(window, instance.place(window, spot))
+}
+priv fn Instance.hide_at(mut instance: Instance, window: Window, at: u64) {
+    let element: view Element = window.elements[window.objects[at].element.to_u64()]
+    if element.kind is .Window {
+        instance.hide_now(window, at)
+        for child in element.children { instance.hide_at(window, child.to_u64()) }
+        return
+    }
+    if instance.nodes[at].window == NOTHING {
+        instance.nodes[at].shown.visible = false
+        instance.nodes[at].shown.hidden_by_code = true
+        if element.kind is .Grid | .List { instance.held.push(Held { path: element.known, shown: false }) }
+        instance.show_parts(window, at, false)
+        return
+    }
+    let own = instance.nodes[at].window.to_u64()
+    if instance.windows[own].mode == 2 || instance.windows[own].fade == 2 { return }
+    let .Some(container) = element.container() else { return }
+    instance.begin_hide_fade(window, at.to_u32())
+    if instance.windows[own].fade != 2 && container.hide_animation == .None {
+        instance.hide_now(window, at)
+        for child in element.children { instance.hide_at(window, child.to_u64()) }
+        return
+    }
+    if container.hide_animation != .None {
+        instance.windows[own].kind = container.hide_animation
+        instance.windows[own].duration = seconds(container.hide_animation_time)
+        let state = instance.windows[own]
+        let target = anchored(container, container.hide_position, state.parent, state.frame.size, element.path, "hide_position") catch { NoParent { .. } => state.position }
+        instance.retarget(window, at, target, true)
+    }
+}
+/// Sets whether an element stays hidden whatever shows it.
+pub fn Instance.set_hide_flag(mut instance: Instance, window: Window, spot: Spot, hide: bool) {
+    let at = instance.place(window, spot)
+    if instance.nodes[at].shown.hide == hide { return instance.wrote_same() }
+    instance.wrote()
+    instance.nodes[at].shown.hide = hide
+}
+fn Shown.show(mut shown: Shown) -> bool {
+    if shown.hide { return false }
+    shown.visible = true
+    true
+}
+
+priv fn Instance.show_now(mut instance: Instance, window: Window, at: u64) {
+    instance.nodes[at].shown.visible = true
+    for own in 0..instance.nodes[at].owned.len() {
+        let (object, flag) = instance.nodes[at].owned[own]
+        if flag { instance.gui_show_at(window, object.to_u64()) }
+    }
+}
+priv fn Instance.hide_now(mut instance: Instance, window: Window, at: u64) {
+    instance.nodes[at].shown.visible = false
+    for own in 0..instance.nodes[at].owned.len() {
+        let (object, flag) = instance.nodes[at].owned[own]
+        if flag { instance.hide_at(window, object.to_u64()) }
+    }
+}
+priv fn Instance.show_control(mut instance: Instance, window: Window, at: u64) {
+    if !instance.nodes[at].shown.show() { return }
+    let element: view Element = window.elements[window.objects[at].element.to_u64()]
+    if element.kind is .Grid | .List { instance.held.push(Held { path: element.known, shown: true }) }
+    instance.show_parts(window, at, true)
+}
+priv fn Instance.show_part(mut instance: Instance, window: Window, object: u32, show: bool) {
+    if object == NOTHING { return }
+    if show { instance.gui_show_at(window, object.to_u64()) } else { instance.hide_at(window, object.to_u64()) }
+}
+/// Shows or hides what an element is built of.
+priv fn Instance.show_parts(mut instance: Instance, window: Window, at: u64, show: bool) {
+    let object = window.objects[at]
+    let element: view Element = window.elements[object.element.to_u64()]
+    if element.scrollbar() is .Some(_) {
+        // The scrollbar itself, or the element that names it.
+        let owner = if object.built is .Some((own, _)) { own } else { at.to_u32() }
+        let link = window.links[owner.to_u64()]
+        if link == NOTHING { return }
+        let parts = window.plains[link.to_u64()].objects
+        for slot in 0u64..4 { instance.show_part(window, parts[slot], show) }
+        for slot in 0u64..2 { instance.show_part(window, parts[4 + slot], show && instance.nodes[at].placed[slot]) }
+    } else if element.extended_scrollbar() is .Some(_) {
+        if object.built is .None {
+            for part in element.parts { instance.show_part(window, part, show) }
+            return
+        }
+        for own in window.scrolling { for bar in own.bars { if bar.object.to_u64() == at { for part in bar.objects { instance.show_part(window, part, show) } } } }
+    } else if element.kind is .DropDown {
+        instance.show_part(window, element.parts[0], show)
+        if !show { instance.show_part(window, element.parts[1], false) }
+        let header = element.parts[2]
+        if header != NOTHING && (!show || !instance.nodes[header.to_u64()].shown.visible) { instance.show_part(window, header, show) }
+    } else if element.text_box() is .Some(_) {
+        let bar = instance.nodes[at].bar
+        if bar != NOTHING && (!show || !instance.bars[bar.to_u64()].flag) { instance.show_part(window, instance.bars[bar.to_u64()].object, show) }
+    } else if element.list_box() is .Some(_) && !show {
+        let link = window.links[at]
+        if link != NOTHING { instance.show_part(window, window.plains[link.to_u64()].object, false) }
+    }
+}
+priv fn Instance.fixed_show(mut instance: Instance, window: Window, at: u64) {
+    if instance.nodes[at].shown.hide { return }
+    instance.show_now(window, at)
+    for child in window.elements[at].children { instance.gui_show_at(window, child.to_u64()) }
+}
+/// Sets how much is seen of a container, and with `children` of those in it.
+pub fn Instance.set_opacity(mut instance: Instance, window: Window, spot: Spot, value: f32, children: bool) {
+    let at = instance.place(window, spot)
+    instance.wrote()
+    instance.write_opacity(window, at.to_u32(), value, children)
+}
+priv fn Instance.write_opacity(mut instance: Instance, window: Window, at: u32, value: f32, children: bool) {
+    let own = instance.nodes[at.to_u64()].window
+    if own != NOTHING { instance.windows[own.to_u64()].opacity = value }
+    if children { for child in window.elements[at.to_u64()].children { if instance.nodes[child.to_u64()].window != NOTHING { instance.write_opacity(window, child, value, true) } } }
+}
+priv fn Instance.begin_show_fade(mut instance: Instance, window: Window, at: u32) {
+    let index = at.to_u64()
+    let element: view Element = window.elements[index]
+    let own = instance.nodes[index].window
+    if own != NOTHING && element.container() is .Some(container) && container.fade != .None && (!instance.nodes[index].shown.visible || instance.windows[own.to_u64()].fade != 1) {
+        instance.windows[own.to_u64()].fade = 1
+        instance.write_opacity(window, at, 0.0, true)
+    }
+    for child in element.children { if instance.nodes[child.to_u64()].window != NOTHING { instance.begin_show_fade(window, child) } }
+}
+priv fn Instance.begin_hide_fade(mut instance: Instance, window: Window, at: u32) {
+    let index = at.to_u64()
+    let element: view Element = window.elements[index]
+    let own = instance.nodes[index].window
+    if own != NOTHING && element.container() is .Some(container) && container.fade != .None && instance.windows[own.to_u64()].opacity > 0.0 && instance.nodes[index].shown.visible {
+        instance.windows[own.to_u64()].fade = 2
+        return
+    }
+    for child in element.children { if instance.nodes[child.to_u64()].window != NOTHING { instance.begin_hide_fade(window, child) } }
+}
+priv fn Instance.start_show_movement(mut instance: Instance, window: Window, at: u64) {
+    let element: view Element = window.elements[at]
+    let .Some(container) = element.container() else { return }
+    let own = instance.nodes[at].window.to_u64()
+    instance.windows[own].kind = container.show_animation
+    instance.windows[own].duration = seconds(container.show_animation_time)
+    let state = instance.windows[own]
+    let target = anchored(container, container.show_position, state.parent, state.frame.size, element.path, "show_position") catch { NoParent { .. } => state.position }
+    instance.retarget(window, at, target, false)
+}
+@overflow(wrap)
+priv fn Instance.retarget(mut instance: Instance, window: Window, at: u64, target: [i32; 2], hides: bool) {
+    let element: view Element = window.elements[at]
+    let own = instance.nodes[at].window.to_u64()
+    if element.container() is .Some(container) && !container.moveable {
+        let old = instance.windows[own].target
+        instance.window_position(window, at, old)
+    }
+    instance.windows[own].hide_children = hides
+    instance.windows[own].hide_only = false
+    instance.windows[own].target = target
+    instance.windows[own].elapsed = 0.0
+    let current = instance.windows[own].current
+    if current == target {
+        instance.windows[own].done = true
+        instance.windows[own].mode = 0
+        if instance.nodes[at].shown.visible && hides {
+            instance.hide_now(window, at)
+            for child in element.children { instance.hide_at(window, child.to_u64()) }
+        }
+        return
+    }
+    instance.windows[own].done = false
+    instance.windows[own].mode = if hides { 2 } else { 1 }
+    instance.windows[own].delta = [(target[0] - current[0]).to_f32(), (target[1] - current[1]).to_f32()]
+}
+
+/// Changes what the code has set on an element: `instance.control(window, spot, { mut own => own.offset = .Some([2, 0]) })`.
+pub fn Instance.control(mut instance: Instance, window: Window, spot: Spot, change: (mut Control) -> ()) {
+    let at = instance.place(window, spot)
+    let before = instance.nodes[at].control
+    let own = before
+    change(mut own)
+    // A call since the last tick counts for more than what is set beside it.
+    if instance.nodes[at].frame_settled { own.frame = before.frame }
+    if instance.nodes[at].progress_settled { own.progress_float = before.progress_float }
+    if own == before { return instance.wrote_same() }
+    instance.wrote()
+    instance.nodes[at].control = own
+}
+/// Puts another sprite in the place of an element's own. A name that the game does not know changes nothing.
+pub fn Instance.set_sprite<P: Pictures>(mut instance: Instance, given: Given<P>, window: Window, spot: Spot, name: [u8], setter: SpriteSetter) {
+    let at = instance.place(window, spot)
+    let element: view Element = window.elements[at]
+    let current: [u8] = if instance.nodes[at].made_view() is .Some(made) { made.name } else if element.own_sprite() is .Some(_) { element.sprite_name() } else { [] }
+    if current == name { return }
+    instance.wrote()
+    instance.nodes[at].called = true
+    let own = given.named(name)
+    let known = own.session || own.id is .Some(id) && Pictures.sprite<P>(given.pictures, id) is .Some(_)
+    if !known { return }
+    let count = instance.nodes[at].count + 1
+    instance.nodes[at].made = .Some(Made { name: name.to_vec(), own, setter, made: count })
+    instance.nodes[at].count = count
+    instance.nodes[at].replaced = true
+    instance.nodes[at].framed = false
+    instance.nodes[at].control.frame = .None
+    instance.nodes[at].control.progress_float = .None
+    instance.nodes[at].frame_settled = true
+    instance.nodes[at].progress_settled = true
+}
+/// Whether the game knows a sprite of this name.
+pub fn sprite_resolves<P: Pictures>(given: Given<P>, name: [u8]) -> bool {
+    let own = given.named(name)
+    own.session || own.id is .Some(id) && Pictures.sprite<P>(given.pictures, id) is .Some(_)
+}
+pub fn Instance.set_frame(mut instance: Instance, window: Window, spot: Spot, frame: i32) {
+    let at = instance.place(window, spot)
+    let node: view Node = instance.nodes[at]
+    if !node.called && node.control.frame == .Some(frame) && node.control.progress_float is .None && node.runtime.clock is .None { return instance.wrote_same() }
+    instance.wrote()
+    instance.nodes[at].called = true
+    instance.nodes[at].framed = true
+    instance.nodes[at].control.frame = .Some(frame)
+    instance.nodes[at].control.progress_float = .None
+    instance.nodes[at].frame_settled = true
+    instance.nodes[at].progress_settled = true
+}
+pub fn Instance.set_progress_float_value(mut instance: Instance, window: Window, spot: Spot, value: i32) {
+    let at = instance.place(window, spot)
+    if !instance.nodes[at].called && instance.nodes[at].control.progress_float == .Some(value) { return instance.wrote_same() }
+    instance.wrote()
+    instance.nodes[at].called = true
+    instance.nodes[at].control.progress_float = .Some(value)
+    instance.nodes[at].progress_settled = true
+}
+/// Gives an element a text. One whose lines need more room than its box has shows its scrollbar.
+pub fn Instance.set_text<P: Pictures>(mut instance: Instance, given: Given<P>, window: Window, spot: Spot, text: str, mut walk: Walk) {
+    let at = instance.place(window, spot)
+    if instance.nodes[at].text_view() is .Some(held) && held == text { return instance.wrote_same() }
+    instance.wrote()
+    instance.nodes[at].text = .Some(text.clone())
+    let bar = instance.nodes[at].bar
+    if bar == NOTHING { return }
+    let .Some(text_box) = window.elements[at].text_box() else { return }
+    let held = instance.bars[bar.to_u64()].state
+    let flag = instance.bars[bar.to_u64()].flag
+    let refreshed: Refreshed = .Unchanged
+    walk.begin()
+    {
+        let sight: Sight<P> = Sight { nodes: instance.nodes[at..at + 1], first: at.to_u32(), ..Sight.bare(given, window, .Some(instance.viewport)) }
+        let made = try sight.text_bar(mut walk, at.to_u32(), text_box)
+        if made is .Ok(.Some((own, _, _))) {
+            let plain = own
+            plain.restore(held)
+            let now = flag
+            let told = try sight.text_refresh(mut walk, at.to_u32(), text_box, mut plain, mut now, .Some(text))
+            if told is .Ok(what) {
+                refreshed = what
+                held = plain.state()
+                flag = now
+            }
+        }
+    }
+    instance.bars[bar.to_u64()].state = held
+    instance.bars[bar.to_u64()].flag = flag
+    let object = instance.bars[bar.to_u64()].object.to_u64()
+    match refreshed {
+        .Above { flagged } => if flagged || instance.nodes[object].shown.visible { instance.gui_show_at(window, object) }
+        .AtMost => instance.hide_at(window, object)
+        .Unchanged => {}
+    }
+}
+/// Gives an element its file's text again.
+pub fn Instance.clear_text(mut instance: Instance, window: Window, spot: Spot) {
+    let at = instance.place(window, spot)
+    if instance.nodes[at].text is .None || instance.nodes[at].bar != NOTHING { return instance.wrote_same() }
+    instance.wrote()
+    instance.nodes[at].text = .None
+}
+
+/// Lets a text box's scrollbar go through as many steps as there are lines.
+@overflow(wrap)
+pub fn Instance.set_text_scroll_lines<P: Pictures>(mut instance: Instance, given: Given<P>, window: Window, spot: Spot, lines: u64, mut walk: Walk) fails { Refusals } {
+    instance.wrote()
+    if lines == 0 { return }
+    let (at, own) = instance.text_plain(given, window, spot, mut walk)?
+    let plain = own
+    let range = plain.range
+    let span = range.high - range.low
+    let step = if span == std.i64.MAX || span == std.i64.MIN || span == std.i64.MIN + 1 { 0xffff_ffff } else { wrapping_div_i64(span * 100_000, lines.to_i64() * 100_000) }
+    plain.set_range(Range.new(range.low, range.high, step))
+    instance.bars[at].state = plain.state()
+}
+/// One step of a text box's scrollbar, or one turn of the wheel over it.
+pub fn Instance.scroll_text<P: Pictures>(mut instance: Instance, given: Given<P>, window: Window, spot: Spot, direction: i32, wheel: bool, mut walk: Walk) fails { Refusals } {
+    instance.wrote()
+    let (at, own) = instance.text_plain(given, window, spot, mut walk)?
+    let plain = own
+    plain.input(direction, wheel)
+    let value = min_f32(max_f32(plain.value, 0.0), pixels(plain.range.high))
+    plain.set_value(fixed_point(value))
+    instance.bars[at].state = plain.state()
+    instance.bars[at].scroll = -value
+}
+priv fn Instance.text_plain<P: Pictures>(instance: Instance, given: Given<P>, window: Window, spot: Spot, mut walk: Walk) -> (u64, Plain) fails { Refusals } {
+    let at = instance.place(window, spot)
+    let element: view Element = window.elements[at]
+    let bar = instance.nodes[at].bar
+    let .Some(text_box) = element.text_box() else { fail Refusals.one(refusal(element.path, .MissingInput, "has no constructed text scrollbar")) }
+    if bar == NOTHING { fail Refusals.one(refusal(element.path, .MissingInput, "has no constructed text scrollbar")) }
+    walk.begin()
+    let made = try Sight.bare(given, window, .Some(instance.viewport)).text_bar(mut walk, at.to_u32(), text_box)
+    match made {
+        .Ok(.Some((own, _, _))) => {
+            let plain = own
+            plain.restore(instance.bars[bar.to_u64()].state)
+            (bar.to_u64(), plain)
+        }
+        .Ok(.None) => fail Refusals.one(refusal(element.path, .MissingInput, "has no text scrollbar template"))
+        .Err(refused) => fail Refusals.one(refused.clone())
+    }
+}
+
+/// Lays windows into a grid of this window, and keeps how far the grid has grown. `holder` is the grid's own in the last layout.
+pub fn Instance.finalize_grid(mut instance: Instance, window: Window, holder: Holder, items: [GridItem]) -> GridLayout fails { Refusals } {
+    let at = instance.place(window, holder.path)
+    let element: view Element = window.elements[at]
+    let .Some(grid) = element.grid() else { fail Refusals.one(refusal(element.path, .Reader, "is not a gridBoxType")) }
+    let made = try grid_layout(grid, holder.content, items, instance.nodes[at].control.position, element.path)
+    instance.keep_grid(at, move made, element.path)?
+}
+/// The same for windows whose places in the grid are known.
+pub fn Instance.finalize_grid_resolved(mut instance: Instance, window: Window, holder: Holder, items: [([i32; 2], [i32; 2])]) -> GridLayout fails { Refusals } {
+    let at = instance.place(window, holder.path)
+    let element: view Element = window.elements[at]
+    let .Some(grid) = element.grid() else { fail Refusals.one(refusal(element.path, .Reader, "is not a gridBoxType")) }
+    let made = try grid_layout_resolved(grid, holder.content, items, instance.nodes[at].control.position, element.path)
+    instance.keep_grid(at, move made, element.path)?
+}
+@overflow(wrap)
+priv fn Instance.keep_grid(mut instance: Instance, at: u64, move made: Result<GridLayout, NoParent>, path: str) -> GridLayout fails { Refusals } {
+    match move made {
+        .Err(missing) => fail Refusals.one(refusal(path, .NoParent, missing.why))
+        .Ok(own) => {
+            let bounds = GridBounds { adjust: [own.relaid[0] - own.origin[0], own.relaid[1] - own.origin[1]], extent: own.extent }
+            if instance.nodes[at].grid != .Some(bounds) {
+                instance.wrote()
+                instance.nodes[at].grid = .Some(bounds)
+            } else { instance.wrote_same() }
+            own
+        }
+    }
+}
+
+/// Fits a container's scrollbars to what lies in it now; with `hidden` also to what is hidden.
+pub fn Instance.synchronize_scroll<P: Pictures>(mut instance: Instance, given: Given<P>, window: Window, spot: Spot, hidden: bool, mut walk: Walk) fails { Refusals } {
+    instance.wrote()
+    let at = instance.place(window, spot)
+    let element: view Element = window.elements[at]
+    let .Some(container) = element.container() else { fail Refusals.one(refusal(element.path, .MissingInput, "is not a containerWindowType")) }
+    if instance.nodes[at].window == NOTHING { fail Refusals.one(refusal(element.path, .MissingInput, "has no constructed frame")) }
+    walk.begin()
+    let found = try instance.sight(given, window, false).bars_for(mut walk, at.to_u32(), container, instance.windows[instance.nodes[at].window.to_u64()].frame, .Some(hidden))
+    let bars: Vec<Bar> = []
+    match found { .Ok(own) => { for bar in own { bars.push(bar) } }, .Err(refused) => fail Refusals.one(refused.clone()) }
+    for fact in bars {
+        let .Some(index) = instance.nodes[at].smooth.find_index({ own => own.vertical == fact.own.vertical }) else { fail Refusals.one(refusal(element.path, .MissingInput, no_scrollbar(fact.own.vertical))) }
+        let bar = instance.nodes[at].smooth[index]
+        let was_shown = bar.state.shown
+        bar.state.shown = fact.state.shown
+        bar.enabled = container.smooth_scrolling
+        if fact.state.shown {
+            let previous = fixed_point(pixels(bar.state.value))
+            bar.state.range = fact.state.range
+            bar.state.value = fact.state.range.clamp(bar.state.value)
+            if fact.own.vertical && window.elements[bar.element.to_u64()].extended_scrollbar() is .Some(file) { bar.set_target(file, std.num.min(previous, fact.state.range.high), true) }
+        } else if was_shown { bar.notified = .Some(0) }
+        instance.nodes[at].smooth[index] = bar
+        for own in mut instance.nodes[at].owned { if own.0 == bar.bar { own.1 = fact.state.shown } }
+        if fact.state.shown { if instance.nodes[at].shown.visible { instance.gui_show_at(window, bar.bar.to_u64()) } } else if was_shown { instance.hide_at(window, bar.bar.to_u64()) }
+    }
+}
+priv fn no_scrollbar(vertical: bool) -> str { "has no constructed ${if vertical { "vertical" } else { "horizontal" }} scrollbar" }
+
+fn Smooth.set_target(mut own: Smooth, bar: content.gui.native.ExtendedScrollbar, value: i64, notify: bool) {
+    own.state.value = own.state.range.snap(value)
+    own.state.track_frame = track_frame(bar, own.state.range, own.state.value)
+    if notify { own.notified = .Some(scroll_pixels(if own.enabled { own.current } else { own.state.value })) }
+}
+/// Glides a little nearer to where it was sent.
+@overflow(wrap)
+priv fn Smooth.update(mut own: Smooth, slider: bool) {
+    if own.current == own.state.value { return }
+    let distance = own.state.value - own.current
+    own.current = if (if distance < 0 { 0 - distance } else { distance }) <= 10_000 || !slider { own.state.value } else { own.current + distance * own.factor / 100_000 }
+    own.notified = .Some(scroll_pixels(own.current))
+}
+priv fn Instance.scrollbar(instance: Instance, window: Window, spot: Spot, vertical: bool) -> (u64, u64) fails { Refusals } {
+    let at = instance.place(window, spot)
+    let .Some(index) = instance.nodes[at].smooth.find_index({ own => own.vertical == vertical }) else { fail Refusals.one(refusal(window.elements[at].path, .MissingInput, no_scrollbar(vertical))) }
+    (at, index)
+}
+/// One step of a container's scrollbar: 1 down, -1 up.
+@overflow(wrap)
+pub fn Instance.step_scroll(mut instance: Instance, window: Window, spot: Spot, vertical: bool, direction: i32) fails { Refusals } {
+    instance.wrote()
+    if direction != 1 && direction != -1 { fail Refusals.one(refusal(window.element(spot).path, .MissingInput, "scroll step direction $direction is not -1 or 1")) }
+    let (at, index) = instance.scrollbar(window, spot, vertical)?
+    let bar = instance.nodes[at].smooth[index]
+    let .Some(file) = window.elements[bar.element.to_u64()].extended_scrollbar() else { return }
+    let from = fixed_point(pixels(if bar.enabled { bar.current } else { bar.state.value }))
+    bar.set_target(file, if direction > 0 { from + bar.state.range.step } else { from - bar.state.range.step }, true)
+    instance.nodes[at].smooth[index] = bar
+}
+/// Turns of the wheel over a container.
+pub fn Instance.wheel_scroll(mut instance: Instance, window: Window, spot: Spot, vertical: bool, delta: i32) fails { Refusals } {
+    instance.wrote()
+    let element: view Element = window.element(spot)
+    let .Some(container) = element.container() else { fail Refusals.one(refusal(element.path, .MissingInput, "is not a containerWindowType")) }
+    let (at, index) = instance.scrollbar(window, spot, vertical)?
+    let bar = instance.nodes[at].smooth[index]
+    if !bar.state.shown { return }
+    let to = content.parser.truncate_f32(delta.to_f32() * container.scroll_wheel_factor + (pixels(bar.state.value) + 0.5f32))
+    let _ = instance.send_to(window, at, index, to)
+}
+/// Where a container's scrollbar can go and where it stands, in pixels. None if it is not shown.
+pub fn Instance.scroll_range(instance: Instance, window: Window, spot: Spot, vertical: bool) -> Option<([i32; 2], i32)> fails { Refusals } {
+    let (at, index) = instance.scrollbar(window, spot, vertical)?
+    let state = instance.nodes[at].smooth[index].state
+    if state.shown { .Some(([(state.range.low / 100_000).to_i32(), (state.range.high / 100_000).to_i32()], (state.value / 100_000).to_i32())) } else { .None }
+}
+/// Sends a container's content to a place at once. Answers where it stands then, or none if the scrollbar is not shown.
+pub fn Instance.scroll_to(mut instance: Instance, window: Window, spot: Spot, vertical: bool, to: i32) -> Option<i32> fails { Refusals } {
+    instance.wrote()
+    let (at, index) = instance.scrollbar(window, spot, vertical)?
+    if !instance.nodes[at].smooth[index].state.shown { return .None }
+    .Some(instance.send_to(window, at, index, to))
+}
+priv fn Instance.send_to(mut instance: Instance, window: Window, at: u64, index: u64, to: i32) -> i32 {
+    let bar = instance.nodes[at].smooth[index]
+    let clamped = bar.state.range.clamp(to.to_i64() * 100_000)
+    if window.elements[bar.element.to_u64()].extended_scrollbar() is .Some(file) { bar.set_target(file, clamped, false) }
+    let offset = (clamped / 100_000).to_i32()
+    bar.notified = .Some(offset)
+    instance.nodes[at].smooth[index] = bar
+    offset
+}
+
+/// Tells what the last picture showed under the pointer, by the spots that its layout named: of elements with the same path that is the first.
+pub fn Instance.point(mut instance: Instance, pointed: Option<Pointed>, boxes: [Spot]) {
+    if instance.pointed == pointed && instance.boxes.view_of() == boxes { return instance.wrote_same() }
+    instance.wrote()
+    instance.pointed = pointed
+    instance.boxes.clear()
+    for own in boxes { instance.boxes.push(own) }
+}
+/// Buttons that have a size of their own stretch their cornered tiles to it.
+pub fn Instance.set_size_cornered_buttons(mut instance: Instance, enabled: bool) {
+    if instance.size_cornered_buttons == enabled { return }
+    instance.size_cornered_buttons = enabled
+    instance.revision += 1
+}
+/// Lets every movement and every fade end with the next tick.
+pub fn Instance.settle_transitions(mut instance: Instance) { instance.settle = true }
+
+fn Instance.sight<P: Pictures>(instance: Instance, given: Given<P>, window: Window, skip: bool) -> Sight<P> from { instance, given, window } {
+    Sight {
+        interface: given.interface, pictures: given.pictures, window, nodes: instance.nodes, first: 0, windows: instance.windows, bars: instance.bars, pointed: instance.pointed, boxes: instance.boxes, viewport: .Some(instance.viewport), time: instance.time
+        regions: false, size_cornered_buttons: instance.size_cornered_buttons, skip, flags: false, pointer: .None
+    }
+}
+
+/// Lets a window's clocks run up to this picture: first those of its sprites, then its movements, then those of its shaders.
+pub fn Instance.tick<P: Pictures>(mut instance: Instance, given: Given<P>, window: Window, tick: Tick, mut walk: Walk) needs { sys.maths.C, sys.maths.C64 } {
+    instance.tick_clocks(given, window, tick)
+    instance.tick_transitions(window)
+    instance.tick_draws(given, window, mut walk)
+}
+pub fn Instance.tick_clocks<P: Pictures>(mut instance: Instance, given: Given<P>, window: Window, tick: Tick) {
+    assert instance.number == window.number
+    instance.idle_tick = instance.idle(window)
+    // What rests goes on resting while the clock runs forward, so nobody has to look at its elements again in every picture.
+    instance.active_known = if instance.idle_tick && tick.time >= instance.time { .Some(false) } else { .None }
+    instance.time = tick.time
+    instance.dt = tick.dt
+    instance.phase = .Clocked
+    if instance.idle_tick { return }
+    instance.revision += 1
+    for at in 0..window.count.to_u64() {
+        if !instance.nodes[at].called { continue }
+        let framed = instance.nodes[at].framed
+        let replaced = instance.nodes[at].replaced
+        instance.nodes[at].called = false
+        instance.nodes[at].framed = false
+        instance.nodes[at].replaced = false
+        instance.nodes[at].frame_settled = false
+        instance.nodes[at].progress_settled = false
+        if framed { instance.stop_frame(at) }
+        if replaced {
+            instance.nodes[at].runtime = Runtime.new(.None, 0)
+            let clocked = is_clocked<P>(given.pictures, window, window.objects[at].element, instance.nodes[at])
+            if !clocked { instance.clocked.retain({ own => own.to_u64() != at }) } else if !instance.clocked.contains(at.to_u32()) { instance.clocked.push(at.to_u32()) }
+        }
+    }
+    for at in 0..window.count.to_u64() {
+        for index in 0..instance.nodes[at].smooth.len() {
+            let smooth = instance.nodes[at].smooth[index]
+            if !smooth.enabled || smooth.slider == NOTHING || !instance.nodes[smooth.bar.to_u64()].shown.visible { continue }
+            smooth.update(instance.nodes[smooth.slider.to_u64()].shown.visible)
+            instance.nodes[at].smooth[index] = smooth
+        }
+    }
+    for index in 0..instance.clocked.len() { instance.run_clock(given, window, instance.clocked[index].to_u64(), tick.dt) }
+}
+/// A frame that the code has set stands until the animation writes the next.
+priv fn Instance.stop_frame(mut instance: Instance, at: u64) {
+    if instance.nodes[at].runtime.clock is .Some(clock) { instance.nodes[at].runtime.clock = .Some(FrameClock { frame: .None, ..clock }) }
+}
+/// The clocks of an object's sprite are kept, and new ones if it is another sprite now.
+priv fn Instance.keep_runtime(mut instance: Instance, at: u64, sprite: SpriteId) {
+    let made = instance.nodes[at].made_count()
+    if instance.nodes[at].runtime.sprite != .Some(sprite) || instance.nodes[at].runtime.made != made { instance.nodes[at].runtime = Runtime.new(.Some(sprite), made) }
+}
+priv fn Instance.run_clock<P: Pictures>(mut instance: Instance, given: Given<P>, window: Window, at: u64, dt: f32) {
+    let shown = instance.is_drawable_shown(window, at)
+    let .Some(sprite) = drawn_sprite<P>(given.pictures, window, window.objects[at].element, instance.nodes[at]) else {
+        instance.nodes[at].runtime = Runtime.new(.None, 0)
+        return
+    }
+    let .Some(info) = Pictures.sprite<P>(given.pictures, sprite) else { return }
+    instance.keep_runtime(at, sprite)
+    if info.kind is .FrameAnimated { .. } {
+        let clock = instance.nodes[at].runtime.clock ?? FrameClock { elapsed: 0.0, playing: false, frame: .None }
+        instance.nodes[at].runtime.clock_kind = info.kind
+        if shown && instance.nodes[at].runtime.hang is .None { instance.nodes[at].runtime.hang = clock.update(info.kind, info.frames, dt) }
+        instance.nodes[at].runtime.clock = .Some(clock)
+    } else { instance.nodes[at].runtime.clock = .None }
+    if info.kind is .CorneredTile { looping: true, rate: .Some(rate), .. } {
+        let phase = instance.nodes[at].runtime.pulse ?? 0.0
+        if shown && instance.nodes[at].runtime.hang is .None { instance.nodes[at].runtime.hang = pulse_update(mut phase, rate, dt) }
+        instance.nodes[at].runtime.pulse = .Some(phase)
+    } else { instance.nodes[at].runtime.pulse = .None }
+}
+pub fn Instance.tick_transitions(mut instance: Instance, window: Window) needs { sys.maths.C, sys.maths.C64 } {
+    let settle = std.mem.replace(mut instance.settle, false)
+    assert instance.phase == .Clocked
+    instance.phase = .Moved
+    let still = true
+    for at in instance.registered {
+        let own = instance.windows[instance.nodes[at.to_u64()].window.to_u64()]
+        if own.fade != 0 || !own.done || own.mode != 0 { still = false }
+    }
+    if still { return }
+    instance.active_known = .None
+    instance.revision += 1
+    let dt = if settle { std.f32.INFINITY } else { instance.dt }
+    for index in 0..instance.registered.len() {
+        let at = instance.registered[instance.registered.len() - 1 - index].to_u64()
+        instance.update_fade(window, at, dt)
+        instance.update_movement(window, at, dt)
+        if settle { instance.update_movement(window, at, dt) }
+    }
+}
+priv fn Instance.hide_all(mut instance: Instance, window: Window, at: u64) {
+    instance.hide_now(window, at)
+    for child in window.elements[at].children { instance.hide_at(window, child.to_u64()) }
+}
+priv fn Instance.update_fade(mut instance: Instance, window: Window, at: u64, passed: f32) {
+    let .Some(container) = window.elements[at].container() else { return }
+    let own = instance.nodes[at].window.to_u64()
+    let state = instance.windows[own]
+    if state.fade == 0 || container.fade == .None || container.fade_time <= 0 { return }
+    let dt = max_f32(passed, 0.001f32)
+    let delay = seconds(container.fade_delay)
+    if (state.opacity == 0.0 || state.opacity == 1.0) && state.fade_elapsed > delay { state.fade_elapsed = dt } else { state.fade_elapsed += dt }
+    instance.windows[own].fade_elapsed = state.fade_elapsed
+    let progress = max_f32(state.fade_elapsed - delay, 0.0) / seconds(container.fade_time)
+    let step: f32 = match container.fade { .Accelerated => 5.0f32 * progress, .Decelerated => 4.0f32 * progress + 1.0f32, .Smoothstep | .Linear => progress, .None => 0.0 }
+    let opacity = if state.fade == 1 { min_f32(state.opacity + step, 1.0) } else { max_f32(state.opacity - step, 0.0) }
+    instance.write_opacity(window, at.to_u32(), opacity, true)
+    if !(state.fade_elapsed > delay) { return }
+    if opacity == 1.0 { instance.windows[own].fade = 0 } else if opacity == 0.0 {
+        instance.windows[own].fade = 0
+        instance.hide_all(window, at)
+    }
+}
+priv fn smoothstep(x: f32) -> f32 {
+    let c = clamp_f32(x, 0.0, 1.0)
+    (3.0f32 - (c + c)) * (c * c)
+}
+@overflow(wrap)
+priv fn Instance.update_movement(mut instance: Instance, window: Window, at: u64, dt: f32) needs { sys.maths.C, sys.maths.C64 } {
+    let own = instance.nodes[at].window.to_u64()
+    let state = instance.windows[own]
+    if state.done {
+        instance.windows[own].mode = 0
+        if state.mode == 2 && instance.nodes[at].shown.visible { if state.hide_children { instance.hide_all(window, at) } else if state.hide_only { instance.hide_now(window, at) } }
+        return
+    }
+    let elapsed = state.elapsed + dt
+    instance.windows[own].elapsed = elapsed
+    if elapsed > state.duration || state.kind == .None {
+        instance.windows[own].done = true
+        instance.window_position(window, at, state.target)
+        return
+    }
+    let u = elapsed / state.duration
+    let eased: f32 = match state.kind {
+        .Accelerated => sys.maths.C64.pow((u * 5.0f32 * 0.2f32).to_f64(), 4.0).to_f32()
+        .Decelerated => (1.0f32 - sys.maths.C.pow(u * 4.0f32 + 1.0f32, -2.0f32)) * (1.0f32 / (1.0f32 - sys.maths.C.pow(5.0f32, -2.0f32)))
+        .Smoothstep => smoothstep(smoothstep(u))
+        _ => u
+    }
+    instance.window_position(window, at, [state.target[0] - content.parser.truncate_f32((1.0f32 - eased) * state.delta[0]), state.target[1] - content.parser.truncate_f32((1.0f32 - eased) * state.delta[1])])
+}
+
+/// Whether an object's sprite is on the screen: its own state counts for elements, that of what holds it for the rest.
+priv fn Instance.is_drawable_shown(instance: Instance, window: Window, at: u64) -> bool {
+    let object = window.objects[at]
+    if !object.child && !object.part && object.parent != NOTHING { instance.nodes[object.parent.to_u64()].shown.visible } else { instance.nodes[at].shown.visible }
+}
+/// Whether an object and all around it are shown.
+priv fn Instance.reaches(instance: Instance, window: Window, at: u64) -> bool {
+    let object = window.objects[at]
+    let own = !(object.child || object.part) || instance.nodes[at].shown.visible
+    if object.parent == NOTHING { return own }
+    let up = object.parent.to_u64()
+    let holder = window.objects[up]
+    if object.built is .Some((owner, .Part(slot))) && slot >= 4 && owner == object.parent && holder.built is .None && window.elements[holder.element.to_u64()].kind is .Scrollbar {
+        // The icons of a scrollbar's limits are drawn even where the file hides the scrollbar.
+        let shown = instance.nodes[up].shown
+        let drawn = shown.visible || window.elements[holder.element.to_u64()].hide && !shown.hidden_by_code
+        return own && drawn && (holder.parent == NOTHING || instance.reaches(window, holder.parent.to_u64()))
+    }
+    own && instance.reaches(window, up)
+}
+
+pub fn Instance.tick_draws<P: Pictures>(mut instance: Instance, given: Given<P>, window: Window, mut walk: Walk) {
+    assert instance.phase == .Moved
+    instance.phase = .Drawn
+    if instance.idle_tick && !instance.written { return }
+    instance.active_known = .None
+    instance.revision += 1
+    instance.ticked = true
+    instance.written = false
+    instance.kept = false
+    if !instance.nodes[0].shown.visible && window.objects.len() == window.count.to_u64() { return }
+    let keeps = false
+    for at in 0..window.objects.len() { if instance.reaches(window, at) && instance.run_shader(given, window, at) { keeps = true } }
+    if keeps { instance.kept = instance.kept_changes(given, window, mut walk) }
+}
+/// Notes in which state a sprite's shader is drawn, and sets its animations off. Answers whether it draws with whatever was drawn before.
+priv fn Instance.run_shader<P: Pictures>(mut instance: Instance, given: Given<P>, window: Window, at: u64) -> bool {
+    let object = window.objects[at]
+    let state = shader_state(object, window.elements[object.element.to_u64()], instance.nodes[at], instance.pointed, instance.boxes)
+    let .Some(sprite) = drawn_sprite<P>(given.pictures, window, object.element, instance.nodes[at]) else { return instance.keeps_before(at) }
+    let .Some(info) = Pictures.sprite<P>(given.pictures, sprite) else { return false }
+    let settles: Settles = .Program(.Some(shade.Settling.NOW))
+    if info.effect is .Ok(effect) { settles = if !info.has_shader() { .Previous } else { Pictures.settles<P>(given.pictures, effect, match state { 2 => .Down, 3 => .Over, 4 => .Disable, _ => .Up }) } }
+    instance.keep_runtime(at, sprite)
+    let first = instance.nodes[at].runtime.first_draw ?? instance.time
+    instance.nodes[at].runtime.first_draw = .Some(first)
+    let since = if instance.nodes[at].runtime.effect is .Some(own) && own.state == state { own.at } else { instance.time }
+    instance.nodes[at].runtime.effect = .Some(StateEffect { state, at: since, settles })
+    let records: [AnimationRecord] = if info.animated { Pictures.animations<P>(given.pictures, sprite) } else { [] }
+    while instance.nodes[at].runtime.triggers.len() < records.len() { instance.nodes[at].runtime.triggers.push((-1.0, 0)) }
+    instance.nodes[at].runtime.triggers.truncate(records.len())
+    let t = instance.time - first
+    for index in 0..records.len() {
+        let trigger = records[index].data.trigger_frames
+        if trigger == 0 { continue }
+        let (start, last) = instance.nodes[at].runtime.triggers[index]
+        let sets_off = (1u32 << (state & 31)) & trigger != 0 && last != state && !(state == 3 && last == 2)
+        instance.nodes[at].runtime.triggers[index] = (if sets_off { t } else { start }, state)
+    }
+    settles is .Previous
+}
+/// The same of an object that draws nothing now, by what it drew last.
+priv fn Instance.keeps_before(instance: Instance, at: u64) -> bool { instance.nodes[at].runtime.effect is .Some(effect) && effect.settles is .Previous }
+/// Whether a part that draws with what was bound before it changes, because that still does.
+priv fn Instance.kept_changes<P: Pictures>(instance: Instance, given: Given<P>, window: Window, mut walk: Walk) -> bool {
+    let laid = try instance.lay_into(given, window, mut walk, false, .None)
+    match laid { .Ok(drawn) => if !drawn { return false }, .Err(_) => return true }
+    // What the last program does that was bound: nothing known, that it settles, or that it never does.
+    let bound: Option<Option<shade.Settling>> = .None
+    for index in 0..walk.out.parts.len() {
+        let shading = walk.out.parts[index].shading
+        for holder in walk.out.holders { if holder.before.to_u64() == index { bound = .None } }
+        let settles: Settles = if shading.effect is .Some(effect) { Pictures.settles<P>(given.pictures, effect, shading.technique) } else { .Previous }
+        match settles {
+            .Program(own) => { bound = .Some(own) }
+            .Refused => { bound = .Some(.Some(shade.Settling.NOW)) }
+            .Previous => if shading.clocked { if !(bound is .Some(.Some(own)) && has_settled(own, shading.since, max_f32(shading.time.abs(), shading.animation.abs()))) { return true } }
+        }
+    }
+    false
+}
+
+/// Whether anything was written since the last tick.
+pub fn Instance.written(instance: Instance) -> bool { instance.written }
+/// Whether the next tick changes nothing.
+pub fn Instance.idle(instance: Instance, window: Window) -> bool { instance.ticked && !instance.written && !instance.active(window) }
+pub fn Instance.transitioning(instance: Instance) -> bool {
+    for at in instance.registered {
+        let own = instance.windows[instance.nodes[at.to_u64()].window.to_u64()]
+        if own.fade != 0 || !own.done || own.mode == 2 && instance.nodes[at.to_u64()].shown.visible { return true }
+    }
+    false
+}
+/// How many seconds the longest of its movements and fades takes.
+pub fn Instance.longest_transition(instance: Instance, window: Window) -> f32 {
+    let longest: f32 = 0.0
+    for at in instance.registered {
+        let .Some(own) = window.elements[at.to_u64()].container() else { continue }
+        let fade = if own.fade != .None && own.fade_time > 0 { seconds(std.num.max(own.fade_delay, 0)) + seconds(own.fade_time) } else { 0.0f32 }
+        let shows = if own.show_animation == .None { 0.0f32 } else { seconds(std.num.max(own.show_animation_time, 0)) }
+        let hides = if own.hide_animation == .None { 0.0f32 } else { seconds(std.num.max(own.hide_animation_time, 0)) }
+        longest = max_f32(longest, max_f32(max_f32(fade, shows), hides))
+    }
+    longest
+}
+/// Whether something in the window changes by itself.
+pub fn Instance.active(instance: Instance, window: Window) -> bool {
+    if instance.active_known is .Some(known) { return known }
+    if !instance.ticked || instance.transitioning() || instance.kept { return true }
+    for at in 0..instance.nodes.len() { if instance.node_active(window, at) { return true } }
+    false
+}
+/// Works out once whether the window is active, for all who ask before it changes.
+pub fn Instance.know_active(mut instance: Instance, window: Window) { if instance.active_known is .None { instance.active_known = .Some(instance.active(window)) } }
+priv fn Instance.node_active(instance: Instance, window: Window, at: u64) -> bool {
+    let node: view Node = instance.nodes[at]
+    if node.called { return true }
+    for smooth in node.smooth { if smooth.enabled && smooth.current != smooth.state.value && smooth.slider != NOTHING && instance.nodes[smooth.bar.to_u64()].shown.visible { return true } }
+    let runtime: view Runtime = node.runtime
+    if runtime.sprite is .None { return false }
+    if runtime.hang is .None && (runtime.pulse is .Some(_) || runtime.clock is .Some(clock) && clock.runs(runtime.clock_kind)) && instance.is_drawable_shown(window, at) { return true }
+    let changes = runtime.triggers.len() > 0
+    if runtime.first_draw is .Some(_) && runtime.effect is .Some(effect) && effect.settles is .Program(settles) {
+        if !(settles is .Some(own) && has_settled(own, instance.time - effect.at, max_f32(instance.time.abs(), effect.at.abs()))) { changes = true }
+    }
+    changes && instance.reaches(window, at)
+}
+
+/// What a layout is made for.
+@derive(Copy)
+pub struct LayFor {
+    /// Whether it says where the pointer hits what.
+    pub regions: bool
+    /// Another number for other pictures; and another one for other flags, which only counts for windows that show one.
+    pub stamp: u64
+    pub flag_stamp: Option<u64>
+}
+/// Lays the window out, unless its last layout still holds. Answers whether it was laid anew. The layout is `instance.layout()`.
+pub fn Instance.lay<P: Pictures>(mut instance: Instance, given: Given<P>, window: Window, for_: LayFor, mut walk: Walk) -> bool needs { sys.maths.C } {
+    let laid: view Laying = instance.laid
+    if laid.known && laid.revision == instance.revision && laid.regions == for_.regions && laid.stamp == for_.stamp && (laid.flag_stamp == for_.flag_stamp || laid.drawn && !laid.layout.read_flags) { return false }
+    let done = try instance.lay_into(given, window, mut walk, for_.regions, .None)
+    instance.laid.refused.clear()
+    instance.laid.drawn = false
+    match done {
+        .Ok(drawn) => { instance.laid.drawn = drawn }
+        .Err(refusals) => { for own in refusals.all { instance.laid.refused.push(own.clone()) } }
+    }
+    walk.out.turn_animations()
+    instance.laid.runs_on = false
+    for part in walk.out.parts { if part.shading.changing<P>(given.pictures) { instance.laid.runs_on = true } }
+    std.mem.swap(mut walk.out, mut instance.laid.layout)
+    instance.laid.known = true
+    instance.laid.revision = instance.revision
+    instance.laid.regions = for_.regions
+    instance.laid.stamp = for_.stamp
+    instance.laid.flag_stamp = for_.flag_stamp
+    true
+}
+/// The last layout. None if the window is hidden or was refused.
+pub fn Instance.layout(instance: Instance) -> Option<view Layout> from { instance } { if instance.laid.drawn { .Some(instance.laid.layout) } else { .None } }
+/// The same to put other windows into its holders.
+pub fn Instance.place_items(mut instance: Instance, fill: (mut Layout) -> ()) { fill(mut instance.laid.layout) }
+/// Why the last layout was refused.
+pub fn Instance.refused(instance: Instance) -> [Refusal] from { instance } { instance.laid.refused }
+pub fn Instance.revision(instance: Instance) -> u64 { instance.revision }
+
+/// Lays the window out under a pointer. This layout is not kept: it is `walk.layout()`. False if the window is hidden.
+pub fn Instance.lay_pointed<P: Pictures>(instance: Instance, given: Given<P>, window: Window, pointer: Pointer, regions: bool, mut walk: Walk) -> bool needs { sys.maths.C } fails { Refusals } {
+    let drawn = instance.lay_into(given, window, mut walk, regions, .Some(pointer))?
+    walk.out.turn_animations()
+    drawn
+}
+fn Instance.lay_into<P: Pictures>(instance: Instance, given: Given<P>, window: Window, mut walk: Walk, regions: bool, pointer: Option<view Pointer>) -> bool fails { Refusals } {
+    assert instance.number == window.number
+    let old = window.elements[0].kind is .Window
+    let sight = instance.sight(given, window, !old)
+    sight.regions = regions
+    sight.pointer = pointer
+    if old { return sight.lay_fixed(mut walk)? }
+    let own = instance.nodes[0].window
+    sight.lay(mut walk, .Some(if own == NOTHING { instance.viewport } else { instance.windows[own.to_u64()].parent }))?
+}
+/// How large an icon or a button of the window is drawn now. None if it draws nothing.
+pub fn Instance.drawable_extent<P: Pictures>(instance: Instance, given: Given<P>, window: Window, spot: Spot, mut walk: Walk) -> Option<[i32; 2]> fails { Refusals } {
+    let at = instance.place(window, spot).to_u32()
+    extent_with(instance.sight(given, window, false), mut walk, at)?
+}
+/// The same of an element that no code has touched.
+pub fn drawable_extent<P: Pictures>(given: Given<P>, window: Window, spot: Spot, mut walk: Walk) -> Option<[i32; 2]> fails { Refusals } { extent_with(Sight.bare(given, window, .None), mut walk, window.place(spot).to_u32())? }
+priv fn extent_with<P: Pictures>(sight: Sight<P>, mut walk: Walk, at: u32) -> Option<[i32; 2]> fails { Refusals } {
+    walk.begin()
+    let found = try sight.drawable_extent(mut walk, at, at)
+    let all = std.mem.replace(mut walk.refused, [])
+    match found {
+        .Ok(extent) => {
+            if all.len() > 0 { fail Refusals { all } }
+            extent
+        }
+        .Err(refused) => {
+            all.push(refused.clone())
+            fail Refusals { all }
+        }
+    }
+}
+
+/// How a button that stands for itself is drawn: what the code sets on it, and what the pointer does.
+@derive(Copy)
+pub struct PointedButton {
+    pub control: Control
+    pub sprite: Option<view str>
+    pub setter: SpriteSetter
+    pub viewport: Option<[i32; 2]>
+    pub time: f32
+    /// Whether it is held down; none if the pointer has left it.
+    pub down: Option<bool>
+    /// The seconds since.
+    pub since: f32
+}
+/// Lays out one button of a window under the pointer, where the rest of the window stands as it was. The layout is `walk.layout()`.
+@overflow(wrap)
+pub fn lay_pointed_button<P: Pictures>(given: Given<P>, window: Window, spot: Spot, own: PointedButton, mut walk: Walk) needs { sys.maths.C } fails { Refusals } {
+    let at = window.place(spot)
+    let element: view Element = window.elements[at]
+    let root: view Element = window.elements[0]
+    let .Some(button) = element.button() else { fail Refusals.one(refusal(element.path, .MissingInput, "is not a button")) }
+    let .Some(container) = root.container() else { fail Refusals.one(refusal(element.path, .MissingInput, "is not in a container window")) }
+    let frame = container_frame(container, own.viewport, root.path) catch { NoParent { why } => fail Refusals.one(refusal(element.path, .MissingInput, why)) }
+    if window.objects[at].parent != 0 || !window.objects[at].child { fail Refusals.one(refusal(element.path, .MissingInput, "is not a child of its window")) }
+    if container.scale != 1.0 { fail Refusals.one(refusal(element.path, .MissingInput, "is in a scaled window")) }
+    let node = Node.new(element.hide)
+    node.shown.visible = !element.hide
+    node.control = own.control
+    node.told = .Some((match own.down { .None => 1, .Some(true) => 2, .Some(false) => 3 }, own.since))
+    if own.sprite is .Some(name) {
+        let named = given.named(name)
+        if element.sprite_name() != std.bytes.of_str(name) && (named.session || named.id is .Some(id) && Pictures.sprite<P>(given.pictures, id) is .Some(_)) { node.made = .Some(Made { name: std.bytes.of_str(name), own: named, setter: own.setter, made: 1 }) }
+    }
+    let nodes = [node]
+    let pointer = Pointer { at: [std.f32.NAN, std.f32.NAN], pressed: if own.down == .Some(true) { .Some(element.known) } else { .None }, over: .None, clip_at: .None, drawn: .None, drawn_boxes: [] }
+    let sight: Sight<P> = Sight { nodes, first: at.to_u32(), time: own.time, pointer: .Some(pointer), ..Sight.bare(given, window, own.viewport) }
+    walk.begin()
+    if own.down == .Some(false) { walk.hovered = .Some(element.known) }
+    sight.name_scrollbars(mut walk, 0)
+    let begins = plus(frame.content_at, sight.scroll_offset(0))
+    let clip: Option<[i32; 4]> = if container.clipping ?? !root.backgrounds.is_empty() { .Some([frame.content_at[0], frame.content_at[1], frame.content_at[0] + frame.content_size[0], frame.content_at[1] + frame.content_size[1]]) } else { .None }
+    let done = try sight.button(mut walk, at.to_u32(), at.to_u32(), ButtonForm.of(button), Placement { origin: begins, parent: frame.content_size, clip })
+    if done is .Err(refused) { walk.refusals.push(refused.clone()) }
+    let all = walk.take_refusals()
+    if all.len() > 0 { fail Refusals { all } }
+    sight.close(mut walk, frame.size)
+    walk.out.turn_animations()
+}

@@ -1,0 +1,262 @@
+/// Makes the ground's pictures on the card and reads them back.
+namespace parity_m1
+
+/// The formats as the Rust side prints them.
+priv fn format_name(format: wgpu.TextureFormat) -> str {
+    match format {
+        .R8Unorm => "R8Unorm", .Rgba8Unorm => "Rgba8Unorm", .Rgba8UnormSrgb => "Rgba8UnormSrgb", .Rgba32Float => "Rgba32Float"
+        .Bc1RgbaUnorm => "Bc1RgbaUnorm", .Bc1RgbaUnormSrgb => "Bc1RgbaUnormSrgb", .Bc2RgbaUnorm => "Bc2RgbaUnorm", .Bc2RgbaUnormSrgb => "Bc2RgbaUnormSrgb"
+        .Bc3RgbaUnorm => "Bc3RgbaUnorm", .Bc3RgbaUnormSrgb => "Bc3RgbaUnormSrgb", .Bc7RgbaUnorm => "Bc7RgbaUnorm", .Bc7RgbaUnormSrgb => "Bc7RgbaUnormSrgb"
+        _ => "another"
+    }
+}
+
+/// Every layer and size of a picture, rows without padding, behind a line that says what it is.
+priv fn back(mut card: wgpu.Card, name: str, picture: map.base.CardPicture, mut out: Out) needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    // An unpacked picture is stored as plain numbers, whatever its view says.
+    let held: wgpu.TextureFormat = if picture.format == .Rgba8UnormSrgb && !picture.stored_srgb { .Rgba8Unorm } else { picture.format }
+    let whole = std.bytes.Bytes.new()
+    whole.push_str("${format_name(held)} ${format_name(picture.format)} ${picture.size.width}x${picture.size.height}x${picture.size.layers} ${picture.mips}\n")
+    let (unit, block) = held.block() ?? (1, 1)
+    for layer in 0..picture.size.layers {
+        for mip in 0..picture.mips {
+            let width = (std.num.max(picture.size.width >> mip, 1) + block - 1) / block * block
+            let height = (std.num.max(picture.size.height >> mip, 1) + block - 1) / block * block
+            let row = (width / block * unit).to_u64()
+            let padded = (row + 255) / 256 * 256
+            let rows = height / block
+            let staging = card.new_buffer(wgpu.BufferAsk { label: "read back", size: padded * rows.to_u64(), usage: wgpu.BufferUsage.COPY_DST | wgpu.BufferUsage.COPY_SRC })?
+            defer staging.release()
+            let encoder = card.encoder()
+            encoder.copy_to_buffer(wgpu.Texels { texture: picture.texture, mip, z: layer }, staging, 0, padded.to_u32(), rows, wgpu.Extent { width, height })
+            let commands = encoder.finish()?
+            let _ = card.send_one(move commands)?
+            let bytes = card.read_buffer(staging, padded * rows.to_u64())?
+            for y in 0..rows.to_u64() { whole.push_bytes(bytes[y * padded..y * padded + row]) }
+        }
+    }
+    out.put(name, std.bytes.Bytes.into_vec(move whole))
+}
+
+fn opened() -> wgpu.Card needs { All } fails { Broken } {
+    wgpu.Card.open(wgpu.CardAsk.told(std.sys.Env.var("WGPU_ADAPTER_NAME"), std.sys.Env.var("WGPU_BACKEND"), .None)) catch { wgpu.CardFault { why, .. } => fail Broken { why } }
+}
+
+fn relief(basis: map.world.Basis, ask: map.world.LoadAsk, shaders: shade.Store, mut out: Out) needs { All } fails { Broken } {
+    let card = opened()?
+    let done = try relief_on(mut card, basis, ask, shaders, mut out)
+    card.close()
+    if done is .Err(fault) { fail Broken { why: fault.why.clone() } }
+}
+
+priv fn relief_on(mut card: wgpu.Card, basis: map.world.Basis, ask: map.world.LoadAsk, shaders: shade.Store, mut out: Out) needs { All } fails { Broken } {
+    let parts = map.world.Parts.nothing()
+    defer parts.release()
+    // Through the load list, as the map does it.
+    let arrivals: std.sync.Channel<map.world.Arrival> = std.sync.Channel.new(0)
+    let failed: Option<str> = .None
+    map.world.read_parts(map.world.LoadGiven { basis, card, shaders, ask, extra_usage: wgpu.TextureUsage.COPY_SRC }, [.Relief], arrivals) catch { map.world.Changed { why } => failed = .Some(why) }
+    std.sync.Channel.close_drain(move arrivals) { move arrival =>
+        parts.arrive(mut card, move arrival) catch {
+            content.Failure { why, .. } => failed = .Some(why.replace("The map is not drawn: its terrain pictures cannot be read: ", ""))
+            wgpu.CardFault { why, .. } => failed = .Some(why.clone())
+        }
+    }
+    if failed is .Some(why) { fail Broken { why: why.clone() } }
+    relief_back(mut card, basis, parts, mut out)?
+}
+
+/// Reads the ground's pictures back, by name, as the Rust side sorts them.
+priv fn relief_back(mut card: wgpu.Card, basis: map.world.Basis, parts: map.world.Parts, mut out: Out) needs { All } fails { Broken } {
+    let made = parts.world(basis).relief() catch { map.hour.Withheld { why } => fail Broken { why } }
+    let names: std.BTreeMap<str, map.base.CardPicture> = std.BTreeMap.new()
+    for at in 0..map.world.PAINTS_IN_ALL {
+        let paint = std.arena.Ordinal.of<map.world.Paint>(at)
+        names.insert(paint.label(), made.picture(paint))
+    }
+    if made.map_heights() != made.picture(.Heights) { names.insert("unknown snow/mud hatch heights", made.map_heights()) }
+    let order: Vec<(str, map.base.CardPicture)> = []
+    names.for_each { name, picture => order.push((name.clone(), picture)) }
+    for (name, picture) in order { back(mut card, name, picture, mut out) catch { wgpu.CardFault { why, .. } => fail Broken { why: "$name: $why" } } }
+    let notes = basis.layers().notes.so_far()
+    let warnings: Vec<str> = []
+    notes.shaders.for_each { line => if line.contains("map/terrain/") { warnings.push(line.clone()) } }
+    out.lines("relief warnings", warnings)
+}
+
+/// Pictures out of the same row of numbers as on the Rust side.
+fn uploads(mut out: Out) needs { All } fails { Broken } {
+    let card = opened()?
+    let done = try uploads_on(mut card, mut out)
+    card.close()
+    if done is .Err(fault) { fail Broken { why: fault.why.clone() } }
+}
+
+priv fn uploads_on(mut card: wgpu.Card, mut out: Out) needs { All } fails { wgpu.CardFault } {
+    let formats: [content.image.TextureFormat; 7] = [.Bc1, .Bc2, .Bc3, .Bc7 { srgb: false }, .Rgba8, .B5G6R5, .B5G5R5A1]
+    let dice = Dice { now: 77 }
+    for turn in 0u64..60 {
+        let format = formats[turn % 7]
+        let faces: u32 = if turn % 5 == 0 { 6 } else if turn == 31 { 2 } else { 1 }
+        let width = 1 + dice.below(70).to_u32()
+        let height = if faces == 6 && turn != 35 { width } else { 1 + dice.below(70).to_u32() }
+        let most: u64 = 0
+        while std.num.max(width, height) >> most.to_u32() > 0 { most += 1 }
+        let count = 1 + dice.below(most)
+        let mips: Vec<Vec<content.image.MipLevel>> = []
+        for _ in 0..faces {
+            let levels: Vec<content.image.MipLevel> = []
+            for level in 0..count {
+                let (across, down) = (std.num.max(width >> level.to_u32(), 1), std.num.max(height >> level.to_u32(), 1))
+                let bytes = match format { .Bc1 => (across + 3) / 4 * ((down + 3) / 4) * 8, .Bc2 | .Bc3 | .Bc7 { .. } => (across + 3) / 4 * ((down + 3) / 4) * 16, .Rgba8 => across * down * 4, _ => across * down * 2 }
+                levels.push(content.image.MipLevel { width: across, height: down, data: [dice.next().to_u8() for _ in 0..bytes] })
+            }
+            mips.push(levels)
+        }
+        let picture = content.image.Texture { format, width, height, faces, mips }
+        let given = map.base.Uploads.new(card)
+        given.extra_usage = wgpu.TextureUsage.COPY_SRC
+        let made = given.picture(card, "made up", picture, if turn % 2 == 0 { .Srgb } else { .Linear }) catch {
+            content.Failure { why, .. } => {
+                given.discard()
+                out.lines("picture $turn", [why.clone()])
+                continue
+            }
+            wgpu.CardFault { why, .. } => {
+                given.discard()
+                out.lines("picture $turn", [why.clone()])
+                continue
+            }
+        }
+        given.send(mut card)?
+        back(mut card, "picture $turn", made, mut out)?
+        made.release()
+    }
+}
+
+/// Reads parts that are made up, with real shaders, to see how the load list does its work.
+pub layer Trial: map.world.PartReader needs { map.world.Loading } {
+    fn programs(given: map.world.LoadGiven, step: map.world.Step) -> Vec<map.world.ProgramAsk> { trial_programs(step) }
+    fn read(given: map.world.LoadGiven, step: map.world.Step, mut uploads: map.base.Uploads, mut notes: Vec<str>) -> Result<map.world.Parts, str> {
+        let missing: u64 = 0
+        for ask in trial_programs(step) {
+            let read = try given.effect(ask)
+            if read is .Ok(effect) { missing += given.shaders.missing(effect, ask.techniques).len() }
+        }
+        .Err("$missing shaders were missing")
+    }
+}
+/// Two files for each step, in turns, some with a define of their own, so that parts share texts and others do not.
+priv fn trial_programs(step: map.world.Step) -> Vec<map.world.ProgramAsk> {
+    let at = std.arena.Ordinal.index(step)
+    if at % 5 == 4 { return [] }
+    let techniques = ["mapname", "river", "border", "tree", "sky", "water", "PdxMeshStandard", "PdxMeshSnow", "PdxMeshStandardShadow", "RailroadDecal", "strait_arrow", "Bloom", "DownSample"].to_vec()
+    [
+        // Every seventh part draws with a file that only other files of the game name.
+        map.world.ProgramAsk { file: if at % 7 == 6 { "gfx/FX/buttonstate.lua" } else { map.world.EFFECTS[at % map.world.EFFECTS.len()].clone() }, techniques: if at % 7 == 6 { ["Up", "Down", "Disable", "Over"] } else { techniques.clone() } }
+        map.world.ProgramAsk { file: map.world.EFFECTS[at * 7 % map.world.EFFECTS.len()].clone(), techniques, defines: if at % 3 == 0 { ["TRIAL_$at"] } else { [] } }
+    ]
+}
+
+/// What the load list did: once with nothing compiled, once more, and once when somebody wants no more after three parts.
+fn load_list(args: Vec<str>, ask: map.world.LoadAsk, stop: content.layers.Stop, mut out: Out) needs { All } fails { Broken } {
+    let card = opened()?
+    let lines: Vec<str> = []
+    let failed: Option<str> = .None
+    for turn in 0u32..3 { if (try load_once(card, args, ask, stop, turn, mut lines)) is .Err(broken) { failed = .Some(broken.why.clone()) } }
+    card.close()
+    if failed is .Some(why) { fail Broken { why } }
+    for line in lines { std.sys.Stdio.eprintln(line) }
+    out.lines("load list", lines)
+}
+/// A basis belongs to the store that read its shader files, as in the app, which has one.
+priv fn load_once(card: wgpu.Card, args: Vec<str>, ask: map.world.LoadAsk, stop: content.layers.Stop, turn: u32, mut lines: Vec<str>) needs { All } fails { Broken } {
+    let shaders = shade.Store.open(args[6], .Some("${args[3]}/trial"))
+    defer shaders.close()
+    let basis = basis_with(args, ask, shaders, stop)?
+    defer basis.close()
+    let arrivals: std.sync.Channel<map.world.Arrival> = std.sync.Channel.new(0)
+    if turn == 2 { arrivals.close() }
+    let steps = [map.world.Step.of(at) for at in 0..map.world.STEPS]
+    map.world.read_parts(map.world.LoadGiven { basis, card, shaders, ask }, steps, arrivals) catch { map.world.Changed { why } => lines.push("turn $turn: $why") }
+    let (names, faults, count): (std.BTreeSet<str>, u64, u64) = (std.BTreeSet.new(), 0, 0)
+    std.sync.Channel.close_drain(move arrivals) { move arrival =>
+        count += 1
+        let _ = names.insert(arrival.step.name().clone())
+        if arrival.made is .Err(why) && why != "0 shaders were missing" { faults += 1 }
+        arrival.discard()
+    }
+    let told = shaders.told()
+    lines.push("turn $turn: $count parts, ${names.len()} different, $faults before their shaders, ${told.compiled} texts compiled, ${told.from_files} from files")
+    basis.release_effects(shaders)
+}
+fn basis_with(args: Vec<str>, ask: map.world.LoadAsk, shaders: shade.Store, stop: content.layers.Stop) -> map.world.Basis needs { All } fails { Broken } {
+    let mount = mounted(args, .None, stop)?
+    map.world.Basis.load(move mount, ask, shaders, stop) catch {
+        content.Failure { why, .. } => fail Broken { why }
+        map.world.Changed { why } => fail Broken { why: "changed: $why" }
+    }
+}
+
+/// The same pictures as `relief`, loaded by a task with a hand of its own on the card while this one goes on drawing, as the map opens.
+fn beside(basis: map.world.Basis, ask: map.world.LoadAsk, shaders: shade.Store, mut out: Out) needs { All } fails { Broken } {
+    let card = opened()?
+    let done = try beside_on(mut card, basis, ask, shaders, mut out)
+    card.close()
+    if done is .Err(broken) { fail Broken { why: broken.why.clone() } }
+    let held = wgpu.held_objects()
+    if !held.is_empty() { fail Broken { why: "left on the card: $held" } }
+}
+
+priv fn beside_on(mut card: wgpu.Card, basis: map.world.Basis, ask: map.world.LoadAsk, shaders: shade.Store, mut out: Out) needs { All } fails { Broken } {
+    let parts = map.world.Parts.nothing()
+    defer parts.release()
+    let hand = card.again()
+    let arrivals = std.sync.Channel.unbounded<map.world.Arrival>()
+    let (drawn, failed): (u64, Option<str>) = (0, .None)
+    let steps = [map.world.Step.Audit, map.world.Step.Relief]
+    let (why, _) = map.world.beside({ => loaded(steps, map.world.LoadGiven { basis, card: hand, shaders, ask, extra_usage: wgpu.TextureUsage.COPY_SRC }, arrivals) }, { =>
+        loop {
+            // The pictures of the map go on meanwhile; the parts that arrived are put in between two of them.
+            if (try a_picture(mut card, drawn)) is .Err(fault) { failed = .Some(fault.why.clone()) }
+            drawn += 1
+            match move arrivals.try_recv() {
+                .Ok(arrival) => parts.arrive(mut card, move arrival) catch {
+                    content.Failure { why, .. } => failed = .Some(why)
+                    wgpu.CardFault { why, .. } => failed = .Some(why)
+                }
+                .Err(.Empty) => {}
+                .Err(.Closed) => break
+            }
+        }
+    })
+    hand.close()
+    std.sync.Channel.close_drain(move arrivals) { move arrival => arrival.discard() }
+    if why is .Some(own) { fail Broken { why: own.clone() } }
+    if failed is .Some(own) { fail Broken { why: own.clone() } }
+    std.sys.Stdio.eprintln("$drawn pictures were sent while the ground was loaded")
+    if drawn < 2 { fail Broken { why: "nothing was drawn meanwhile" } }
+    // What a part says of itself reaches the list of what a person should hear.
+    let told = parts.world(basis).told()
+    for line in map.world.shader_audit(basis) catch { content.Failure { why, .. } => fail Broken { why } } { if !told.contains(line) { fail Broken { why: "nobody hears: $line" } } }
+    relief_back(mut card, basis, parts, mut out)?
+}
+
+priv fn loaded(steps: [map.world.Step], given: map.world.LoadGiven, arrivals: std.sync.Channel<map.world.Arrival>) -> Option<str> needs { map.world.Loading, map.world.PartReader } {
+    let read = try map.world.read_parts(given, steps, arrivals)
+    arrivals.close()
+    if read is .Err(changed) { .Some(changed.why.clone()) } else { .None }
+}
+
+/// A picture of one colour, sent as the map sends its own.
+priv fn a_picture(mut card: wgpu.Card, turn: u64) needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    let given = map.base.Uploads.new(card)
+    let made = given.texels(card, "a picture", [64, 64], .Rgba8Unorm, 0, Vec.filled(64 * 64 * 4, turn.to_u8())) catch {
+        wgpu.CardFault { why, lost } => {
+            given.discard()
+            fail wgpu.CardFault { why, lost }
+        }
+    }
+    defer made.release()
+    given.send(mut card)?
+}

@@ -64,13 +64,19 @@ pub fn Registry.effective(registry: Registry, definition: record.tables.domains.
 
 /// The same for a single modifier whose definition is at hand. Nothing recorded counts 0.
 pub fn effective(definition: record.tables.domains.politics.ModifierDefinitionRow, features: Option<u32>, raw: Option<i64>) -> i64 fails { record.Invalid } {
+    Rule { flags: definition.flags, selector: definition.feature_selector, is_gated: definition.eligibility != 0 }.effective(features, raw)?
+}
+/// What of a definition decides how much a modifier counts.
+@derive(Copy)
+pub struct Rule { pub flags: u32, pub selector: u32, pub is_gated: bool }
+pub fn Rule.effective(rule: Rule, features: Option<u32>, raw: Option<i64>) -> i64 fails { record.Invalid } {
     let .Some(value) = raw else { return 0 }
     let flags: u32 = 0
-    if definition.feature_selector != 0 && definition.eligibility != 0 {
+    if rule.selector != 0 && rule.is_gated {
         let .Some(mask) = features else { fail record.Invalid { why: "a feature-gated modifier needs the recorded DLC feature mask" } }
         flags = mask
     }
-    game.values.modifiers.Operands { flags: definition.flags, selector: definition.feature_selector, eligibility_flags: flags }.effective(value)
+    game.values.modifiers.Operands { flags: rule.flags, selector: rule.selector, eligibility_flags: flags }.effective(value)
 }
 /// The DLCs of the campaign, where the hour has them in one row and somebody read them.
 pub fn features_of(frame: record.derive.Frame) -> Option<u32> {
