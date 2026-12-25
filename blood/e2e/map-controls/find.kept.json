@@ -29,23 +29,30 @@
   },
   "light@1.5": {
    "program": "f9dbc16b06",
-   "script": "not named then",
+   "script": "7536bd75a4534440",
    "card": {
     "adapter": "NVIDIA GeForce RTX 5090",
     "backend": "vulkan",
     "software": false
    },
-   "day": "2026-12-24",
+   "day": "2026-12-25",
    "files": {
-    "01-empty.nodes.json": "51b51f01e652bdc75d4477460ebcfeebd3ebdb2839f5deb1734614f3a780eb03",
-    "01-empty.png": "8775a0b33477efa26cae22612419d29c1b5e9adcbcc1a6a5227fc3ebc51faa01",
-    "01-empty.state.json": "308933a7e24cdfd3a5a5275e52bc8223ba8333c3c9509c2b71dea6a71de4b1fb",
-    "02-typed.nodes.json": "5bd7a24c9ebd12eef088d41500d4f85a3c9c5d0407faaa39b3a02224a85b53b2",
-    "02-typed.png": "c61ed406b8e1835d49e9332a685aa7ebbdf316b0c66d4e02a8f6fa1998f36db3",
-    "02-typed.state.json": "308933a7e24cdfd3a5a5275e52bc8223ba8333c3c9509c2b71dea6a71de4b1fb",
+    "01-before.nodes.json": "ff7fe369d30b515a41d74575d61f02e42a3ea9f0897236f8ca66f6c89044b434",
+    "01-before.png": "e6dfaf1f85dcefebed5ca5cc95232ad1eb7822b502d655561a1cd8a279ea973c",
+    "01-before.state.json": "36c574155057083f2a720ccafcf29de476e499e43ca1f3128ccf2f7063085ea5",
+    "02-empty.nodes.json": "51b51f01e652bdc75d4477460ebcfeebd3ebdb2839f5deb1734614f3a780eb03",
+    "02-empty.png": "1630e3bf4b28b09540092afea75b265f4c3e886ac11870fa2222321b1ff86d51",
+    "02-empty.state.json": "308933a7e24cdfd3a5a5275e52bc8223ba8333c3c9509c2b71dea6a71de4b1fb",
+    "03-typed.nodes.json": "5bd7a24c9ebd12eef088d41500d4f85a3c9c5d0407faaa39b3a02224a85b53b2",
+    "03-typed.png": "fdc8d235f7f325bdcc62225acd38ab9aebbe915dc185338d4c5257308059d2e3",
+    "03-typed.state.json": "308933a7e24cdfd3a5a5275e52bc8223ba8333c3c9509c2b71dea6a71de4b1fb",
     "replies.json": "da30ae6f35d8d9dde4f5fa93244c12f357839f14ebaa98e8b281d8dc16755823"
    },
-   "shows": {}
+   "shows": {
+    "01-before.png": "the first of its kind, measured against nothing",
+    "02-empty.png": "84,069 texels from 1971,887 to 2249,1219",
+    "03-typed.png": "12,192 texels from 1971,887 to 2249,1187"
+   }
   }
  }
 }

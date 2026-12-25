@@ -22,6 +22,29 @@
     "01-open.png": "the first of its kind, measured against nothing",
     "02-day-night.png": "775,120 texels from 209,113 to 1499,949"
    }
+  },
+  "light@1.5": {
+   "program": "f9dbc16b06",
+   "script": "28a5de563cc695cc",
+   "card": {
+    "adapter": "NVIDIA GeForce RTX 5090",
+    "backend": "vulkan",
+    "software": false
+   },
+   "day": "2026-12-25",
+   "files": {
+    "01-open.nodes.json": "ff7fe369d30b515a41d74575d61f02e42a3ea9f0897236f8ca66f6c89044b434",
+    "01-open.png": "e6dfaf1f85dcefebed5ca5cc95232ad1eb7822b502d655561a1cd8a279ea973c",
+    "01-open.state.json": "36c574155057083f2a720ccafcf29de476e499e43ca1f3128ccf2f7063085ea5",
+    "02-day-night.nodes.json": "b2d499cfcbec2c8e01e337df03e2093d3c727262521819f3d4e7a183c6219161",
+    "02-day-night.png": "d5c26dfb0b9912f9c5d395f4981ad327429a86e80fd8bc832906e7a7859ecd3a",
+    "02-day-night.state.json": "50f6bc396915760316f6f12a3b01d82392d8eb6a9dc8ec22f735f3b6ea190c9b",
+    "replies.json": "6534303939e967551763bf893b42913c6abb12b05ce70d12cda94c1c081f1510"
+   },
+   "shows": {
+    "01-open.png": "the first of its kind, measured against nothing",
+    "02-day-night.png": "1,860,805 texels from 313,170 to 2249,1424"
+   }
   }
  }
 }
