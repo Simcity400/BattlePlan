@@ -28,7 +28,7 @@ fn main() {
     if let [first, names @ ..] = wanted && first == "cost" {
         return cost::cost(dir, names);
     }
-    let parts: [(&str, fn(&mut Draws, &mut given::Given, &mut String)); 11] = [("bars-made", bars::made), ("bars-calm", bars::calm), ("flows-calm", flows::calm), ("meters-calm", meters::calm), ("cards-calm", cards::calm), ("bars-asked", bars::asked), ("bars", bars::bars), ("flows", flows::flows), ("meters", meters::meters), ("cards", cards::cards), ("upgrades", upgrades::upgrades)];
+    let parts: [(&str, fn(&mut Draws, &mut given::Given, &mut String)); 12] = [("bars-made", bars::made), ("bars-calm", bars::calm), ("flows-calm", flows::calm), ("meters-calm", meters::calm), ("cards-calm", cards::calm), ("bars-asked", bars::asked), ("bars", bars::bars), ("flows", flows::flows), ("meters", meters::meters), ("cards", cards::cards), ("upgrades", upgrades::upgrades), ("upgrades-calm", upgrades::calm)];
     for (name, make) in parts {
         if !wanted.is_empty() && !wanted.iter().any(|w| w == name) {
             continue;

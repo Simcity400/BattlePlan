@@ -136,17 +136,30 @@ fn a_model(d: &mut Draws, w: &World, held: &[u32], done: i64, hour: i32) -> Upgr
     UpgradesModel { hour, tree: Spec(Tree { lead, branches: if is_lost { Err(reason("the tree of upgrades is not in this recording, and nobody can say why it is not there")) } else { Ok(branches) } }) }
 }
 pub fn upgrades(d: &mut Draws, given: &mut Given, out: &mut String) {
+    some_upgrades(d, given, out, false);
+}
+/// Trees that mostly stay as they are from hour to hour, as they do in a campaign.
+pub fn calm(d: &mut Draws, given: &mut Given, out: &mut String) {
+    some_upgrades(d, given, out, true);
+}
+fn some_upgrades(d: &mut Draws, given: &mut Given, out: &mut String, is_calm: bool) {
     crate::drive::survivors(260, d, given, out, |d, given, out| {
         let world = a_world(d);
         let count = world.branches.iter().map(|(_, things)| things.len()).sum::<usize>();
         let mut held: Vec<u32> = (0..count).map(|_| d.below(4) as u32).collect();
         let mut done = d.below(30) as i64;
+        let mut last: Option<UpgradesModel> = None;
         let around = Around { withheld: vec![], history: false, start: None };
         drive::<Upgrades>(d, given, out, &around, |d, hour, _| {
+            if let Some(own) = last.as_ref().filter(|_| is_calm && !d.one_in(4)) {
+                let at = |hour: i32| UpgradesModel { hour, ..own.clone() };
+                return (at(hour), d.one_in(2).then(|| at(hour + 1)));
+            }
             if count > 0 && d.one_in(3) { let at = d.below(count as u64) as usize; held[at] += 1; }
             done += d.below(3) as i64;
             let model = a_model(d, &world, &held, done, hour);
             let next = d.one_in(2).then(|| a_model(d, &world, &held, done, hour + 1));
+            last = Some(model.clone());
             (model, next)
         });
     });

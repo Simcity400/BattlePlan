@@ -67,7 +67,7 @@ what = "ui.route: 150 test pages for each seed with places on several layers, me
 [[case]]
 kind = "scripts"
 part = "app NAME turns, app NAME routes"
-what = "ui.route: the turns of the pointer in the app's bars, menus and dialogs, and what the app's own router gave to widgets, maps and windows, on the same walks"
+what = "ui.route: the turns of the pointer in the app's bars, menus and dialogs, what the app's own router gave to widgets, maps and windows, and who has the keyboard after every press, on the same walks"
 
 [[case]]
 kind = "scripts"
