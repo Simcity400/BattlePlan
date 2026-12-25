@@ -30,6 +30,7 @@ static int cross(void (*house)(void *)) {
     }
     return differ;
 }
+static __declspec(noinline) void fill_the_stack() { volatile uint64_t words[4096]; for (auto &word : words) word = 0x5a5a5a5a5a5a5a5a; }
 static bool has_wide() { return IsProcessorFeaturePresent(PF_AVX_INSTRUCTIONS_AVAILABLE); }
 
 static size_t count_missing_works(const Session &s, size_t from) {
@@ -61,6 +62,7 @@ static void kinds() {
     bare.general[1] = passed.general[1]; over.general[1] = surveyed.general[1];
     check(!memcmp(&bare, &passed, sizeof bare), "a function whose hook jumps on finds every register, the flags and XMM0 to XMM15 as its caller left them");
     check(!memcmp(&over, &surveyed, sizeof over), "so does one whose hook lies over the call");
+    for (int i = 0; i < 8; i++) { Commands drills{[] { fill_the_stack(); build(DRILLED, 3, 5); }, 1}; game_batch(&drills); }
     for (int i = 0; i < 3; i++) play_hour();
     quiet_hour();
     check(r.leave(), "called off, done and gone");
@@ -68,13 +70,15 @@ static void kinds() {
     Session s = read_recording(r.replay).sessions.at(0);
     Verdict v = judge(s);
     check_session(s, v, 0);
-    size_t carried = 0, looks = 0, right = 0;
+    size_t carried = 0, looks = 0, right = 0, drilled = 0, cleared = 0;
     for (auto &f : s.frames) {
         carried += f.forts_carried;
         for (auto &e : f.events) if (e.hook == FULL_HOUSE || e.hook == FULL_HOUSE_ODD) { looks++; right += e.fields[1] == 0x1111111111111111ull + 0x77 && (e.fields[2] & FLAGS) == FLAGS; }
+        for (auto &e : f.events) if (e.hook == DRILL) { drilled++; cleared += !e.fields[4] && !e.fields[5]; }
     }
     check(v.stale == 0 && carried > 50, "each fort has its exact level in each hour, though %zu frames carried those without a mark", carried);
     check(count_missing_works(s, from) == 0 && truth.works.size() > from + 200, "each of %zu works is told once, in order, with its fort and amount", truth.works.size() - from);
+    check(drilled > 20 && cleared == drilled, "what the callback before the game's function leaves alone is 0 for the one behind it, whatever the stack held: %zu of %zu", cleared, drilled);
     check(!has_wide() || (looks == 2 && right == 2), "a tap sees the game's registers: %zu of %zu", right, looks);
     for (int i = 0; i < 3; i++) play_hour();
     check_game();

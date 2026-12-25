@@ -197,6 +197,10 @@ priv fn put_change(mut note: collector.observe.events.notes.Note, change: Option
 
 /// So many scopes are followed without a list of our own. A script that goes deeper takes memory for it.
 priv const SCOPES_AT_HAND: u64 = 64
+/// Whether all who write a country's names are counted: the function that makes them, and politics' reset of a country. Where the hooks of one of the two
+/// are out nobody knows that a name is whole, and none is told.
+fn are_names_watched() -> bool needs { collector.observe.events.notes.Telling } { stands(.RebuildLocalizedName) && stands(.ResetCountry) }
+priv fn stands(hook: collector.timing.Hook) -> bool needs { collector.observe.events.notes.Telling } { collector.observe.events.notes.Telling.is_heard(std.arena.Ordinal.index(hook).to_u32()) }
 /// A scope, and every scope that it leads to, each once: 1 before each, then 0, or 2 and why it broke off.
 priv fn put_scopes(mut note: collector.observe.events.notes.Note, root: Option<u64>) needs { Seeing } {
     let .Some(first) = root else {
@@ -208,7 +212,7 @@ priv fn put_scopes(mut note: collector.observe.events.notes.Note, root: Option<u
     let more: Vec<u64> = []
     let found: u64 = 1
     let next: u64 = 0
-    let is_quiet = collector.slots.Slot.EventFeedNameWriters.load() == 0
+    let is_quiet = are_names_watched() && collector.slots.Slot.EventFeedNameWriters.load() == 0
     let changes = collector.slots.Slot.EventFeedNameChanges.load()
     let world: Option<engine.events.EventFeedSitesProvenanceWorld> = .None
     while next < found {

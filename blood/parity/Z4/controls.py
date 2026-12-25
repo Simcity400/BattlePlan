@@ -97,6 +97,8 @@ CONTROLS = {
         ("native/shells.c", "MIDDLE, core_keep_wide, site)", "MIDDLE, core_tapped, site)")]),
     "forgets-a-register": ("kinds", "a function whose hook jumps on finds every register", "an entry that jumps on doesn't put R10 back", [
         ("native/stubs.S", "    mov r10, [rsp + 0x48]\n", "")]),
+    "hands-over-old-words": ("kinds", "what the callback before the game's function leaves alone", "the two words between the callbacks hold whatever lay on the game's stack", [
+        ("native/shells.c", "    call->kept[0] = call->kept[1] = 0;\n", "")]),
     "frees-a-busy-call": ("inside-table", "the hook over that call stays while the call is under way", "the site of a call through a table changes while the call is under way", [
         ("hook/publication.blood", "    if h.counter == 0 && Passages.inside(h.owner) != 0 { return true }\n", "")]),
     "lets-strays-go": ("stray", "a change that nobody sees the end of stops the recording", "nobody minds a change outside of every hooked writer", [

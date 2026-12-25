@@ -166,7 +166,7 @@ priv fn Scene.act(mut scene: Scene, line: u64, is_after: bool, mut seen: collect
 }
 priv fn Scene.hook(mut scene: Scene) needs { Staged } {
     let place = scene.words.hex()
-    let seen = collector.observe.events.feed.Seen { arguments: [0; 8], result: 0, kept: [0; 2], registers: [0; 16], stack: 0 }
+    let seen = collector.observe.events.feed.Seen { arguments: [0; 8], result: 0, kept: LEFT_OVER, registers: [0; 16], stack: 0 }
     for i in 0u64..6 { seen.arguments[i] = scene.words.hex() }
     let own: [collector.core.Register; 4] = [.R15, .Rsi, .Rdi, .Rbp]
     for register in own { seen.registers[std.arena.Ordinal.index(register)] = scene.words.hex() }
@@ -183,7 +183,7 @@ priv fn Scene.hook(mut scene: Scene) needs { Staged } {
 }
 priv fn Scene.tap(mut scene: Scene) needs { Staged } {
     let place = scene.words.hex()
-    let seen = collector.observe.events.feed.Seen { arguments: [0; 8], result: 0, kept: [0; 2], registers: [0; 16], stack: 0 }
+    let seen = collector.observe.events.feed.Seen { arguments: [0; 8], result: 0, kept: LEFT_OVER, registers: [0; 16], stack: 0 }
     for i in 0u64..16 { seen.registers[i] = scene.words.hex() }
     seen.stack = scene.words.hex()
     let .Some(line) = scene.places.lookup(place) else { assert false; return }

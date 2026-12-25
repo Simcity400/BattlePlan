@@ -36,7 +36,7 @@ pub struct Call {
     /// As their bits, whatever their type is.
     pub arguments: [u64; 8]
     pub result: u64
-    /// What `before` leaves for `after`.
+    /// What `before` leaves for `after`. C hands the call over with both words cleared, so what `before` leaves alone is 0 there.
     pub kept: [u64; 2]
     /// The row that changes, for a hook with marks. Named before the call if it can be told, or else after it.
     pub row: i64

@@ -225,7 +225,7 @@ priv fn Playing.go(mut playing: Playing, script: Script, mut at: u64, mut reserv
             }
             .Write { at: to, from, count } => sys.blocks.Native.put_windows(to, script.bytes[from..from + count], count)
             .Call { spot, asks, arguments } => {
-                let seen = collector.observe.events.feed.Seen { arguments, result: 0, kept: [0; 2], registers: [0; 16], stack: 0 }
+                let seen = collector.observe.events.feed.Seen { arguments, result: 0, kept: LEFT_OVER, registers: [0; 16], stack: 0 }
                 if asks & BEFORE != 0 { playing.act(spot, false, mut seen) }
                 seen.result = playing.go(script, mut at, mut reserved)
                 if asks & AFTER != 0 { playing.act(spot, true, mut seen) }
@@ -233,7 +233,7 @@ priv fn Playing.go(mut playing: Playing, script: Script, mut at: u64, mut reserv
             }
             .End(result) => return result
             .Fuel { is_lost, rsi, rax } => {
-                let seen = collector.observe.events.feed.Seen { arguments: [0; 8], result: 0, kept: [0; 2], registers: [0; 16], stack: 0 }
+                let seen = collector.observe.events.feed.Seen { arguments: [0; 8], result: 0, kept: LEFT_OVER, registers: [0; 16], stack: 0 }
                 seen.registers[std.arena.Ordinal.index<collector.core.Register>(.Rsi)] = rsi
                 seen.registers[std.arena.Ordinal.index<collector.core.Register>(.Rax)] = rax
                 playing.act(if is_lost { .AgreementFuelLost } else { .AgreementFuelSent }, true, mut seen)

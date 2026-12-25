@@ -47,25 +47,26 @@ what = "a hook, a first hour, an hour in which nothing happened and a busy one, 
 rust = "trade | plots SCRIPT OUT"
 blood = "parity_k3 cost | plots-cost SCRIPT OUT"
 
+# The lead said yes to seven of these on 25 December, 10:46; the known fault of worker.rs:199 stood in K3's task. The last entry is new and waits for his yes.
 [[allowed]]
 where = "MarketEvents, the hour behind one in which a hook couldn't read something"
 why = "Rust gives up that hour as well, because one of its hooks may still be under way in it. Behind the closed gate none is, so ours tells it."
-approved = false
+approved = true
 
 [[allowed]]
 where = "MarketContractTerms and LendLeaseAgreements, after an hour in which they couldn't be told"
 why = "Rust leaves the table unavailable until the whole market is read again, which may never happen. Ours reads it anew and has it again in the next hour."
-approved = false
+approved = true
 
 [[allowed]]
 where = "MarketEvents, an hour that the recording wants read whole"
 why = "Rust leaves the deliveries of that hour out without a word. Ours tells them, or says that an amount is missing."
-approved = false
+approved = true
 
 [[allowed]]
 where = "MarketEvents, an agreement that ends and whose totals couldn't be read before"
 why = "Rust counts from nothing and tells everything that was ever delivered as delivered in that hour, a wrong number. Ours says that the amount is missing."
-approved = false
+approved = true
 
 [[allowed]]
 where = "the words of a refusal in the market's tables"
@@ -75,14 +76,19 @@ approved = true
 [[allowed]]
 where = "MarketEvents, the numbers of what happened, after a hook that failed"
 why = "Rust has counted up to the failure, ours counts whole events. The numbers rise in both, and what belongs together has one number."
-approved = false
+approved = true
 
 [[allowed]]
 where = "EventFeedHistory, `counts.rejected` in the first row of a world"
 why = "What the game did before anybody knew the new world is refused. Rust counts every attempt of every hook, ours every event. Whether something was refused is compared, and in all other hours the count itself."
-approved = false
+approved = true
 
 [[allowed]]
 where = "EventFeedHistory, the numbers of decisions and of coming events"
 why = "They are labels, given in the order in which lists are read. Rust reads the fired events and some lists in the order of a hash table. Compared is that each label of one side is always the same one of the other as long as the world stands."
+approved = true
+
+[[allowed]]
+where = "EventFeedHistory, `windows.presentations`, the row behind a lost frame"
+why = "Rust drops the windows of events that the lost frame held and says so in `presentations_unrecorded` (event_window_observer.rs, `discarded`). Ours still has them, tells them in the next row and has nothing to say. No comparison reaches it, for the made-up games have no windows; the unit test 'a window is put together from its steps' asks for it."
 approved = false
