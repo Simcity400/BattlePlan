@@ -324,19 +324,23 @@ pub fn read<P>(layers: content.layers.Layers, defines: content.defines_values.De
     let read = std.tasks.par_map(files) { file => try read_state_file(layers, context, file) }
     let states = States { definitions: std.BTreeMap.new(), sources: Map.new(), diagnostics: Map.new() }
     let conflicts: Vec<Diagnostic> = []
-    for at in 0..files.len() {
-        let path = std.text.from_utf8_lossy(files[at])
-        let (found, notes) = match read[at] { .Ok(own) => own.clone(), .Err(failure) => fail failure.clone() }
+    let at: u64 = 0
+    for one in move read {
+        let file: view Vec<u8> = files[at]
+        at += 1
+        let path = std.text.from_utf8_lossy(file.view_of())
+        let (found, notes) = (move one)?
         for note in notes { conflicts.push(Diagnostic { kind: note.kind, message: "$path ${note.message}; the state follows the game's reading", cause: note.cause }) }
-        for own in found {
-            let id = own.state.id
+        for own in move found {
+            let Parsed { state, notes: heard } = move own
+            let id = state.id
             if states.sources.get_view(id) is .Some(kept) {
                 conflicts.push(Diagnostic { kind: .Warning, message: "state $id is defined by both ${std.text.from_utf8_lossy(kept.view_of())} and $path; the game keeps the first", cause: .None })
                 continue
             }
-            states.sources.insert(id, files[at].clone())
-            states.diagnostics.insert(id, own.notes.clone())
-            states.definitions.insert(id, own.state.clone())
+            states.sources.insert(id, file.to_owned())
+            states.diagnostics.insert(id, heard)
+            states.definitions.insert(id, state)
         }
     }
     (states, conflicts)

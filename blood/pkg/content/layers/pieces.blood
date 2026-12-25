@@ -75,8 +75,7 @@ fn Pieces.forget_rests(pieces: Pieces) { pieces.held.with { mut held => held.res
 /// What `make` reads from these layers, or the same from an earlier opening. `make` may ask these layers and use nothing else that can change. What
 /// it notes for a person is kept with it. `form` tells one way of reading from another.
 pub fn Layers.kept<T: content.kept.Keep>(layers: Layers, name: str, form: str, make: (Layers) -> Result<T, content.Failure>) -> T needs { content.Reading } fails { content.Failure } { layers.kept_after(name, form, [], make)? }
-/// As `kept`, for what is joined from parts (see `shelf`): an installation has it joined. A recording that carries its files joins the parts itself,
-/// for hardly ever are all of them the installed ones.
+/// As `kept`, for what is joined from parts (see `shelf`). An installation has it joined, which is quicker to take than its parts. A recording that carries its files joins the parts at each opening: hardly ever are all of them the installed ones.
 pub fn Layers.kept_joined<T: content.kept.Keep>(layers: Layers, name: str, form: str, make: (Layers) -> Result<T, content.Failure>) -> T needs { content.Reading } fails { content.Failure } {
     if layers.mount.carries_files() { return (make(layers))? }
     layers.kept(name, form, make)?

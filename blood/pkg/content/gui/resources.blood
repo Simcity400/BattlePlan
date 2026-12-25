@@ -49,26 +49,28 @@ pub fn Registry.load(layers: content.layers.Layers) -> Registry needs { content.
 pub fn Registry.load_with_objects(layers: content.layers.Layers) -> Registry needs { content.Reading } fails { content.Failure } { Registry.from_files(content.gui.native.sprites.read_object_layers(layers)?) }
 pub fn Registry.from_files(move files: Vec<(str, content.gui.native.sprites.Sprites)>) -> Registry {
     let count: u64 = 0
-    for (_, file) in files { count += file.sprites.len() }
+    for file in 0..files.len() { count += files[file].1.sprites.len() }
     let sprites: Vec<Named> = Vec.with_capacity(count)
     let out = Registry { base: .None, files: [], sprites: [], fonts: content.gui.native.fonts.Fonts.new([]), text_colors: std.BTreeMap.new(), cursor_offset: [0, 0], selection_offset: [0, 0] }
     for file in 0..files.len() {
-        for at in 0..files[file].1.sprites.len() { sprites.push(Named.of(sprite_at(files, file, at).name, file, at)) }
+        for at in 0..files[file].1.sprites.len() { sprites.push(Named.of(name_in(files, file, at), file, at)) }
         out.add(files[file].1)
     }
-    sprites.sort_by { a, b => a.first.cmp(b.first).then(a.second.cmp(b.second)).then(std.slice.cmp(sprite_at(files, a.file, a.at).name, sprite_at(files, b.file, b.at).name)).then(a.file.cmp(b.file)).then(a.at.cmp(b.at)) }
+    sprites.sort_by { a, b => a.first.cmp(b.first).then(a.second.cmp(b.second)).then(std.slice.cmp(name_in(files, a.file, a.at), name_in(files, b.file, b.at))).then(a.file.cmp(b.file)).then(a.at.cmp(b.at)) }
     // The last of a name.
     for place in 0..sprites.len() {
         let own = sprites[place]
         if place + 1 < sprites.len() {
             let next = sprites[place + 1]
-            if own.first == next.first && own.second == next.second && sprite_at(files, own.file, own.at).name == sprite_at(files, next.file, next.at).name { continue }
+            if own.first == next.first && own.second == next.second && name_in(files, own.file, own.at) == name_in(files, next.file, next.at) { continue }
         }
         out.sprites.push((own.file, own.at))
     }
-    out.files = files
+    out.files = move files
     out
 }
+/// Lends the name alone: read from what `sprite_at` lends, the whole field is copied each time, and the sort asks a hundred thousand times.
+priv fn name_in(files: [(str, content.gui.native.sprites.Sprites)], file: u64, at: u64) -> [u8] from { files } { files[file].1.sprites[at].name }
 /// A sprite by the first sixteen letters of its name, as numbers that are in the same order: few names need a longer look.
 @derive(Copy)
 priv struct Named { first: u64, second: u64, file: u64, at: u64 }

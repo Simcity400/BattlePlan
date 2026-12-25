@@ -181,6 +181,51 @@ test "two readers whose parts lie in one file leave each other's there, and noth
         assert holding("$root/cache/pieces", "{ a = 1 }")?.0.is_empty() && holding("$root/cache/pieces", "{ a = 77 }")?.0.len() == 1
     }
 }
+/// All ideas as one text, each from a part.
+fn from_parts(layers: Layers) -> str needs { content.Reading } fails { content.Failure } {
+    let paths = layers.listed("common/ideas/", ".txt")?
+    let shelf = layers.shelf("each", "1", [])
+    let (held, left) = layers.taken<str>(shelf, paths)
+    let made = std.tasks.par_map_dynamic(left, 1) { at => layers.part(shelf, paths[at], { stack => try text_at(stack, std.text.from_utf8_lossy(paths[at])) }) }
+    std.text.join(layers.parts(shelf, held, made)?, ";")
+}
+fn joined_game(root: str) -> (str, Vec<str>) needs { content.Reading } fails { content.Failure } {
+    let (mount, _) = gather(options_of(root))?
+    joined_ideas(move mount, root)?
+}
+/// The same as one piece; and what was made for it.
+fn joined_ideas(move mount: Mount, root: str) -> (str, Vec<str>) needs { content.Reading } fails { content.Failure } {
+    mount.keep_in("$root/cache/pieces", "1")
+    let read = try mount.layers().kept_joined("all", "1", { stack => try from_parts(stack) })
+    let made = mount.made()
+    let _ = mount.keep_made()
+    let _ = mount.close()
+    (read?, made)
+}
+test "an installation keeps what is joined whole, and parts beside it only once a recording has begun them" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-parts-joined")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let root = folder.path().replace("\\", "/")
+        installation(root)?
+        let ideas = "$root/steamapps/common/Game/common/ideas"
+        put("$ideas/a.txt", "ideas = { secret = 1 }")?
+        let (identity, bytes) = carried_in(root)?
+        let whole: str = "ideas = { secret = 1 };ideas = { b = 1 }"
+        assert joined_game(root)? == (whole.clone(), ["all"].to_vec()) && joined_game(root)? == (whole.clone(), [])
+        put("$ideas/a.txt", "ideas = { openly = 10 }")?
+        let now: str = "ideas = { openly = 10 };ideas = { b = 1 }"
+        assert joined_game(root)? == (now.clone(), ["all"].to_vec()) && std.sys.Fs.list("$root/cache/pieces")?.len() == 1
+        // The recording joins its own, and begins the parts with what the game has as well.
+        assert joined_ideas(mounted_again(root, identity, bytes)?, root)? == (whole.clone(), ["each common/ideas/a.txt", "each common/ideas/mod.txt"].to_vec())
+        assert joined_ideas(mounted_again(root, identity, bytes)?, root)? == (whole, ["each common/ideas/a.txt"].to_vec()) && holding("$root/cache", "secret")?.0.is_empty()
+        assert std.sys.Fs.list("$root/cache/pieces")?.len() == 2 && joined_game(root)? == (now, [])
+        put("$ideas/a.txt", "ideas = { openly = 11 }")?
+        assert joined_game(root)?.1 == ["each common/ideas/a.txt", "all"]
+        put("$ideas/a.txt", "ideas = { openly = 12 }")?
+        assert joined_game(root)?.1 == ["each common/ideas/a.txt", "all"]
+    }
+}
 test "what is made of something that was not wholly read is not kept, nor what is made of that" {
     provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
         let folder = std.r#test.TempDir.with_prefix("battleplan-parts-chain")?

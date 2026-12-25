@@ -526,7 +526,7 @@ priv fn Building.finish(move building: Building) -> Roster {
     let links: Map<str, Vec<str>> = Map.new()
     for own in roster.descriptors.entities {
         // An entity may declare one place twice; then the later attachment counts.
-        if !own.attachments.is_empty() && roster.lookup().inherit(own.name) is .Some(whole) { links.insert(own.name.clone(), [attachment.entity.clone() for attachment in whole.attachments]) }
+        if !own.attachments.is_empty() && roster.lookup().attached(own.name) is .Some(whole) { links.insert(own.name.clone(), [attachment.entity.clone() for attachment in whole]) }
     }
     roster.descriptors.attachments = links
     roster

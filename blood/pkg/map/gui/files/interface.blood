@@ -93,7 +93,7 @@ priv fn read_piece(layers: content.layers.Layers, viewport: [i32; 2], what: Aske
     }
 }
 /// From an earlier opening if the files are the same.
-priv fn sprites_of(layers: content.layers.Layers) -> content.gui.native.resources.Registry needs { content.Reading } fails { content.Failure } { content.gui.native.resources.Registry.load_with_objects(layers)? }
+priv fn sprites_of(layers: content.layers.Layers) -> content.gui.native.resources.Registry needs { content.Reading } fails { content.Failure } { layers.kept_joined("sprites", "2", { stack => try content.gui.native.resources.Registry.load_with_objects(stack) })? }
 /// One line about all that the files of sprites and fonts hold and the game does not define, or none.
 priv fn refused_lines(registry: content.gui.native.resources.Registry) -> Vec<str> {
     let lines = content.gui.native.sprites.refused_lines(registry.files)

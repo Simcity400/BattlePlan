@@ -204,6 +204,8 @@ priv fn read_one(layers: content.layers.Layers, file: TextFile, language: str) -
     parse_file(if layers.unproven_layer(file.layer) is .Some(_) { layers.read_unproven(file.layer, path)? } else { layers.read(path)? }, language)
 }
 
+/// Every text of the stack, from an earlier opening if the files are the same.
+pub fn kept(layers: content.layers.Layers, language: str) -> Localisation needs { content.Reading } fails { content.Failure } { layers.kept_joined("texts-${content.layers.file_word(std.bytes.of_str(language))}", "3 $language", { stack => try read(stack, language) })? }
 /// Every text of the stack. The first file that has a text counts, but one in a `replace` folder goes over all.
 pub fn read(layers: content.layers.Layers, language: str) -> Localisation needs { content.Reading } fails { content.Failure } {
     let own = carried(layers, language)

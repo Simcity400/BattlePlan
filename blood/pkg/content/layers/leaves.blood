@@ -10,6 +10,9 @@
 /// All parts of one name lie in one file of the cache folder, each with the answers that it was made from. So a recording, or an installed game that
 /// was updated, makes only the parts of those files anew that are others, and takes the rest. As with whole pieces nothing of a recording's own
 /// files is ever written.
+///
+/// Inside of a whole piece an installation needs no parts: it takes that one. There they are kept only once a recording with files of its own has begun
+/// their file, for whom they are; from then on the installation goes on with it, and has them after an update.
 namespace content.layers
 
 /// The file of the cache folder with the parts of one name, open for one reading.
@@ -37,6 +40,7 @@ pub fn Layers.shelf(layers: Layers, name: str, form: str, after: [str]) -> PartS
     shelf.name = name.clone()
     shelf.place = .Some((path, key, before))
     shelf.beside = beside ?? []
+    if layers.trail is .Some(_) && shelf.bytes.is_empty() && !layers.mount.carries_files() { return PartShelf { name: name.clone(), place: .None } }
     shelf
 }
 /// Those of `names` whose files are as they were, each at its place, and the places of the others, which are to be made. One thread unpacks them all:

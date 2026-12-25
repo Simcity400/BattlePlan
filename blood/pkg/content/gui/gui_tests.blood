@@ -181,3 +181,16 @@ test "a grid's format by its number; one the game does not know is Up" {
     let all: Vec<GridFormat> = [GridFormat.from_value(value) for value in -1i32..8]
     assert all == [.Up, .Up, .Down, .Left, .Right, .UpperLeft, .LowerLeft, .UpperRight, .Up]
 }
+test "sprites are joined without a copy of any, however alike their names are" {
+    let text: str = "spriteTypes = {"
+    // The first sixteen letters are the same, and each name stands in both files.
+    for at in 0u64..500 { text.push(" spriteType = { name = \"GFX_goal_generic_${1000 + at * 7 % 500}\" textureFile = \"gfx/$at.dds\" }") }
+    text.push(" }")
+    let nobody: std.BTreeSet<Vec<u8>> = std.BTreeSet.new()
+    let files: Vec<(str, content.gui.native.sprites.Sprites)> = [("a.gfx", content.gui.native.sprites.read(content.gui.sample_words(), text, nobody)), ("b.gfx", content.gui.native.sprites.read(content.gui.sample_words(), text, nobody))]
+    let before = std.perf.heap_allocs()
+    let all = content.gui.native.resources.Registry.from_files(move files)
+    let spent = std.perf.heap_allocs() - before
+    assert spent < 100
+    assert all.names().len() == 500 && all.sprite_file(b"GFX_goal_generic_1007") == .Some("b.gfx")
+}

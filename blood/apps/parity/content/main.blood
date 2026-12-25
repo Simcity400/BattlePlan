@@ -197,16 +197,28 @@ priv fn recorded(args: Vec<str>, ask: map.world.LoadAsk, shaders: shade.Store, s
 }
 /// A kept file's name without its stack of mods.
 priv fn kind_of(name: str) -> str { name[..std.bytes.rfind_byte(std.bytes.of_str(name), '-') ?? name.len()].clone() }
-/// Opens the installed game with a cache folder of its own.
+/// Opens the installed game with a cache folder of its own, and has all parts of single files written there: by itself it keeps whole pieces alone.
 priv fn keep_installed(args: Vec<str>, ask: map.world.LoadAsk, shaders: shade.Store, stop: content.layers.Stop, folder: str) needs { All } fails { content.Failure } {
     let mount = mounted(args)?
     let basis = map.world.Basis.load(move mount, map.world.LoadAsk { cache: .Some(folder.clone()), ..ask.clone() }, shaders, stop) catch {
         content.Failure { cause, why } => fail content.Failure { cause, why }
         map.world.Changed { why } => fail content.Failure.invalid("changed: $why")
     }
+    let read = try every_part(basis.mount.layers(), ask.language)
     let faults = basis.keep()
     basis.close()
     if faults.len() > 0 { fail content.Failure.invalid(std.text.join(faults, "; ")) }
+    read?
+}
+priv fn every_part(layers: content.layers.Layers, language: str) needs { All } fails { content.Failure } {
+    let _ = content.gui.native.resources.Registry.load_with_objects(layers)?
+    let _ = content.gui.native.read_layers_at(layers, .Some([1920, 1080]))?
+    let _ = content.map.mesh.descriptors.Roster.read(layers)?
+    let _ = content.texts.localisation.read(layers, language)?
+    let facts = layers.recorded_only()
+    let _ = content.names.characters.tokens(facts)?
+    let _ = content.names.scripted_effects.names(facts)?
+    let _ = content.names.scripted_triggers.names(facts)?
 }
 /// Every file of a folder with the digest of its bytes.
 priv fn told_files(folder: str) -> Vec<str> needs { All } fails { content.Failure } {

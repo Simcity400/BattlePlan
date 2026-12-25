@@ -290,7 +290,7 @@ priv fn with_carried(installed: Inventory, carried: Vec<Carried>) -> Inventory {
     let lowers = [content.parser.lower(own.path) for own in carried]
     let is_covered = [covered_lower(lower) for lower in lowers]
     let order = [at.to_u32() for at in 0..carried.len()]
-    order.sort_by { a, b => std.slice.cmp(lowers[a.to_u64()], lowers[b.to_u64()]).then((!is_covered[a.to_u64()]).cmp(!is_covered[b.to_u64()])).then(a.cmp(b)) }
+    order.sort_by { a, b => std.slice.cmp(lowers[a.to_u64()], lowers[b.to_u64()]).then(a.cmp(b)) }
     // Which installed file has the name of a carried one, but for the case of its letters; and the facts that only the installation has.
     let twins: Vec<u32> = Vec.filled(carried.len(), NOBODY)
     let left_out: Vec<Vec<u8>> = []
@@ -340,7 +340,7 @@ priv fn with_carried(installed: Inventory, carried: Vec<Carried>) -> Inventory {
     for place in installed.by_lower {
         let own = place.to_u64()
         if !is_kept[own] { continue }
-        while next < order.len() && comes_before(lowers[order[next].to_u64()], is_covered[order[next].to_u64()], landed[order[next].to_u64()], installed.lower(own), installed.members[own].covered, placed[own]) {
+        while next < order.len() && comes_before(lowers[order[next].to_u64()], landed[order[next].to_u64()], installed.lower(own), placed[own]) {
             out.by_lower.push(landed[order[next].to_u64()])
             next += 1
         }
@@ -354,9 +354,10 @@ priv fn with_carried(installed: Inventory, carried: Vec<Carried>) -> Inventory {
     out
 }
 priv const NOBODY: u32 = std.u32.MAX
-/// The order of `Inventory.by_lower`: of two names that are one in small letters the covered file first, then the one that comes first.
-priv fn comes_before(lower: [u8], is_covered: bool, at: u32, other: [u8], is_other_covered: bool, other_at: u32) -> bool {
-    match std.slice.cmp(lower, other) { .Less => true, .Greater => false, .Equal => if is_covered != is_other_covered { is_covered } else { at < other_at } }
+/// The order of `Inventory.by_lower`: of two names that are one in small letters the one that comes first. That order has covered files before others, but
+/// the small letters alone say whether a file is covered, so such two are never told apart by it.
+priv fn comes_before(lower: [u8], at: u32, other: [u8], other_at: u32) -> bool {
+    match std.slice.cmp(lower, other) { .Less => true, .Greater => false, .Equal => at < other_at }
 }
 /// Puts a file behind the others, whose paths come before its own.
 priv fn Inventory.join(mut inventory: Inventory, move own: Member, path: [u8], lower: [u8], is_covered: bool) {

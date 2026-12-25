@@ -95,7 +95,7 @@ priv fn read_into(given: BasisGiven, reader: Reader, mut out: Found) needs { Loa
         .Texts => {
             // A visual mod's texts are shown too.
             let language = given.ask.language.clone()
-            let read = layers.artwork("map names") { own => try content.texts.localisation.read(own, language) }
+            let read = layers.artwork("map names") { own => try content.texts.localisation.kept(own, language) }
             out.texts.push((move read)?)
         }
         .Interface => {
@@ -118,13 +118,13 @@ priv fn read_into(given: BasisGiven, reader: Reader, mut out: Found) needs { Loa
 priv fn read_models(layers: content.layers.Layers) -> Vec<Models> needs { Loading } fails { content.Failure } {
     let shown = layers.presentation()
     let models: Vec<Models> = []
-    models.push(models_of(shown, "models")?)
-    if shown.without_overlays() is .Some(recorded) { models.push(models_of(recorded, "recorded-models")?) }
+    models.push(models_of(shown)?)
+    if shown.without_overlays() is .Some(recorded) { models.push(models_of(recorded)?) }
     models
 }
 /// The names of pictures belong to no file that is read, so their list is made every time.
-priv fn models_of(layers: content.layers.Layers, name: str) -> Models needs { Loading } fails { content.Failure } {
-    let roster = layers.kept_joined(name, "2", { stack => try content.map.mesh.descriptors.Roster.read(stack) })?
+priv fn models_of(layers: content.layers.Layers) -> Models needs { Loading } fails { content.Failure } {
+    let roster = layers.kept_joined("models", "2", { stack => try content.map.mesh.descriptors.Roster.read(stack) })?
     Models { roster, textures: content.map.mesh.descriptors.TextureIndex.read(layers)? }
 }
 
