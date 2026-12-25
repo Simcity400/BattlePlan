@@ -270,7 +270,7 @@ priv fn StraitVerdicts.follow_some(mut verdicts: StraitVerdicts, run: u64, on: r
             }
             if !is_hourly {
                 // One that was there for `Moves` alone is among the earlier ones: its changes are looked for again with the others.
-                for at in 0..first_new { if sources[at].held == record.hour.Held.NEVER { first_new = at } }
+                first_new = sources.find_index({ own => own.held == record.hour.Held.NEVER }) ?? first_new
                 if !find_changes(on, kept, keys, asking, number, now, mut until, mut sources, first_new) { is_hourly = true }
             }
             continue

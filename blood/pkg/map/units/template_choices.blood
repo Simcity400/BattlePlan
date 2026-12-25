@@ -1,0 +1,344 @@
+/// The model of a division whose equipment shows nothing: the game then lists the models of all designs that its template could have, with
+/// the words that its designer would show for them, and takes one out of that list (Rust: `model_multi_fallback` and `model_labels`).
+namespace map.units
+
+/// A model of the list.
+priv struct ListedModel { entity: str, is_graphical: bool, score: i64, label: Result<Vec<u8>, str> }
+
+/// Which kinds of units the category that was chosen for a template reaches. The game looks at the lower half of the bits.
+priv fn reaches(chosen: u64, unit: u64, strict: bool) -> bool { chosen.to_u32() != 0 && (!strict || chosen.to_u32() & unit.to_u32() != 0) }
+
+priv fn StackShape.chosen_category(shape: StackShape, rules: ModelRules) -> u64 { shape.category ?? (if shape.representative.is_empty() { 0 } else { rules.units.units()[shape.representative[0].unit.to_u64()].category }) }
+
+/// Whether anything in the template could show equipment at all.
+fn StackShape.may_fall_back(shape: StackShape, rules: ModelRules) -> bool {
+    let chosen = shape.chosen_category(rules)
+    shape.groups.any({ group => reaches(chosen, rules.units.units()[group.unit.to_u64()].category, shape.category is .Some(_)) && group.needs.any({ need => need.1 > 0 }) })
+}
+
+/// The country and the designs that a list is made for.
+priv struct Listing { shape: view StackShape, chosen: u64, strict: bool, viewer: u32, first_country: u32, second_country: u32, designs: Vec<Listed> }
+
+/// What `fall_back` answers stands under all that the list is made of: the template, the designs in the viewing country's lists that it could
+/// have, and for each of them the design itself, its maker and the country whose model it would show.
+fn Choices.fall_back(mut choices: Choices, tables: ChoiceTables, figures: Figures, rules: ModelRules, at: u32, holds: (u64, [content.parser.Item]) -> Result<bool, str>) -> Answer {
+    let shape = choices.facts.shapes.values[at.to_u64()].clone()
+    let chosen = shape.chosen_category(rules)
+    if shape.representative.is_empty() && shape.category is .None { return .Refused(choices.reason_place("template model fallback has no visual representative")) }
+    if chosen.to_u32() == 0 || shape.groups.is_empty() { return .Nothing }
+    let strict = shape.category is .Some(_)
+    let wanted: Vec<u32> = []
+    for group in shape.groups {
+        if !reaches(chosen, rules.units.units()[group.unit.to_u64()].category, strict) { continue }
+        for need in group.needs { if need.1 > 0 && !wanted.contains(need.0) { wanted.push(need.0) } }
+    }
+    if wanted.is_empty() { return .Nothing }
+    // By archetype, as the game sorts all of them.
+    wanted.sort()
+    let ours = tables.viewer.ours
+    let .Some(place_of_ours) = tables.viewer.slots.find_index({ slot => slot == ours }) else { return .Refused(choices.reason_place("viewing country slot $ours has no Countries row")) }
+    let own_number = tables.viewer.numbers[place_of_ours]
+    let key: Vec<u32> = [at, own_number]
+    let designs: Vec<Listed> = []
+    for archetype in wanted {
+        let fault = choices.facts.fault(tables, rules, archetype)
+        if !fault.is_empty() { return .Refused(choices.reason_place(fault)) }
+        let lineup = choices.facts.lineup(tables, rules, tables.viewer.ours, archetype, true)
+        key.push(lineup)
+        let why = choices.facts.lineups.values[lineup.to_u64()].fault.clone()
+        if why.is_empty() { why = choices.facts.lineups.values[lineup.to_u64()].why.clone() }
+        if !why.is_empty() { return .Refused(choices.reason_place(why)) }
+        for own in choices.facts.lineups.values[lineup.to_u64()].listed { if !shape.excluded.contains(own.design) { designs.push(own) } }
+    }
+    if designs.is_empty() { return .Nothing }
+    if shape.country <= 0 { return .Refused(choices.reason_place("template ${shape.template} model country is nonpositive (${shape.country})")) }
+    let first_country = shape.country.to_u32()
+    let second_country = if shape.foreign > 0 { shape.foreign.to_u32() } else { first_country }
+    choices.gather_for_list(tables, rules, shape, designs, own_number, first_country, second_country, mut key)
+    let before = choices.fallbacks.get_cloned(key)
+    if choices.kept(before, holds) is .Some(answer) { return answer }
+    let first = choices.pools.log.len()
+    let pools = std.mem.replace(mut choices.pools, PoolMemory.new())
+    let listing = Listing { shape, chosen, strict, viewer: own_number, first_country, second_country, designs }
+    let told = try choices.make_list(tables, figures, rules, listing, { id, limit => pools.ask(id, limit, holds) })
+    choices.pools = pools
+    let answer = choices.answer_of(figures, match move told { .Ok(own) => .Ok(own), .Err(refused) => .Err(refused.why.clone()) })
+    let place = choices.keep(before, answer, first)
+    if before is .None { choices.fallbacks.insert(key, place) }
+    answer
+}
+
+/// Reads everything that the list needs into the facts, and adds its places to the key.
+priv fn Choices.gather_for_list(mut choices: Choices, tables: ChoiceTables, rules: ModelRules, shape: StackShape, designs: [Listed], viewer: u32, first_country: u32, second_country: u32, mut key: Vec<u32>) {
+    key.push(choices.facts.tag(tables, viewer, false))
+    let countries: Vec<u32> = [first_country, second_country]
+    for listed in designs {
+        let place = choices.gather_design(tables, rules, listed.design, mut key)
+        if place == NOBODY { continue }
+        for group in shape.groups {
+            let (_, country) = choices.saved_and_country(place, rules.units.units()[group.unit.to_u64()].category, first_country)
+            if !countries.contains(country) { countries.push(country) }
+        }
+    }
+    for country in countries {
+        key.push(country)
+        key.push(choices.facts.look(tables, country))
+        key.push(choices.facts.world_place(tables, rules, country))
+        let slot = tables.viewer.slot(country) ?? NOBODY
+        for group in shape.groups {
+            if slot == NOBODY || group.first() == NOBODY { continue }
+            let lineup = choices.facts.lineup(tables, rules, slot, group.first(), false)
+            key.push(lineup)
+            // Models that are found through these designs are called by them.
+            let named: Vec<u64> = [own.design for own in choices.facts.lineups.values[lineup.to_u64()].listed]
+            if choices.facts.lineups.values[lineup.to_u64()].best is .Some(own) { named.push(own.design) }
+            for design in named { let _ = choices.gather_design(tables, rules, design, mut key) }
+        }
+    }
+}
+/// The design, its maker and the tags that its name could begin with.
+priv fn Choices.gather_design(mut choices: Choices, tables: ChoiceTables, rules: ModelRules, design: u64, mut key: Vec<u32>) -> u32 {
+    let place = choices.facts.design(tables, rules, design)
+    key.push(place)
+    if place == NOBODY { return place }
+    let (creator, origin) = (choices.facts.designs.values[place.to_u64()].creator, choices.facts.designs.values[place.to_u64()].origin)
+    if creator.to_i32() > 0 { key.push(choices.facts.look(tables, creator)) }
+    if creator != 0 {
+        key.push(choices.facts.tag(tables, creator, false))
+        key.push(choices.facts.tag(tables, creator, true))
+    }
+    if origin.to_i32() > 0 { key.push(choices.facts.tag(tables, origin, false)) }
+    place
+}
+
+/// What the first row of the list is called.
+priv const DEFAULT_WORDS: str = "USE_DEFAULT_MODEL"
+
+/// Words that the designer shows. `viewer` is the number of the country that looks.
+@derive(Copy)
+priv struct Labels { texts: view content.texts.localisation.Localisation, facts: view HourFacts, rules: view ModelRules, viewer: u32 }
+priv fn Labels.said(labels: Labels, key: [u8]) -> Result<Vec<u8>, str> { match (try labels.texts.localise_bytes(key, [])) { .Ok(text) => .Ok(text.clone()), .Err(refused) => .Err(refused.why()) } }
+/// The text of a country for the key, or the one for all.
+priv fn Labels.said_for(labels: Labels, tag: [u8], key: [u8]) -> Result<Vec<u8>, str> {
+    let prefixed: Vec<u8> = tag.to_vec()
+    prefixed.push('_')
+    for byte in key { prefixed.push(byte) }
+    if utf8_or_none(prefixed) is .Some(text) && labels.texts.defines(text) { labels.said(prefixed) } else { labels.said(key) }
+}
+/// The tag of a country by its number, which was read into the facts before.
+priv fn Labels.tag(labels: Labels, number: u32, is_first: bool) -> Result<Vec<u8>, str> { if labels.facts.tags.known(number.to_u64() << 1 | (if is_first { 1u64 } else { 0u64 })) is .Some(place) { labels.facts.tags.values[place.to_u64()].clone() } else { .Err("model labels: country $number has no Countries row") } }
+
+/// What the list calls a design: its own name, or that of its type in the words of the country that made it (Rust: `Labels.display`).
+priv fn Labels.design(labels: Labels, design: Design) -> Result<Vec<u8>, str> {
+    let label: Vec<u8> = design.display_name.clone()
+    if label.is_empty() {
+        let tag: Vec<u8> = []
+        if design.origin.to_i32() > 0 {
+            match labels.tag(design.origin, false) { .Ok(own) => { tag = own }, .Err(why) => return .Err(why) }
+        } else if design.creator != 0 {
+            match labels.tag(design.creator, false) { .Ok(own) => { tag = own }, .Err(why) => return .Err(why) }
+            // A country that the game made up speaks as the one that it came from.
+            match labels.rules.made_up {
+                .Ok(tags) => if tags.contains(std.text.from_utf8_lossy(tag)) { match labels.tag(design.creator, true) { .Ok(own) => { tag = own }, .Err(why) => return .Err(why) } }
+                .Err(why) => return .Err(why.clone())
+            }
+        }
+        match labels.said_for(tag, std.bytes.of_str(labels.rules.arms[design.arm.to_u64()].name)) { .Ok(own) => { label = own }, .Err(why) => return .Err(why) }
+    }
+    if design.appends && !design.name.is_empty() {
+        label.push(' ')
+        for byte in design.name { label.push(byte) }
+    }
+    .Ok(label)
+}
+/// What it calls a design that a name was found through (Rust: `Labels.variant`).
+priv fn Labels.other_design(labels: Labels, design: Design) -> Result<Vec<u8>, str> {
+    if !design.display_name.is_empty() { return labels.design(design) }
+    let arm: view Arm = labels.rules.arms[design.arm.to_u64()]
+    let key: Vec<u8> = if arm.derived_name.is_empty() { arm.variant_name.clone() } else { arm.derived_name.clone() }
+    if key.is_empty() { return labels.design(design) }
+    if design.creator == 0 { return labels.said_for([], key) }
+    match labels.tag(design.creator, false) { .Ok(tag) => labels.said_for(tag, key), .Err(why) => .Err(why) }
+}
+priv fn Labels.unit(labels: Labels, key: str) -> Result<Vec<u8>, str> { match labels.tag(labels.viewer, false) { .Ok(tag) => labels.said_for(tag, std.bytes.of_str(key)), .Err(why) => .Err(why) } }
+priv fn Labels.of_source(labels: Labels, unit: str, source: NameSource) -> Result<Vec<u8>, str> {
+    let id: u64 = match source { .Subunit => return labels.unit(unit), .Listed(own) => own, .Best(own) => own }
+    let place = labels.facts.designs.known(id) ?? NOBODY
+    if place == NOBODY { return .Err("variant $id lacks its definition") }
+    let design: view Design = labels.facts.designs.values[place.to_u64()]
+    if design.arm == NOBODY { .Err(design.fault.clone()) } else { labels.other_design(design) }
+}
+
+/// Words that come again get a number behind them. Behind words that nobody knows nobody knows the numbers.
+fn number_repeats(mut labels: Vec<Result<Vec<u8>, str>>) {
+    let seen: Map<Vec<u8>, u32> = Map.new()
+    let unknown: Option<str> = .None
+    for at in 0..labels.len() {
+        if unknown is .Some(why) {
+            if labels[at] is .Ok(_) { labels[at] = .Err("its repeat number depends on an earlier unknown label ($why)") }
+            continue
+        }
+        match labels[at].clone() {
+            .Err(why) => { unknown = .Some(why) }
+            .Ok(text) => {
+                let count = (seen.get_cloned(text) ?? 0) + 1
+                seen.insert(text.clone(), count)
+                if count > 1 {
+                    text.push(' ')
+                    for byte in std.bytes.of_str("$count") { text.push(byte) }
+                    labels[at] = .Ok(text)
+                }
+            }
+        }
+    }
+}
+
+/// Which row of the list the game takes: the one that is called as the default is. Its table of rows has 256 places, so the row that fills one
+/// of these tables is taken too. None for an empty list, the place of the first when no row is meant.
+fn second_row(default: [u8], labels: [Result<Vec<u8>, str>]) -> Option<u64> fails { content.Refused } {
+    if labels.is_empty() { return .None }
+    let distinct: Set<Vec<u8>> = Set.new()
+    let _ = distinct.insert(default.to_vec())
+    let count: u64 = 0
+    for at in 0..labels.len() {
+        match labels[at] {
+            .Err(why) => fail content.Refused { why: "equipment model option labels unavailable: $why" }
+            .Ok(label) => {
+                if label.view_of() == default { return .Some(at) }
+                if distinct.insert(label.clone()) {
+                    count += 1
+                    if labels.len() >= 256 && count % 256 == 0 { return .Some(at) }
+                }
+            }
+        }
+    }
+    .Some(0)
+}
+
+/// Makes the list and takes the model out of it (Rust: `evaluate`).
+priv fn Choices.make_list(choices: Choices, tables: ChoiceTables, figures: Figures, rules: ModelRules, listing: Listing, holds: (u64, [content.parser.Item]) -> Result<bool, str>) -> Option<(Level, str)> fails { content.Refused } {
+    let labels = Labels { texts: tables.basis.texts, facts: choices.facts, rules, viewer: listing.viewer }
+    // Models of designs and models of kinds of units, each by how well the kind of unit fits what was chosen.
+    let (by_design, by_unit): ([Vec<ListedModel>; 3], [Vec<ListedModel>; 3]) = ([[], [], []], [[], [], []])
+    let seen: Set<str> = Set.new()
+    for group in listing.shape.groups {
+        let unit: view script.texts.sub_units.SubUnit = rules.units.units()[group.unit.to_u64()]
+        if !reaches(listing.chosen, unit.category, listing.strict) { continue }
+        for listed in listing.designs { if group.needs_any(rules.arms[listed.arm.to_u64()].archetype) { choices.add_design(tables, figures, rules, labels, listing, group, listed, holds, mut seen, mut by_design, mut by_unit)? } }
+    }
+    let default: Vec<u8> = match labels.said(DEFAULT_WORDS) { .Ok(text) => text, .Err(why) => fail content.Refused { why } }
+    let rows: Vec<ListedModel> = []
+    let taken: Set<str> = Set.new()
+    let _ = taken.insert("")
+    for bins in [by_design, by_unit] { for bin in bins { for model in bin { if taken.insert(model.entity.clone()) { rows.push(ListedModel { entity: model.entity.clone(), is_graphical: model.is_graphical, score: model.score, label: model.label.clone() }) } } } }
+    if rows.is_empty() { return .None }
+    let at: u64 = 0
+    // One model alone needs no words.
+    if rows.len() > 1 {
+        let words: Vec<Result<Vec<u8>, str>> = [row.label.clone() for row in rows]
+        at = second_row(default, words)? ?? 0
+    }
+    .Some((if rows[at].is_graphical { Level.Graphics } else { Level.Conventional }, rows[at].entity.clone()))
+}
+
+/// Adds the models of one design for one kind of unit to the lists, and those that the kind of unit has without a design.
+priv fn Choices.add_design(choices: Choices, tables: ChoiceTables, figures: Figures, rules: ModelRules, labels: Labels, listing: Listing, group: ShapeGroup, listed: Listed, holds: (u64, [content.parser.Item]) -> Result<bool, str>, mut seen: Set<str>, mut by_design: [Vec<ListedModel>; 3], mut by_unit: [Vec<ListedModel>; 3]) fails { content.Refused } {
+    let unit: view script.texts.sub_units.SubUnit = rules.units.units()[group.unit.to_u64()]
+    let place = choices.facts.designs.known(listed.design) ?? NOBODY
+    if place == NOBODY { fail content.Refused { why: "model roster variant ${listed.design} lacks its definition" } }
+    let design = design_or_fail(choices.facts.designs.values, place)?
+    let country = design_country(design, unit.category, listing.first_country)
+    let models = choices.models_of(tables.viewer, figures, rules, labels, group, listed, design, country, holds)?
+    let hundreds = group.count.wrapping_mul(100)
+    let normal = unit.model_priority ?? hundreds.wrapping_add(10).wrapping_add(rules.arms[listed.arm.to_u64()].priority).wrapping_mul(10)
+    let explicit = unit.model_priority ?? hundreds.wrapping_add(110).wrapping_mul(10)
+    let bits = listing.chosen.to_u32()
+    while bits != 0 {
+        let outer = bits & (0u32).wrapping_sub(bits)
+        bits = bits & (bits - 1)
+        let own_bits = unit.category.to_u32()
+        while own_bits != 0 {
+            let inner = own_bits & (0u32).wrapping_sub(own_bits)
+            own_bits = own_bits & (own_bits - 1)
+            let bin = if inner == outer { 0u64 } else if listing.strict { continue } else if unit.model_priority is .Some(_) { 1u64 } else { 2u64 }
+            let next = models.len()
+            while next > 0 {
+                next -= 1
+                if !seen.insert(models[next].entity.clone()) { continue }
+                let score = (if std.bytes.of_str(models[next].entity) == design.saved { explicit } else { normal }).to_i64() * 100_000
+                let at = by_design[bin].view_of().partition_point({ old => old.score > score })
+                let model = ListedModel { entity: models[next].entity.clone(), is_graphical: models[next].is_graphical, score, label: models[next].label.clone() }
+                assert (try by_design[bin].insert(at, model)).is_ok()
+            }
+        }
+        let bin = if unit.category == outer.to_u64() { 0u64 } else if listing.strict { continue } else if unit.model_priority is .Some(_) { 1u64 } else { 2u64 }
+        choices.add_units_models(tables.viewer, figures, rules, labels, group, listing.second_country, normal, mut by_unit[bin])?
+    }
+}
+
+/// The models of a design for a kind of unit, with the words of the list, the heaviest first (Rust: `pair_candidates`).
+priv fn Choices.models_of(choices: Choices, viewer: map.reads.Viewer, figures: Figures, rules: ModelRules, labels: Labels, group: ShapeGroup, listed: Listed, design: Design, country: u32, holds: (u64, [content.parser.Item]) -> Result<bool, str>) -> Vec<ListedModel> fails { content.Refused } {
+    let arm: view Arm = rules.arms[design.arm.to_u64()]
+    if !arm.fault.is_empty() { fail content.Refused { why: arm.fault.clone() } }
+    if !rules.arms[arm.family.to_u64()].fault.is_empty() { fail content.Refused { why: rules.arms[arm.family.to_u64()].fault.clone() } }
+    let unit: view script.texts.sub_units.SubUnit = rules.units.units()[group.unit.to_u64()]
+    let (ideology, culture) = choices.maker_of(design, choices.facts.look_known(viewer, design.creator))?
+    let context = choices.pool_context(rules, design, arm, .Some(unit.key.clone()), ideology, culture, choices.facts.place_known(viewer, country))?
+    let candidates = rules.pools.lookup_with_limits(context, holds, { name => figures.entity(name) is .Some(_) })?
+    let graphical: Vec<str> = [own.entity.clone() for own in candidates]
+    let sources: Vec<(str, NameSource)> = []
+    let owner = choices.owner_of(viewer, country)?
+    if choices.facts.lineup_known(viewer, country, group.first()) is .Some(held) {
+        if !held.why.is_empty() { fail content.Refused { why: held.why.clone() } }
+        if !held.fault.is_empty() { fail content.Refused { why: held.fault.clone() } }
+        sources = add_named(NameGiven { tag: owner.0, cosmetic: owner.1, culture: owner.2, key: unit.key.clone(), sprite: unit.sprite.clone(), category: unit.category, selected: .Some(listed) }, held, rules, 0, { name => figures.entity(name) is .Some(_) }, mut candidates)?
+    }
+    let archetype = labels.said(std.bytes.of_str(rules.arms[arm.archetype.to_u64()].name))
+    let own_label = labels.design(design)
+    // The default stands before them in the list, so words like its own get a number.
+    let words: Vec<Result<Vec<u8>, str>> = [labels.said(DEFAULT_WORDS)]
+    for one in candidates {
+        if graphical.contains(one.entity) {
+            words.push(archetype.clone())
+            continue
+        }
+        let source: Option<NameSource> = .None
+        for made in sources { if made.0 == one.entity { source = .Some(made.1) } }
+        match source {
+            .Some(own) => words.push(if own == NameSource.Listed(design.id) || own == NameSource.Best(design.id) { own_label.clone() } else { labels.of_source(unit.key, own) })
+            .None => words.push(.Err("candidate ${one.entity} has no recorded producer"))
+        }
+    }
+    number_repeats(mut words)
+    [ListedModel { entity: candidates[at].entity.clone(), is_graphical: graphical.contains(candidates[at].entity), score: candidates[at].weight, label: words[at + 1].clone() } for at in 0..candidates.len()]
+}
+
+/// Adds the models that a kind of unit has without any design (Rust: `append_suffix`).
+priv fn Choices.add_units_models(choices: Choices, viewer: map.reads.Viewer, figures: Figures, rules: ModelRules, labels: Labels, group: ShapeGroup, country: u32, priority: i32, mut bin: Vec<ListedModel>) fails { content.Refused } {
+    if group.first() == NOBODY { return }
+    let unit: view script.texts.sub_units.SubUnit = rules.units.units()[group.unit.to_u64()]
+    let owner = choices.owner_of(viewer, country)?
+    let .Some(held) = choices.facts.lineup_known(viewer, country, group.first()) else { return }
+    if !held.why.is_empty() { fail content.Refused { why: held.why.clone() } }
+    if !held.fault.is_empty() { fail content.Refused { why: held.fault.clone() } }
+    let candidates: Vec<content.graphics.equipment_graphics.Candidate> = [content.graphics.equipment_graphics.Candidate { entity: own.entity.clone(), weight: own.score } for own in bin]
+    let sources = add_named(NameGiven { tag: owner.0, cosmetic: owner.1, culture: owner.2, key: unit.key.clone(), sprite: unit.sprite.clone(), category: unit.category, selected: .None }, held, rules, priority, { name => figures.entity(name) is .Some(_) }, mut candidates)?
+    let made: Vec<ListedModel> = []
+    for one in candidates {
+        if bin.find_index({ own => own.entity == one.entity }) is .Some(at) {
+            made.push(ListedModel { entity: bin[at].entity.clone(), is_graphical: bin[at].is_graphical, score: bin[at].score, label: bin[at].label.clone() })
+            continue
+        }
+        let label: Result<Vec<u8>, str> = .Err("candidate ${one.entity} has no recorded producer")
+        for source in sources { if source.0 == one.entity { label = labels.of_source(unit.key, source.1) } }
+        made.push(ListedModel { entity: one.entity.clone(), is_graphical: false, score: one.weight, label })
+    }
+    bin = made
+}
+
+/// The tag, the cosmetic tag and the culture of a country whose models are tried.
+priv fn Choices.owner_of(choices: Choices, viewer: map.reads.Viewer, country: u32) -> (str, str, str) fails { content.Refused } {
+    let .Some(own) = choices.facts.country(choices.facts.look_known(viewer, country)) else { fail content.Refused { why: "model country $country naming is unavailable" } }
+    let .Some(culture) = own.graphical_culture else { fail content.Refused { why: "model country $country culture is unavailable" } }
+    (own.tag.clone(), own.cosmetic.clone(), culture.clone())
+}

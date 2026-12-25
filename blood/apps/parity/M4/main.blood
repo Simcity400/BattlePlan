@@ -4,6 +4,8 @@
 ///            answers, and with FULL the answers themselves.
 /// `plain`    ours alone: at every hour the short way of the vision against the long one, and how many hours have only the long one.
 /// `marks`    whether two who look are told of each battle, from the hour alone and when the run is followed for eight hours (reference/marks.rs).
+/// `walk`     ours alone: what the vision, the marks and the rooms of orders keep from hour to hour, against the same made anew.
+/// `whole`    the marks of whole runs at every hour (whole.blood, reference/whole.rs).
 /// `units`    the rules of battles, counters, ways and planes, as reference/units.rs asks them.
 /// `glides`   where units are drawn while the time runs, three pictures an hour, in the same file.
 /// `moves`    whether divisions and guns may go somewhere, and what the game says to it, as reference/ways.rs asks.
@@ -17,7 +19,7 @@ namespace parity_m4
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
     let args = std.os.args()
     if args.len() < 7 {
-        std.sys.Stdio.eprintln("usage: sight|marks|plain|units|glides|moves|straits|clock|forms GAME USER CACHE OUT RECORDING HOURS [FULL]")
+        std.sys.Stdio.eprintln("usage: sight|marks|plain|units|glides|moves|straits|clock|forms|whole|walk GAME USER CACHE OUT RECORDING HOURS [FULL]")
         return 2
     }
     provide { std.tasks.PoolTasks, codec.zstd.Library, sys.maths.C, sys.maths.C64, sys.files.Native, sys.process.Native, lua.Native, wgpu.Calls, wgpu.Memory, shade.Loader, std.Unsafe } { provide { shade.Com } { provide { map.world.PartReader.Own } { written(args) } } }
@@ -58,6 +60,7 @@ fn Out.lines(mut out: Out, name: str, lines: [str]) {
 }
 
 priv fn run(args: Vec<str>, mut out: Out) needs { All } fails { Broken } {
+    if args[0] == "whole" { return whole_marks(args, mut out)? }
     let tables = exe.tables.Tables.from_game(args[1]) catch { std.sys.IoError { path, .. } => fail Broken { why: "cannot read $path" } }
     let (mount, _) = content.layers.gather(content.layers.GatherOptions { game_dir: args[1].clone(), user_dir: args[2].clone(), cache_dir: args[3].clone(), dlc_order: .None }) catch { content.Failure { why, .. } => fail Broken { why } }
     mount.words = content.script.Vocabulary.of(tables.tables)
@@ -111,6 +114,7 @@ priv fn with_recording(args: Vec<str>, basis: map.world.Basis, names: record.der
     match args[0] {
         "sight" => sight(basis, recording, hours, mut out)?
         "marks" => battle_marks(basis, recording, hours, mut out)?
+        "walk" => walk(basis, recording, hours, mut out)?
         "plain" => plain(basis, recording, hours, mut out)?
         "glides" => glides(basis, names, recording, hours, mut out)?
         "units" => units(basis, names, recording, hours, mut out)?

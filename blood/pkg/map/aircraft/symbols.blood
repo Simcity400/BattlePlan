@@ -1,0 +1,298 @@
+/// Rings and signs that lie flat on the ground: how far radar sees, how far planes reach, planes on their way to another base.
+namespace map.aircraft
+
+@derive(Copy, Eq)
+pub struct Symbol {
+    /// Whose it is and in which state, for a pointer that rests on a radar station.
+    pub country: u32
+    pub state: u32
+    pub is_ours: bool
+    /// Whether it is shown when all are. Others only appear while a pointer rests on them.
+    pub is_listed: bool
+    pub position: [f32; 3]
+    pub diameter: f32
+    /// A fixed turn. The others go round.
+    pub angle: Option<i64>
+}
+
+pub struct Symbols {
+    pub rows: Vec<Symbol> = []
+    /// Why some are missing, each with how often.
+    pub refused: std.BTreeMap<str, u64> = std.BTreeMap.new()
+}
+pub fn Symbols.clear(mut symbols: Symbols) {
+    symbols.rows.clear()
+    if !symbols.refused.is_empty() { symbols.refused = std.BTreeMap.new() }
+}
+
+/// Radar stations of a country with one range, as M14 reads them from RadarCoverage.
+@derive(Copy, Eq)
+pub struct RadarGroup {
+    /// The slot of the country, where it is known.
+    pub country: Option<u32>
+    pub ordinal: u32
+    /// Whether it belongs to our family. None where the recording does not tell.
+    pub is_admitted: Option<bool>
+    pub state: Option<u32>
+    pub radius: Option<i64>
+}
+
+/// Adds the rings of radar in the app's order. `unknown` is why nobody can tell who belongs to our family (Rust: `Field::groups`). Under 10 us
+/// for all groups of an hour. The groups are sorted in place.
+pub fn Symbols.add_radar(mut symbols: Symbols, mut groups: Vec<RadarGroup>, unknown: str, ours: u32, centers: map.base.StateCenters, heights: map.base.HeightField) {
+    for group in groups {
+        if group.country is .None { map.units.tally(mut symbols.refused, "RadarCoverage country is unresolved", 1) } else if group.is_admitted is .None { map.units.tally(mut symbols.refused, "allied radar admission: $unknown", 1) }
+    }
+    groups.retain({ group => group.country is .Some(_) })
+    groups.sort_by { a, b => (a.country != .Some(ours)).cmp(b.country != .Some(ours)).then((a.country ?? 0).cmp(b.country ?? 0)).then(a.ordinal.cmp(b.ordinal)) }
+    for group in groups {
+        let (.Some(state), .Some(radius)) = (group.state, group.radius) else {
+            map.units.tally(mut symbols.refused, "radar range lacks certified radius or host state", 1)
+            continue
+        }
+        if !centers.has(state) {
+            map.units.tally(mut symbols.refused, "radar host state $state is not in recorded content", 1)
+            continue
+        }
+        let middle = try centers.get(state)
+        match middle {
+            .Err(refused) => map.units.tally(mut symbols.refused, refused.why, 1)
+            .Ok(at) => {
+                let (x, z) = (at[0].to_f32(), at[1].to_f32())
+                symbols.rows.push(Symbol {
+                    state, country: group.country ?? 0, is_ours: group.country == .Some(ours), is_listed: group.is_admitted ?? false, position: [x, heights.native_height(x, z), z]
+                    diameter: radius.wrapping_mul(2).to_f32() / 100000.0f32, angle: .None
+                })
+            }
+        }
+    }
+}
+
+/// Each has a picture and a pass of its own.
+@derive(Copy, Eq)
+pub enum SymbolKind { Radar, AirRange, AirTransfer }
+fn SymbolKind.label(kind: SymbolKind) -> str { match kind { .Radar => "Radar symbols", .AirRange => "Air ranges", .AirTransfer => "Air transfer progress" } }
+
+/// How the signs of a kind are turned now, by their places among those that are shown.
+struct Turning { angles: Vec<f64> = [], random: map.models.Random, repeats: bool = false }
+/// A whole turn, in hundred thousandths.
+priv const ONE_TURN: f64 = 100000.0 * 6.2831854820251465
+/// The game turns them once a picture, thirty times a second.
+priv const GAME_FRAME: f32 = 1.0f32 / 30.0f32
+
+/// Turns `count` signs on (Rust: `Pass::advance`, `turn`). A new one begins at an angle that chance decides. `step` is how far one goes in a
+/// picture of the game; of planes' ranges every second one goes the other way round.
+fn Turning.go_on(mut turning: Turning, kind: SymbolKind, count: u64, step: i64, elapsed: f32, still: bool) {
+    if still && !turning.repeats {
+        turning.repeats = true
+        turning.random = map.models.Random.from_counter(0)
+        turning.angles.clear()
+    }
+    turning.angles.truncate(count)
+    while turning.angles.len() < count {
+        let angle: f32 = 0.0
+        if step != 0 {
+            let word = turning.random.next_word()
+            angle = word.to_f32() / 2147483648.0f32 * 6.2831855f32
+        }
+        turning.angles.push(angle.to_f64() * 100000.0)
+    }
+    if step == 0 || !elapsed.is_finite() || elapsed <= 0.0f32 { return }
+    let far = step.to_f64() * elapsed.to_f64() / GAME_FRAME.to_f64()
+    for at in 0..turning.angles.len() {
+        let own = if kind == .AirRange && at % 2 == 1 { -far } else { far }
+        turning.angles[at] = (turning.angles[at] + own).rem_euclid(ONE_TURN)
+    }
+}
+
+/// Which of them are shown now.
+@derive(Copy, Eq)
+pub struct SymbolsAsk {
+    /// Whether all that are listed are shown, or only the one that `hovered` names.
+    pub is_on: bool = true
+    /// State and country of the station that a pointer rests on.
+    pub hovered: Option<(u32, u32)> = .None
+}
+fn SymbolsAsk.shows(ask: SymbolsAsk, symbol: Symbol) -> bool { if ask.is_on { symbol.is_listed } else { ask.hovered == .Some((symbol.state, symbol.country)) } }
+/// Which of the three colours of its kind it has: ours, others, and the one that the pointer rests on.
+fn SymbolsAsk.color(ask: SymbolsAsk, symbol: Symbol) -> u64 { if !ask.is_on { 0 } else if ask.hovered == .Some((symbol.state, symbol.country)) { 2 } else if symbol.is_ours { 0 } else { 1 } }
+
+/// The corners of a sign: place on the ground, and in the picture. The game draws them as a strip.
+priv const SIGN_CORNERS: [[f32; 6]; 4] = [
+    [-0.5f32, 0.0f32, -0.5f32, 0.0f32, 1.0f32, 0.0f32], [0.5f32, 0.0f32, -0.5f32, 1.0f32, 1.0f32, 0.0f32]
+    [-0.5f32, 0.0f32, 0.5f32, 0.0f32, 0.0f32, 0.0f32], [0.5f32, 0.0f32, 0.5f32, 1.0f32, 0.0f32, 0.0f32]
+]
+const SIGN_BYTES: u64 = 24
+/// Its picture, then what every shader of the ground is given.
+priv const SIGN_SLOTS: [map.ground.Shown; 16] = [
+    .Nothing, .Own(0), .Shadow, .Paint(.Kinds), .Paint(.Heights), .Paint(.AtlasNormal), .Paint(.Slopes), .Paint(.Lean1)
+    .Paint(.Lean2), .LightData, .LightPlaces, .Nothing, .Nothing, .Nothing, .Nothing, .Nothing
+]
+/// The registers that hold a picture. The first one has none.
+priv const SIGN_FILLED: u32 = 0x7fe
+priv const SIGN_REGISTER: u32 = 4
+priv const SIGN_BLOCK: u32 = 48
+priv const SIGN_TIME: u32 = 32
+
+/// A sign on a copy of the map, and where its block stands.
+@derive(Copy, Eq)
+priv struct SignDraw { copy: u32, block: u32 }
+
+/// The signs of a kind as one view draws them (Rust: `radar_symbols::Pass`).
+pub struct SymbolsView {
+    /// Why they are not drawn.
+    pub refusals: Vec<str> = []
+    /// What a person should hear, in the Rust app's words.
+    pub notes: Vec<str> = []
+    kind: SymbolKind = .Radar
+    turning: Turning = Turning { random: map.models.Random.new(0) }
+    /// Whether chance has begun: with the clock of the first picture.
+    is_begun: bool = false
+    /// One, or none when they are refused.
+    tied: Vec<map.base.Tied> = []
+    stencil: u32 = 0
+    /// How it moves by its shader alone.
+    motion: map.base.Motion = .Still
+    picture: Vec<map.base.CardPicture> = []
+    size: f32 = 0.0f32
+    colors: [[f32; 4]; 3] = [[0.0f32; 4]; 3]
+    step: i64 = 0
+    corners: map.base.Growing = map.base.Growing { label: "map symbol quad", usage: wgpu.BufferUsage.VERTEX }
+    is_sent: bool = false
+    copies: Vec<f32> = []
+    draws: Vec<SignDraw> = []
+    drawn: Vec<SignDraw> = []
+    moving: map.base.Motion = .Still
+}
+
+/// Compiles and makes the pipeline: on the pool. The picture, its size and colours are M2's part.
+pub fn SymbolsView.open(opening: map.ground.Opening, relief: map.world.Relief, arrows: map.view.Arrows, kind: SymbolKind) -> SymbolsView needs { map.world.Loading } fails { wgpu.CardFault } {
+    let view_ = SymbolsView { kind }
+    let told: view Result<map.view.SignLook, str> = match kind { .Radar => arrows.radar, .AirRange => arrows.air_range, .AirTransfer => arrows.air_transfer }
+    if told is .Err(why) { view_.refusals.push("${kind.label()}: 1 refused pass: $why") }
+    let .Ok(look) = told else { return view_ }
+    let shader = match kind { .Radar => "radar symbols", .AirRange => "air ranges", .AirTransfer => "air transfer progress" }
+    let formats = [look.picture.format]
+    let ask = ArrowAsk { shader, is_sign: true, mode: .Main, slots: SIGN_SLOTS, filled: SIGN_FILLED, register: SIGN_REGISTER, block: SIGN_BLOCK, written: SIGN_BLOCK, time: SIGN_TIME, own: formats }
+    let opened = try opening.shaders.with_fall_back(arrows.effect, opening.basis.layers()) { effect => try made_arrow(relief, opening, effect, look.technique, ask) }
+    match move opened {
+        .Ok(own) => {
+            if own.by_texel is .Some(line) { view_.notes.push(line.clone()) }
+            view_.stencil = own.stencil
+            view_.motion = own.motion
+            view_.tied.push(own.tied)
+        }
+        .Err(fault) => {
+            view_.refusals.push("${kind.label()}: 1 refused pass: Map shader map arrows: 1 refused pass: ${fault.why}")
+            return view_
+        }
+    }
+    view_.picture.push(look.picture)
+    view_.size = look.size
+    view_.colors = look.colors
+    view_.step = look.step
+    view_
+}
+
+/// Turns them on by `elapsed` seconds and puts those in view among the constants. True means: commands finished ahead no longer fit. With `still`
+/// (a film, a comparison) they begin at angles that are the same every time. Nothing in view costs nothing; 0.1 us each otherwise.
+pub fn SymbolsView.prepare(mut view_: SymbolsView, symbols: Symbols, ask: SymbolsAsk, camera: map.base.Camera, size: [u32; 2], elapsed: f32, time: f32, still: bool, card: wgpu.Card, mut constants: map.base.Constants, mut writes: map.base.Writes) -> bool needs { wgpu.Gpu, sys.maths.C } fails { wgpu.CardFault } {
+    if view_.tied.is_empty() { return false }
+    let count: u64 = 0
+    for symbol in symbols.rows { if ask.shows(symbol) { count += 1 } }
+    if !view_.is_begun && !still && count > 0 {
+        // The app takes the time of day. The clock of the pictures and the time since the last one are as good a chance.
+        view_.is_begun = true
+        view_.turning.random = map.models.Random.from_counter(mix(time.to_bits().to_u64(), elapsed.to_bits().to_u64()).to_u32())
+    }
+    view_.turning.go_on(view_.kind, count, view_.step, elapsed, still)
+    std.mem.swap(mut view_.draws, mut view_.drawn)
+    view_.draws.clear()
+    view_.moving = .Still
+    if count == 0 { return !view_.drawn.is_empty() }
+    view_.copies.clear()
+    map.ground.copies_in_view(camera, size, mut view_.copies)
+    for copy in 0..view_.copies.len() {
+        let sides = map.base.side_planes(camera.moved(-view_.copies[copy]), size)
+        let slot: u64 = 0
+        for symbol in symbols.rows {
+            if !ask.shows(symbol) { continue }
+            let turn = slot
+            slot += 1
+            let (at, wide) = (symbol.position, symbol.diameter * view_.size)
+            let half = wide * 0.5f32
+            if !sides.admits_box([at[0] - half, at[1], at[2] - half], [at[0] + half, at[1] + 0.01f32, at[2] + half], 0.0f32) { continue }
+            let color = view_.colors[ask.color(symbol)]
+            let angle = if symbol.angle is .Some(fixed) { fixed.to_f64() } else { view_.turning.angles[turn] }
+            let block = constants.add_floats([color[0], color[1], color[2], color[3], at[0], at[1], at[2], wide, time, 0.0f32, 0.0f32, (angle / 100000.0).to_f32()])
+            view_.draws.push(SignDraw { copy: copy.to_u32(), block })
+            view_.moving = view_.moving.or(if symbol.angle is .None && view_.step != 0 { .Coverage } else { view_.motion })
+        }
+    }
+    constants.keep_behind(view_.tied[0].widest_block())
+    let changed = view_.draws != view_.drawn
+    if view_.draws.is_empty() { return changed }
+    if view_.corners.fit(card, 4 * SIGN_BYTES, 4 * SIGN_BYTES)? {
+        view_.is_sent = false
+        changed = true
+    }
+    if !view_.is_sent {
+        let words: Vec<u32> = []
+        for corner in SIGN_CORNERS { for value in corner { words.push(value.to_bits()) } }
+        writes.put(view_.corners.buffer(), 0, words)
+        view_.is_sent = true
+    }
+    changed
+}
+
+pub fn SymbolsView.bind(mut view_: SymbolsView, relief: map.world.Relief, passes: shade.Passes, pictures: map.ground.ViewPictures, constants: map.base.Constants, card: wgpu.Card) -> bool needs { wgpu.Gpu } fails { shade.ShaderFault, wgpu.CardFault } {
+    if view_.draws.is_empty() { return false }
+    let no_cube = passes.empty_cube(card)?
+    let none = relief.picture(.Nothing).view_
+    let own = map.ground.Own { pictures: [view_.picture[0].view_, none, none, none, none] }
+    let changed = view_.tied[0].bind_constants(card, constants.at_card(), .None)?
+    if view_.tied[0].bind_pictures(card, 0, map.ground.views_of(SIGN_SLOTS, relief, pictures, own), no_cube)? { changed = true }
+    changed
+}
+
+/// One draw each, in a pass with the colours and the depth of the scene kept (Rust: `radar coverage map symbols`).
+pub fn SymbolsView.draw(view_: SymbolsView, constants: map.base.Constants, mut pass: wgpu.RenderPass) needs { wgpu.Gpu } {
+    if view_.draws.is_empty() { return }
+    let tied: view map.base.Tied = view_.tied[0]
+    tied.begin(mut pass)
+    tied.set_pictures(mut pass, 0)
+    if view_.stencil != 0 { pass.set_stencil(view_.stencil) }
+    pass.set_vertex(0, view_.corners.buffer().whole())
+    for draw in view_.draws {
+        // Its own block stands at the register behind those that `Tied.set_constants` knows.
+        let offsets: [u32; 12] = [0; 12]
+        let count: u64 = 0
+        for block in tied.pass.blocks {
+            let register = block.binding / 2
+            offsets[count] = if register == 0 { constants.frame(draw.copy) } else if register == SIGN_REGISTER { draw.block } else { constants.light_grid }
+            count += 1
+        }
+        pass.set_group(0, tied.constants[0], offsets[0..count])
+        pass.draw(4, 1, 0, 0)
+    }
+    if view_.stencil != 0 { pass.set_stencil(0) }
+}
+
+/// Whether they still turn while the hour stands.
+pub fn SymbolsView.motion(view_: SymbolsView) -> map.base.Motion { view_.moving }
+/// The app's lines about them.
+pub fn SymbolsView.told(view_: SymbolsView, symbols: Symbols) -> Vec<str> {
+    let label = view_.kind.label()
+    let out: Vec<str> = []
+    symbols.refused.for_each { reason, count => out.push("$label: $count refused groups: $reason") }
+    if symbols.rows.any({ symbol => symbol.angle is .None }) { out.push("$label rotation starts a fresh presentation: the game's unsaved initial angles are not recorded.") }
+    out
+}
+/// What was prepared last never reached the card.
+pub fn SymbolsView.lost(mut view_: SymbolsView) { view_.is_sent = false }
+/// Lets go of the pictures that the view is drawn into, before they are released.
+pub fn SymbolsView.untie(mut view_: SymbolsView) needs { wgpu.Gpu } { for own in mut view_.tied { own.release() } }
+pub fn SymbolsView.release(mut view_: SymbolsView) needs { wgpu.Gpu } {
+    view_.untie()
+    view_.corners.release()
+}

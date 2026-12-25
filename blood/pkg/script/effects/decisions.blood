@@ -1,0 +1,553 @@
+/// Effects on decisions, missions and events.
+namespace script.effects
+
+/// Scopes that the game makes for a text: a country, and what it is aimed at as its FROM. The numbers stand for the random words in the text.
+priv const RANDOM_COUNT_GAP: str = "decision random items is not complete for this decision-description seed"
+
+priv fn Telling.decisions(telling: Telling, mut w: Work) -> view content.politics.decisions.Database from { telling } fails { content.Refused } { w.need(.Decisions, telling.lent.content.decisions)? }
+/// The decision of the name. Nothing: the game has none, and says nothing then.
+priv fn Telling.decision(telling: Telling, mut w: Work, id: [u8]) -> Option<view content.politics.decisions.Decision> from { telling } fails { content.Refused } {
+    let database = telling.decisions(mut w)?
+    telling.proven(mut w, "decisions", id)?
+    let found = database.decision(id)?
+    if found is .None { telling.proven_absent(mut w, "decisions")? }
+    found
+}
+/// The same for effects that never ask whether a mod may have changed it.
+priv fn Telling.plain_decision(telling: Telling, mut w: Work, id: [u8]) -> Option<view content.politics.decisions.Decision> from { telling } fails { content.Refused } {
+    let .Some(database) = w.part(.Decisions, telling.lent.content.decisions) else { fail refused("decision content is unread") }
+    database.decision(id)?
+}
+
+/// What the country calls a decision, with what stands in brackets worked out in the scope.
+fn Telling.decision_title(telling: Telling, mut w: Work, own: content.politics.decisions.Decision, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
+    let country = current_country(scopes)?
+    let tag = telling.tag(mut w, country)?
+    let rows = telling.texts.rows()
+    telling.whole(mut w, .CountryAppearance)?
+    let .Some(look) = telling.country_place(rows.country_appearance, country) else { fail refused("country appearance lacks decision-name cosmetic tag") }
+    telling.whole(mut w, .Politics)?
+    let .Some(politics) = telling.country_place(rows.politics, country) else { fail refused("Politics lacks decision-name ruling party") }
+    let .Some(ruling) = rows.politics[politics].ruling_party else { fail refused("decision-name ruling party is absent") }
+    telling.whole(mut w, .PoliticalParties)?
+    let party: Option<u64> = .None
+    for raw in telling.texts.given.world.numbers_of(country) { if party is .None { party = script.triggers.at_key(rows.political_parties, script.triggers.pair(raw, ruling)) } }
+    let .Some(at) = party else { fail refused("political parties lacks decision-name ruling ideology") }
+    let bad = "decision-name key is not UTF-8"
+    let cosmetic = utf8(content.parser.c_string(rows.country_appearance[look].cosmetic_tag), bad)?
+    let ideology = utf8(content.parser.c_string(rows.political_parties[at].token), bad)?
+    let key = own.name_key(tag, cosmetic, ideology, { asked => telling.texts.localisation.defines(asked) })?
+    telling.localised(mut w, key, [], scopes, true)?
+}
+
+/// The number that the random words of a decision's text come from, or why nobody knows it. `row`: the decision as it was recorded.
+priv fn Telling.description_seed(telling: Telling, mut w: Work, own: content.politics.decisions.Decision, row: Option<view record.tables.domains.politics.DecisionRow>, owner: u32, target: i32) -> Result<u32, str> {
+    let game_seed: Option<i32> = match (try telling.clock_seed(mut w)) { .Ok(seed) => seed, .Err(_) => return .Err("Clock decision-description seed is unavailable") }
+    let .Some(seed) = game_seed else { return .Err("Clock lacks decision-description seed") }
+    let more: i32 = 0
+    if !own.fixed_random_seed {
+        if row is .Some(recorded) {
+            match recorded.description_seed {
+                .NotRecorded => return .Err("description seed of decisions not recorded")
+                .Value(.None) => return .Err("Decisions description_seed is unread")
+                .Value(.Some(number)) => { more = number ?? 0 }
+            }
+        } else {
+            if !telling.is_whole(mut w, .DecisionRandomItems) { return .Err(RANDOM_COUNT_GAP) }
+            let rows = telling.lent.operands.decision_random_items
+            let first: Option<u64> = .None
+            for at in telling.country_places(rows, owner) {
+                if rows[at].target != target.to_u32() || !content.parser.same_word(rows[at].token, own.id) { continue }
+                if first is .Some(known) && rows[known].ordinal <= rows[at].ordinal { continue }
+                first = .Some(at)
+            }
+            if first is .Some(at) { more = rows[at].count }
+        }
+    }
+    .Ok(seed.wrapping_add(own.seed_component).wrapping_add(more).wrapping_add(target).to_u32())
+}
+/// Adds the country and what the decision is aimed at to the graph. Says where the country stands, and where its FROM.
+priv fn Work.decision_scopes(mut w: Work, owner: u32, target: Option<script.triggers.EventObject>, seed: Result<u32, str>) -> (u64, u64) {
+    let own = script.triggers.EventScope.of(.Country(owner))
+    let aimed = script.triggers.EventScope.of(target ?? .Country(owner))
+    match seed {
+        .Ok(number) => {
+            own.random_seed = script.texts.scope_seed(number)
+            own.random_counter = script.texts.scope_counter(number)
+            aimed.random_seed = script.texts.scope_seed(own.random_seed)
+            aimed.random_counter = script.texts.scope_counter(own.random_seed)
+        }
+        .Err(why) => {
+            own.random_seed_refusal = .Some(why.clone())
+            aimed.random_seed_refusal = .Some(why.clone())
+        }
+    }
+    let at = w.scope_count()
+    if target is .None {
+        let _ = w.push_scope(aimed)
+        return (at, at)
+    }
+    own.r#from = .Scope(at + 1)
+    let _ = w.push_scope(own)
+    let _ = w.push_scope(aimed)
+    (at, at + 1)
+}
+/// A country with the random numbers of a scope that nothing led to; `state` is its FROM.
+fn Telling.seeded_country(telling: Telling, mut w: Work, owner: u32, state: Option<u32>) -> script.triggers.Scopes fails { content.Refused } {
+    let at = w.scope_count()
+    let own = script.triggers.EventScope.of(.Country(owner))
+    own.random_seed = script.texts.scope_seed(0)
+    own.random_counter = script.texts.scope_counter(0)
+    if state is .Some(_) { own.r#from = .Scope(at + 1) }
+    let _ = w.push_scope(own)
+    if state is .Some(id) { let _ = w.push_scope(script.triggers.EventScope.of(.State(id))) }
+    telling.scopes_at(mut w, at)?
+}
+/// Puts the state that the decision marks on the map behind its target.
+priv fn Telling.with_highlight(telling: Telling, mut w: Work, own: content.politics.decisions.Decision, places: (u64, u64)) -> script.triggers.Scopes fails { content.Refused } {
+    let scopes = telling.scopes_at(mut w, places.0)?
+    if own.has_state_targets || telling.has_conditions(mut w, own.highlight_conditions)? {
+        if telling.highlighted_state(mut w, own, scopes)? is .Some(state) {
+            let at = w.push_scope(script.triggers.EventScope.of(.State(state)))
+            let graph = w.take_graph()
+            graph.scopes[places.1].r#from = .Scope(at)
+            w.put_graph(graph)
+        }
+    }
+    telling.scopes_at(mut w, places.0)?
+}
+/// One of the states that the decision marks.
+priv fn Telling.highlighted_state(telling: Telling, mut w: Work, own: content.politics.decisions.Decision, scopes: script.triggers.Scopes) -> Option<u32> fails { content.Refused } {
+    if scopes.this is .State(state) && state != script.triggers.NULL_STATE { return .Some(state) }
+    if scopes.r#from is .Some(.State(state)) && state != script.triggers.NULL_STATE { return .Some(state) }
+    telling.whole(mut w, .States)?
+    let .Some(owner) = country_in(scopes.this) else { return .None }
+    let world = telling.texts.given.world
+    let found: std.BTreeSet<u32> = std.BTreeSet.new()
+    let root = telling.seeded_country(mut w, owner, .None)?
+    if telling.holds(mut w, own.target_root_trigger, root)? {
+        let asked: Vec<u32> = []
+        for array in own.target_arrays { for scope in telling.array_scopes(mut w, array, scopes)? { if scope is .Some(.State(state)) { asked.push(state) } } }
+        for operand in own.target_states { asked.push(telling.scoped_state(mut w, operand, scopes)?) }
+        for state in asked {
+            if state == 0 || found.contains(state) || world.state_row(mut w.e.notes, state) is .None { continue }
+            let selected = telling.seeded_country(mut w, owner, .Some(state))?
+            if telling.holds(mut w, own.target_trigger, selected)? { let _ = found.insert(state) }
+        }
+    }
+    if found.is_empty() && telling.has_conditions(mut w, own.highlight_conditions)? {
+        let ids = world.state_ids(mut w.e.notes) catch { why => fail told(why) }
+        for state in ids {
+            if state == 0 { continue }
+            let before = w.scope_count()
+            let selected = telling.with_this(mut w, scopes, .State(state))?
+            let marked = telling.holds(mut w, own.highlight_conditions, selected)?
+            let graph = w.take_graph()
+            graph.cut(before)
+            w.put_graph(graph)
+            if marked { let _ = found.insert(state) }
+        }
+    }
+    if found.is_empty() { return .None }
+    let .Some(cursor) = scopes.cursor else { fail refused("decision highlight lacks scope cursor") }
+    let .Some(scope) = w.scope_at(cursor) else { fail refused("decision highlight lacks scope cursor") }
+    let states = found.to_vec_cloned()
+    .Some(states[scope.random_draw()?.to_u64() % states.len()])
+}
+/// The scopes of a decision that is not aimed at anything yet, or only by this effect.
+priv fn Telling.decision_scope(telling: Telling, mut w: Work, own: content.politics.decisions.Decision, owner: u32, country: Option<u32>, state: u32, highlight: bool) -> script.triggers.Scopes fails { content.Refused } {
+    let target = (country ?? state).to_i32()
+    let recorded: Option<view record.tables.domains.politics.DecisionRow> = .None
+    if !own.fixed_random_seed && telling.is_whole(mut w, .Decisions) {
+        let rows = telling.lent.operands.decisions
+        let first: Option<u64> = .None
+        for at in telling.decision_places(owner) {
+            if rows[at].numeric_target != state || !content.parser.same_word(rows[at].token, own.id) { continue }
+            let aimed: Option<u32> = if rows[at].country_target == 0 { .None } else { telling.slot(mut w, rows[at].country_target) }
+            if aimed != country { continue }
+            if first is .Some(known) && rows[known].ordinal <= rows[at].ordinal { continue }
+            first = .Some(at)
+        }
+        if first is .Some(at) { recorded = .Some(rows[at]) }
+    }
+    let seed = telling.description_seed(mut w, own, recorded, owner, target)
+    let object: Option<script.triggers.EventObject> = if country is .Some(id) { .Some(.Country(id)) } else if state != 0 { .Some(.State(state)) } else { .None }
+    let places = w.decision_scopes(owner, object, seed)
+    if highlight { telling.with_highlight(mut w, own, places)? } else { telling.scopes_at(mut w, places.0)? }
+}
+/// The places of the country's decisions in the table.
+priv fn Telling.decision_places(telling: Telling, owner: u32) -> Vec<u64> {
+    let rows = telling.lent.operands.decisions
+    let places: Vec<u64> = []
+    for raw in telling.texts.given.world.numbers_of(owner) {
+        let high = raw.to_u64() >> 24
+        let low = raw.to_u64() << 40
+        let (start, end) = script.triggers.span(rows, uint.U128.from_halves(high, low), uint.U128.from_halves(high, low | 0xff_ffff_ffff))
+        for at in start..end { places.push(at) }
+    }
+    places
+}
+
+/// `activate_decision`, `remove_decision` and their like for missions.
+fn Telling.decision_effect(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
+    let tooltip = item.keyword_is("activate_mission_tooltip")
+    let id: Vec<u8> = []
+    if item.value.scalar() is .Some(own) { id = own.to_vec() } else if tooltip || item.keyword_is("activate_mission") || item.keyword_is("remove_mission") { id = text_field(children(item) ?? [], "mission") ?? [] }
+    let .Some(definition) = telling.decision(mut w, id)? else { return "" }
+    let name = telling.decision_title(mut w, definition, scopes)?
+    let description = text_field(children(item) ?? [], "desc") ?? []
+    if tooltip && !description.is_empty() { name.push(telling.line(mut w, description, [], scopes, true)?) }
+    let key = if item.keyword_is("activate_decision") { "EFFECT_ACTIVATE_DECISION" } else if item.keyword_is("remove_decision") { "EFFECT_REMOVE_DECISION" } else if item.keyword_is("remove_mission") { "EFFECT_REMOVE_MISSION" } else { "EFFECT_ACTIVATES_MISSION" }
+    telling.native_line(mut w, key, [("NAME", .Text(name))], scopes, true)?
+}
+/// The country may take the decision again.
+fn Telling.decision_cooldown(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
+    let .Some(definition) = telling.decision(mut w, item.value.scalar() ?? b"")? else { return "" }
+    let owner = current_country(scopes)?
+    let selected = telling.decision_scope(mut w, definition, owner, .None, 0, true)?
+    let name = telling.decision_title(mut w, definition, selected)?
+    telling.native_line(mut w, "EFFECT_REMOVE_DECISION", [("NAME", .Text(name))], scopes, true)?
+}
+fn Telling.decision_days(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
+    let fields = children(item) ?? []
+    let .Some(definition) = telling.plain_decision(mut w, text_field(fields, "decision") ?? [])? else { return "" }
+    let name = telling.decision_title(mut w, definition, scopes)?
+    let days = whole_field(fields, "days", 0)
+    telling.line(mut w, if days < 0 { "REMOVE_DAYS_TO_DECISION" } else { "ADD_DAYS_TO_DECISION" }, [("DAYS", .Int32((0i32).wrapping_sub(days))), ("DECISION", .Text(name))], scopes, true)?
+}
+fn Telling.mission_days(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
+    let fields = children(item) ?? []
+    let .Some(definition) = telling.decision(mut w, text_field(fields, "mission") ?? [])? else { return "" }
+    let days: i32 = if scalar_field(fields, "days") is .Some(operand) { rounded(telling.scoped_value(mut w, operand, scopes)?) } else { 0 }
+    if days == 0 { return "" }
+    let name = telling.decision_title(mut w, definition, scopes)?
+    telling.native_line(mut w, if days < 0 { "REMOVE_DAYS_TO_MISSION" } else { "ADD_DAYS_TO_MISSION" }, [("DAYS", .Int32(if days < 0 { (0i32).wrapping_sub(days) } else { days })), ("MISSION", .Text(name))], scopes, true)?
+}
+fn Telling.decision_category(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
+    let id = item.value.scalar() ?? b""
+    let database = telling.decisions(mut w)?
+    telling.proven(mut w, "decisions", id)?
+    let .Some(key) = database.category(id)? else {
+        telling.proven_absent(mut w, "decisions")?
+        return ""
+    }
+    let name = telling.localised(mut w, key, [], scopes, true)?
+    telling.native_line(mut w, "EFFECT_UNLOCK_DECISION_CATEGORY", [("NAME", .Text(name))], scopes, true)?
+}
+
+/// Whom a decision is aimed at: a country, or a state, which is 0 without one.
+priv fn Telling.decision_target(telling: Telling, mut w: Work, target: Option<view content.parser.Item>, scopes: script.triggers.Scopes) -> (Option<u32>, u32) fails { content.Refused } {
+    if target is .Some(item) {
+        let value = item.value.scalar() ?? b""
+        let parsed = telling.parsed(mut w, utf8(content.parser.c_string(value), "decision target is not UTF-8")?, item.quoted())
+        if parsed is .Keyword(_) | .EventTarget { .. } {
+            let .Some(entered) = telling.enter_scope(mut w, parsed, scopes)? else { return (.None, 0) }
+            return aimed_at(entered.this)
+        }
+        if telling.scoped_country(mut w, value, scopes)? is .Some(country) { return (.Some(country), 0) }
+        let state = telling.scoped_state(mut w, value, scopes)?
+        if state != 0 { return (.None, state) }
+    }
+    aimed_at(scopes.this)
+}
+priv fn aimed_at(scope: script.triggers.Scope) -> (Option<u32>, u32) { if country_in(scope) is .Some(country) { (.Some(country), 0) } else if scope is .State(state) { (.None, state) } else { (.None, 0) } }
+
+fn Telling.activate_targeted(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
+    let fields = children(item) ?? []
+    let .Some(definition) = telling.decision(mut w, text_field(fields, "decision") ?? [])? else { return "" }
+    let (country, state) = telling.decision_target(mut w, field(fields, "target"), scopes)?
+    if country is .None && state == 0 { return "" }
+    let owner = current_country(scopes)?
+    let selected = telling.decision_scope(mut w, definition, owner, country, state, true)?
+    let name = telling.decision_title(mut w, definition, selected)?
+    telling.native_line(mut w, "EFFECT_ACTIVATE_TARGETED_DECISION", [("NAME", .Text(name))], scopes, true)?
+}
+fn Telling.remove_targeted(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
+    let fields = children(item) ?? []
+    let .Some(definition) = telling.plain_decision(mut w, text_field(fields, "decision") ?? [])? else { return "" }
+    let .Some(owner) = country_in(scopes.this) else { fail refused("remove_targeted_decision scope has no country") }
+    let (country, state) = telling.decision_target(mut w, field(fields, "target"), scopes)?
+    if country is .None && state == 0 { return "" }
+    let .Some(at) = telling.recorded_decision(mut w, definition, owner, country, state)? else { return "" }
+    if definition.refused is .Some(why) { fail refused(why.clone()) }
+    let row = telling.lent.operands.decisions[at]
+    let target: Option<u32> = .None
+    if row.country_target != 0 {
+        target = telling.slot(mut w, row.country_target)
+        if target is .None { fail refused("country links lacks decision title target") }
+    }
+    let seed = telling.description_seed(mut w, definition, .Some(row), owner, (target ?? row.numeric_target).to_i32())
+    let object: script.triggers.EventObject = if target is .Some(id) { .Country(id) } else { .State(row.numeric_target) }
+    let places = w.decision_scopes(owner, .Some(object), seed)
+    let selected = telling.with_highlight(mut w, definition, places)?
+    let name = telling.decision_title(mut w, definition, selected)?
+    telling.line(mut w, "EFFECT_REMOVE_TARGETED_DECISION", [("NAME", .Text(name))], scopes, true)?
+}
+/// Where the country's decision with this target stands. A decision and a mission of one name are told apart by the list that they stand in.
+priv fn Telling.recorded_decision(telling: Telling, mut w: Work, own: content.politics.decisions.Decision, owner: u32, country: Option<u32>, state: u32) -> Option<u64> fails { content.Refused } {
+    telling.whole(mut w, .Decisions)?
+    let rows = telling.lent.operands.decisions
+    let container: u8 = if own.mission { 4 } else { 3 }
+    let found: Vec<u64> = [at for at in 0..rows.len() if rows[at].container == container && content.parser.same_word(rows[at].token, own.id)]
+    found.sort_by { a, b => rows[a].ordinal.cmp(rows[b].ordinal) }
+    for at in found {
+        let .Some(slot) = telling.slot(mut w, rows[at].country) else { fail refused("country links lacks Decisions owner ${rows[at].country}") }
+        if slot != owner || rows[at].numeric_target != state { continue }
+        let aimed: Option<u32> = .None
+        if rows[at].country_target != 0 {
+            aimed = telling.slot(mut w, rows[at].country_target)
+            if aimed is .None { fail refused("country links lacks Decisions target ${rows[at].country_target}") }
+        }
+        if aimed == country { return .Some(at) }
+    }
+    .None
+}
+
+/// `unlock_decision_tooltip`: the decision, and on request what it does and what holds while it is active.
+fn Telling.unlock_decision(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
+    let fields = children(item) ?? []
+    let id: Vec<u8> = if item.value.scalar() is .Some(own) { own.to_vec() } else { text_field(fields, "decision") ?? [] }
+    let .Some(definition) = telling.decision(mut w, id)? else { return telling.native_line(mut w, "EFFECT_UNLOCK_DECISION", [("NAME", .Text("")), ("EFFECT", .Text(""))], scopes, true)? }
+    let name = telling.decision_title(mut w, definition, scopes)?
+    let effects = ""
+    if content.parser.read_bool_field(fields, "show_effect_tooltip", false) {
+        for removal in [false, true] {
+            let body: [content.parser.Item] = if removal { definition.remove_effect } else { definition.complete_effect }
+            if body.is_empty() { continue }
+            let owner = current_country(scopes)?
+            match (try telling.decision_scope(mut w, definition, owner, .None, 0, false)) {
+                .Ok(selected) => effects.push(telling.decision_section(mut w, definition, body, selected, removal, scopes)?)
+                .Err(lost) => telling.refuse(mut w, "decision tooltip", "key unlock_decision_tooltip: ${lost.why}")
+            }
+        }
+        if !effects.is_empty() { effects = "\n$effects" }
+    }
+    if content.parser.read_bool_field(fields, "show_modifiers", false) && (!definition.modifier.is_empty() || !definition.targeted_modifier.is_empty()) {
+        match (try telling.decision_modifiers(mut w, definition, scopes)) {
+            .Ok(modifiers) => if !modifiers.is_empty() {
+                if effects.is_empty() || effects.ends_with("\n") { effects.push("\n") }
+                effects.push("${telling.localised(mut w, "DECISION_WHILE_ACTIVE", [], scopes, true)?}\n$modifiers")
+            }
+            .Err(lost) => telling.refuse(mut w, "decision tooltip", "key unlock_decision_tooltip: ${lost.why}")
+        }
+    }
+    telling.native_line(mut w, if definition.power_balance { "EFFECT_UNLOCK_DECISION_BOP" } else { "EFFECT_UNLOCK_DECISION" }, [("NAME", .Text(name)), ("EFFECT", .Text(effects))], scopes, true)?
+}
+/// What happens when the decision is taken, or when it ends.
+priv fn Telling.decision_section(telling: Telling, mut w: Work, own: content.politics.decisions.Decision, body: [content.parser.Item], selected: script.triggers.Scopes, removal: bool, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
+    w.enter_hop()?
+    let text = telling.group(mut w, body, selected, 0)
+    w.leave_hop()
+    if text.is_empty() { return "" }
+    let out = "${telling.native_line(mut w, if removal { "EFFECT_UNLOCK_DECISION_REMOVE_HEADER" } else { "EFFECT_UNLOCK_DECISION_SELECT_HEADER" }, [], scopes, true)?}$text"
+    if removal { return out }
+    match (try telling.removal_delay(mut w, own, scopes)) {
+        .Ok(days) => if days > 0 { out.push(telling.native_line(mut w, "EFFECT_UNLOCK_DECISION_TIMED_HEADER", [("DAYS", .Int32(days))], scopes, true)?) }
+        .Err(lost) => telling.refuse(mut w, "decision tooltip", "key unlock_decision_tooltip: ${lost.why}")
+    }
+    out
+}
+/// After how many days the decision ends.
+priv fn Telling.removal_delay(telling: Telling, mut w: Work, own: content.politics.decisions.Decision, scopes: script.triggers.Scopes) -> i32 fails { content.Refused } {
+    if own.days_remove.is_empty() { return 0 }
+    let country = current_country(scopes)?
+    let selected = telling.seeded_country(mut w, country, .None)?
+    let days = (telling.scoped_value(mut w, own.days_remove, selected)? / 100_000).to_i32()
+    if days <= 0 { return days }
+    let .Some(features) = telling.features(mut w)? else { fail refused("simulation features lacks instant_decisions") }
+    let held = features.instant_decisions.require("instant decisions of simulation features") catch { why => fail from_rows(why) }
+    let .Some(instant) = held else { fail refused("instant decisions of simulation features capture refused") }
+    if instant != 0 { 1 } else { days }
+}
+priv fn Telling.decision_modifiers(telling: Telling, mut w: Work, own: content.politics.decisions.Decision, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
+    let text = telling.modifier_lines(mut w, content.script.modifiers.values(own.modifier), "", Listing.every())?
+    for fields in own.targeted_modifier {
+        let place: Option<u64> = .None
+        for at in 0..fields.len() { if fields[at].keyword_is("tag") || fields[at].keyword_is("key") { place = .Some(at) } }
+        let .Some(at) = place else { continue }
+        let .Some(country) = telling.country_target(mut w, fields[at], scopes)? else { continue }
+        newline(mut text)
+        let selected = telling.seeded_country(mut w, country, .None)?
+        text.push("\u{11}H${telling.expanded(mut w, "[THIS.GetNameWithFlag]", selected)?}\u{11}!\n")
+        text.push(telling.modifier_lines(mut w, content.script.modifiers.targeted(fields).modifiers, "  ", Listing.every())?)
+    }
+    text
+}
+
+/// The event that an effect fires. Whoever may ask for events gets told which are still to be read.
+fn Telling.event(telling: Telling, mut w: Work, id: [u8]) -> view content.events.Event from { telling } fails { content.Refused } {
+    if !telling.events { fail refused("referenced event lookup unavailable") }
+    let key = content.parser.c_string(id).to_vec()
+    let .Some(found) = telling.lent.content.events.get_view(key) else {
+        w.miss_event(key)
+        fail refused("event ${lossy(id)} was not read yet")
+    }
+    let .Some(own) = lent_ok(found) else { fail refused(if found is .Err(why) { why.clone() } else { NOT_YET.clone() }) }
+    if own.refused is .Some(why) { fail refused(why.clone()) }
+    own
+}
+/// A scope for an event. It draws its random numbers from those of the scope that fires it, which go on by one.
+fn Work.event_scope(mut w: Work, caller: u64, object: script.triggers.EventObject) -> script.triggers.EventScope fails { content.Refused } {
+    let .Some(parent) = w.scope_at(caller) else { fail refused("event caller scope is not given") }
+    let number = script.triggers.scoped_draw(parent.random_seed, parent.random_counter).to_u32()
+    let own = script.triggers.EventScope.of(object)
+    own.random_seed = script.texts.scope_seed(number)
+    own.random_counter = script.texts.scope_counter(number)
+    own.random_seed_refusal = parent.random_seed_refusal.clone()
+    let graph = w.take_graph()
+    graph.scopes[caller].random_seed = graph.scopes[caller].random_seed.wrapping_add(1)
+    w.put_graph(graph)
+    own
+}
+/// The scope of an event's title: its FROM is the ROOT of whoever fires it.
+fn Work.title_scope(mut w: Work, caller: u64, object: script.triggers.EventObject) -> u64 fails { content.Refused } {
+    let title = w.event_scope(caller, object)?
+    let .Some(parent) = w.scope_at(caller) else { fail refused("event caller scope is not given") }
+    title.r#from = if parent.root == .Itself { .Scope(caller) } else { parent.root }
+    w.push_scope(title)
+}
+/// The title of an event that has several, as its conditions choose it.
+fn Telling.chosen_title(telling: Telling, mut w: Work, event: content.events.Event, at: u64) -> str fails { content.Refused } {
+    let selected = telling.scopes_at(mut w, at)?
+    let title = event.deterministic_title_key({ triggers => match (try telling.holds(mut w, triggers, selected)) { .Ok(holds) => .Ok(holds), .Err(lost) => .Err(lost.why.clone()) } })?
+    let .Some(key) = title.key else { return "" }
+    if title.unsettled is .Some(why) {
+        let plain = telling.texts.localised(key)?
+        let open = std.bytes.find_byte(plain, 0, plain.len(), '[')
+        if std.bytes.find_byte(plain, open, plain.len(), ']') < plain.len() { fail refused(why.clone()) }
+    }
+    telling.localised(mut w, key, [], selected, true)?
+}
+fn Telling.country_event(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
+    let description = text_field(children(item) ?? [], "desc") ?? []
+    if !description.is_empty() { return telling.line(mut w, description, [], scopes, true)? }
+    let .Some(id) = scalar_or(item, "id") else { fail refused("country_event has no id") }
+    let event = telling.event(mut w, id)?
+    let country = current_country(scopes)?
+    let at = w.title_scope(scopes.cursor ?? 0, .Country(country))?
+    let selected = telling.scopes_at(mut w, at)?
+    let title = if event.sole_title_key()? is .Some(key) { telling.localised(mut w, key, [], selected, true)? } else { "" }
+    telling.localised(mut w, "EFFECT_COUNTRY_EVENT", [("EVENT", .Text(title))], scopes, true)?
+}
+fn Telling.state_event(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
+    let fields = children(item) ?? []
+    let description = text_field(fields, "desc") ?? []
+    if !description.is_empty() { return telling.line(mut w, description, [], scopes, true)? }
+    let .Some(id) = scalar_or(item, "id") else { fail refused("state_event has no id") }
+    let event = telling.event(mut w, id)?
+    let .Some(cursor) = scopes.cursor else { fail refused("state_event lacks caller scope graph") }
+    let .Some(caller) = w.scope_at(cursor) else { fail refused("state_event lacks caller scope graph") }
+    let this = caller.this
+    let object = telling.state_event_object(mut w, this, field(fields, "trigger_for"), scopes)?
+    let at = w.title_scope(cursor, object)?
+    let title = telling.chosen_title(mut w, event, at)?
+    telling.native(mut w, "EFFECT_COUNTRY_EVENT", [("EVENT", .Text(title))], scopes, false)?
+}
+/// Whom the title of a state's event is about.
+priv fn Telling.state_event_object(telling: Telling, mut w: Work, this: script.triggers.EventObject, trigger_for: Option<view content.parser.Item>, scopes: script.triggers.Scopes) -> script.triggers.EventObject fails { content.Refused } {
+    let state: u32 = match this { .State(id) => id, .CountryState { state: id, .. } => id, _ => 0 }
+    if state == 0 {
+        return match this {
+            .UnitLeader(leader) => telling.current_role(mut w, leader, .None)?
+            .CountryUnitLeader { country, leader } => telling.current_role(mut w, leader, .Some(country))?
+            .Character(_) => fail refused("state_event current character role and its resulting title scope are not projected")
+            .Country(country) => .Country(country)
+            .CountryState { country, .. } => .Country(country)
+            _ => .Country(0)
+        }
+    }
+    let .Some(target) = trigger_for else { return .State(state) }
+    let operand = target.value.read_string() ?? []
+    telling.whole(mut w, .Countries)?
+    let names = lossy(content.parser.lower(operand)) is "owner" | "controller" | "occupied" | "from" | "root" | "prev" || std.slice.any(telling.texts.rows().countries, { row => content.parser.same_word(row.tag, operand) })
+    let country: u32 = if names { telling.country_target(mut w, target, scopes)? ?? 0 } else { 0 }
+    if country > 0 { .CountryState { country, state } } else { .State(state) }
+}
+/// The commander's role as it is now.
+priv fn Telling.current_role(telling: Telling, mut w: Work, leader: u64, country: Option<u32>) -> script.triggers.EventObject fails { content.Refused } {
+    let row = telling.texts.given.world.unit_leader(mut w.e.notes, leader) catch { why => fail told(why) }
+    let .Some(original) = row else { fail refused("state_event scope leader is not recorded") }
+    match telling.commander_of(mut w, original.character_id)? {
+        .Some(.Direct(at)) => {
+            let own = telling.texts.rows().unit_leaders[at]
+            let slot: u32 = 0
+            if own.owner != 0 {
+                let .Some(held) = telling.slot(mut w, own.owner) else { fail refused("state_event current leader country lacks country links") }
+                slot = held
+            }
+            .CountryUnitLeader { country: slot, leader: (own.id.to_u64() << 32) | own.reference_type.to_u64() }
+        }
+        .Some(.Referenced(_)) => fail refused("state_event current operative role's leader character reference is not recorded by character operatives")
+        .None => if country is .Some(slot) { .Country(slot) } else { fail refused("state_event bare leader with no current role leaves a native null country; that title scope is not projected") }
+    }
+}
+
+/// `event_option_tooltip`: what an option of an event does.
+fn Telling.event_option(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
+    let name = content.parser.c_string(item.value.scalar() ?? b"").to_vec()
+    let .Some(found) = telling.lent.content.options.get_view(name) else {
+        let marked: Vec<u8> = [0]
+        for byte in name { marked.push(byte) }
+        w.miss_event(marked)
+        fail refused("the events with option ${lossy(name)} were not read yet")
+    }
+    if found is .Err(why) { fail refused(why.clone()) }
+    let .Some(all) = lent_ok(found) else { fail refused(NOT_YET) }
+    let options = all.view_of()
+    for at in 0..options.len() {
+        let event = options[at].0
+        if event.refused is .Some(why) { fail refused(why.clone()) }
+        let body: [content.parser.Item] = event.options[options[at].1]
+        if telling.has_dependent_tooltip(mut w, body)? { continue }
+        let .Some(cursor) = scopes.cursor else { fail refused("event_option_tooltip lacks caller scope graph") }
+        let selected = telling.option_scope(mut w, cursor, scopes)?
+        w.enter_hop()?
+        let text = telling.group(mut w, body, selected, 0)
+        w.leave_hop()
+        return trim_description(text).to_owned()
+    }
+    ""
+}
+/// The scope of whoever chooses the option: ROOT and FROM change places.
+priv fn Telling.option_scope(telling: Telling, mut w: Work, cursor: u64, scopes: script.triggers.Scopes) -> script.triggers.Scopes fails { content.Refused } {
+    let .Some(caller) = w.scope_at(cursor) else { fail refused("event_option_tooltip caller scope is missing") }
+    let own = caller.to_owned()
+    own.root = if caller.r#from == .Itself { .Scope(cursor) } else { caller.r#from }
+    own.r#from = if caller.root == .Itself { .Scope(cursor) } else { caller.root }
+    own.prev = if caller.prev == .Itself { .Scope(cursor) } else { caller.prev }
+    telling.scope_like(mut w, own, scopes)?
+}
+/// Adds a scope that has the saved targets of the one that `scopes` stands in.
+fn Telling.scope_like(telling: Telling, mut w: Work, move own: script.triggers.EventScope, scopes: script.triggers.Scopes) -> script.triggers.Scopes fails { content.Refused } {
+    let made = telling.with_this(mut w, scopes, scopes.this)?
+    let .Some(at) = made.cursor else { fail refused("event scope is not given") }
+    let graph = w.take_graph()
+    graph.scopes[at] = own
+    w.put_graph(graph)
+    telling.scopes_at(mut w, at)?
+}
+/// Whether an effect inside shows another option's tooltip: the game takes the next event then.
+priv fn Telling.has_dependent_tooltip(telling: Telling, mut w: Work, body: [content.parser.Item]) -> bool fails { content.Refused } {
+    let words = telling.texts.given.words
+    let dependent = words.fixed(.DependentOptionTooltip)?
+    for entry in telling.attached(mut w, body, false) {
+        let item: view content.parser.Item = body[entry.at]
+        let class = telling.class_of(mut w, item)?
+        if class == 0 { continue }
+        if item.keyword() is .Some(keyword) && words.effect(keyword)? == .Some(dependent) { return true }
+        let inside = telling.inside_or_refused(mut w, item)
+        if telling.has_dependent_tooltip(mut w, inside.items(item) ?? [])? { return true }
+        if class == CONDITIONAL {
+            for branch in entry.branches {
+                let other = telling.inside_or_refused(mut w, body[branch])
+                if telling.has_dependent_tooltip(mut w, other.items(body[branch]) ?? [])? { return true }
+            }
+        } else if class == WEIGHTED_CHOICES {
+            for member in content.script.effect_keys.random_list_members(words, item)? {
+                let fields = content.script.effect_keys.random_member_fields(member)
+                if telling.has_dependent_tooltip(mut w, fields)? { return true }
+            }
+        }
+    }
+    false
+}

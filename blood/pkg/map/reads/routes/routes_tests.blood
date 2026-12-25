@@ -39,7 +39,7 @@ test "between the places of two hours" {
 
 test "a still picture has no unit between two places" {
     let glides = Glides.new()
-    let frame = GlideFrame { time: 1.0, head: Head { hour: 11, fraction: 0.5 }, clock_speed: .Some(2), speeds: [1.0, 1.0], still: false, starts: false }
+    let frame = GlideFrame { time: 1.0, hour: 11, head: Head { hour: 11, fraction: 0.5 }, clock_speed: .Some(2), speeds: [1.0, 1.0], still: false, starts: false }
     glides.begin(frame)
     glides.note_place(.Division(4), Place { hour: 11, at: [0.0, 0.0, 0.0] }, 100.0)
     assert glides.between_hours(.Division(4)) is .None
@@ -47,4 +47,30 @@ test "a still picture has no unit between two places" {
     assert glides.between_hours(.Division(4)) == .Some([2.0, 0.0, 0.0])
     glides.begin(GlideFrame { still: true, ..frame })
     assert glides.between_hours(.Division(4)) is .None && !glides.are_running()
+}
+
+test "a unit at the end of its way is where its hour has it" {
+    let samples: Vec<Sample> = []
+    spline([[0.0, 0.0, 0.0], [10.0, 0.0, 0.0], [20.0, 0.0, 0.0], [30.0, 0.0, 0.0], [40.0, 0.0, 0.0]], 4, mut samples)
+    let course = Course { province: 5, path: [6], class: .Division, in_battle: false, snapped: false, ends: [[10.0, 0.0, 0.0], [30.0, 0.0, 0.0]], samples, next: 8, scales: [1.0, 1.0], width: 100.0 }
+    // The head runs an hour ahead of the picture.
+    let frame = GlideFrame { time: 1.0, hour: 11, head: Head { hour: 12, fraction: 0.5 }, clock_speed: .Some(2), speeds: [1.0, 1.0], still: false, starts: false }
+    provide { sys.maths.C } {
+        let glides = Glides.new()
+        glides.begin(frame)
+        glides.offer(.Division(4), course.clone())
+        assert glides.drawn(.Division(4), true) is .Some(first) && first.at[0] < 10.5f32 && glides.are_running()
+        // The next hour has the same way: the unit goes on from where it is.
+        for turn in 1..4 { glides.begin(GlideFrame { time: 1.0f32 + turn.to_f32() * 0.1f32, ..frame }); let _ = glides.drawn(.Division(4), true) }
+        glides.begin(GlideFrame { time: 1.4, hour: 12, head: Head { hour: 13, fraction: 0.0 }, ..frame })
+        glides.offer(.Division(4), course.clone())
+        assert glides.drawn(.Division(4), true) is .Some(later) && later.at[0] > 10.0f32
+        for turn in 1..60 { glides.begin(GlideFrame { time: 1.4f32 + turn.to_f32() * 0.5f32, hour: 12, head: Head { hour: 13, fraction: 0.0 }, ..frame }); let _ = glides.drawn(.Division(4), true) }
+        assert glides.drawn(.Division(4), true) is .None && !glides.are_running()
+        // Where playing begins it stands there at once.
+        let begun = Glides.new()
+        begun.begin(GlideFrame { starts: true, ..frame })
+        begun.offer(.Division(4), course)
+        assert begun.drawn(.Division(4), true) is .None
+    }
 }

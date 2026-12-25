@@ -200,7 +200,7 @@ priv fn rules(items: [content.parser.Item]) -> ProvinceModifierRules fails { con
 pub fn province_modifier_rules(layers: content.layers.Layers) -> ProvinceModifierRules needs { content.Reading } fails { content.Failure } { rules(read_weather(layers)?)? }
 
 /// The temperature ranges with the modifiers the game has for them. `identifiers` looks the four names up.
-pub fn temperature_ranges(layers: content.layers.Layers, identifiers: (content.layers.Layers, [str]) -> content.script.modifiers.Identifiers fails E) -> TemperatureRanges needs { content.Reading } fails { content.Failure, E } {
+pub fn temperature_ranges(layers: content.layers.Layers, identifiers: (content.layers.Layers, [str]) -> Result<content.script.modifiers.Identifiers, content.Failure>) -> TemperatureRanges needs { content.Reading } fails { content.Failure } {
     let items = read_weather(layers)?
     let ranges = read_ranges(items, "temperature", TEMPERATURE_MODIFIERS) catch { content.Failure { why, .. } => fail content.Failure.content("$PATH: $why") }
     let found = identifiers(layers, TEMPERATURE_MODIFIERS)?

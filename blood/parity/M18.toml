@@ -1,0 +1,29 @@
+unit = "M18"
+folders = ["pkg/map/cards"]
+compare = "python blood/apps/parity/M18/compare.py --rust RUST --blood OURS --game GAME --stack STACK --work WORK --recording FILE HOUR [ASKS]"
+rust = "viewer.exe of the Rust app with --cards (python blood/apps/parity/M18/reference.py TREE OUT)"
+build = "python tools/blood.py build parity_m18.main -o OURS"
+wrong = "python blood/apps/parity/M18/wrong.py"
+inputs = """
+Our program chooses what is asked (`asks_of` in apps/parity/M2/whole.blood) and writes each ask as a line; the Rust side answers the same
+lines with the functions that its hovers call (`Batch::build*`, `province_tooltips::Cache::request`, `naval_base`, `naval_mines`,
+`naval_accidents`, `faction_theatre_tooltips`, `occupation_modifier_tooltips`). With a file of places it is the other way round: the Rust
+side makes the cards of all counters that the app itself shows from there, with their controls, members and the words of the interface's
+files, and ours gets their asks. When a division reaches the next province the Rust side takes from its own counters' tables."""
+
+[[case]]
+name = "families"
+kind = "lines"
+what = "about 2,500 cards an hour: every control of counters of divisions and task forces, alone, in groups, from afar and only seen, in ports with every kind of orders; provinces in all 17 modes with divisions, railway guns, task forces and wings selected that could go there; air bases, harbours, theatres, mines, accidents and badges of occupied states; with NATO's pictures and without the technical lines"
+
+[[case]]
+name = "counters"
+kind = "lines"
+what = "every counter that the app shows from some 40 places over guns, battles, fleets and theatres, and trade routes that the viewing country sees"
+
+[wrong_values]
+found = 8
+of = 10
+not_found = """
+The name of losses to anti-air guns: no hour that was asked has one. The pass over the list of air losses 30 days too early: the eight cards
+that tell of losses in the air say the same with it; a unit test in cards_tests.blood asks `visiting_pass` for the right hour."""

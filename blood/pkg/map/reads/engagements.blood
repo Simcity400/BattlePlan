@@ -94,7 +94,7 @@ priv fn list_battles(hour: map.hour.Hour, table: record.tables.Table, mut rows: 
     if !rising { out.sort_by { a, b => a.battle.cmp(b.battle) } }
 }
 
-priv fn look_up(run: RunMarks, kind: record.derive.engaged.CombatKind, hour: i32, mut out: Vec<BattleMark>, mut from_: i32, mut until: i32) {
+priv fn look_up(run: record.derive.engaged.RunMarks, kind: record.derive.engaged.CombatKind, hour: i32, mut out: Vec<BattleMark>, mut from_: i32, mut until: i32) {
     for at in 0..out.len() {
         let (engaged, since, before) = run.engaged(kind, out[at].battle, hour)
         let (kept, icon_since, icon_before) = run.icon(kind, out[at].battle, hour)

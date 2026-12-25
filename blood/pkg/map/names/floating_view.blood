@@ -1,0 +1,357 @@
+/// How a view draws the texts that rise from the ground: each letter is a square that turns towards the camera.
+namespace map.names
+
+/// Who looks at the texts, and which of them a person wants to see.
+@derive(Copy)
+pub struct TextsSeen {
+    pub camera: map.base.Camera
+    pub size: [u32; 2]
+    /// How far to the east the map of each of `map.base.views` lies, in their order.
+    pub copies: [f32]
+    pub graphics: content.settings.map_display.MapGraphics
+    /// Whether the interface is drawn over the map. Without it no text is.
+    pub interface: bool
+    /// The ground that can hide a text from a free camera.
+    pub ground: Option<map.gui.sprites.Ground>
+}
+
+pub struct FloatingTextsView {
+    made: Vec<map.base.Tied>
+    /// Why no text is drawn. It is told once there is one to draw.
+    pub refusals: Vec<map.base.Refusal>
+    priv fault: Option<str>
+    vertices: map.base.Growing
+    words: Vec<u32>
+    priv runs: Vec<TextRun>
+    priv order: Vec<TextPlace>
+    /// By copy where the block with its camera stands.
+    priv blocks: Vec<u32>
+    /// The pages of letters that are drawn, one for each set of pictures.
+    priv shown: Vec<map.gui.files.PictureId>
+    priv pages: FontPages
+    priv room: TextRoom
+}
+
+/// Letters that follow on each other and come from one page.
+@derive(Copy, Eq)
+struct TextRun { copy: u32, page: map.gui.files.PictureId, first: u32, count: u32 }
+/// One of the texts, and when it is drawn.
+@derive(Copy)
+priv struct TextPlace { order: u32, province: u32, at: u32 }
+struct TextRoom { letters: Vec<u32>, laid: map.gui.files.Laid, stack: Vec<u32> }
+
+priv const TEXT_WORDS: u64 = 7
+/// The game has room for so many letters a text.
+priv const MOST_LETTERS: u64 = 512
+/// How large a text is for a free camera: at this share of the farthest distance as large as for the map's own.
+priv const FREE_SIZE_SHARE: f32 = 0.5f32
+
+/// Compiles what no cache holds and makes the pipeline, so do it on the pool.
+pub fn FloatingTextsView.open(letters: Letters, opening: map.ground.Opening) -> FloatingTextsView needs { map.world.Loading } {
+    let view_ = FloatingTextsView {
+        made: [], refusals: [], fault: .None, vertices: map.base.Growing { label: "floating texts", usage: wgpu.BufferUsage.VERTEX }, words: [], runs: [], order: [], blocks: [], shown: [], pages: FontPages {}, room: TextRoom { letters: [], laid: map.gui.files.Laid.default(), stack: [] }
+    }
+    match letters.floating.effect {
+        // Told with every text that comes.
+        .Err(_) => {}
+        .Ok(own) => {
+            let made = try opening.shaders.with_fall_back(own, opening.basis.layers()) { one => try made_floating(opening, one) }
+            match move made {
+                .Ok(tied) => view_.made.push(tied)
+                .Err(fault) => { view_.fault = .Some(fault.why.clone()) }
+            }
+        }
+    }
+    view_
+}
+
+priv fn made_floating(opening: map.ground.Opening, effect: shade.Effect) -> map.base.Tied needs { map.world.Loading } fails { shade.ShaderFault } {
+    let (compiled, state) = map.ground.technique_of(opening, effect, "Text3D")?
+    let stream = wgpu.VertexStream { stride: TEXT_WORDS * 4, attributes: [] }
+    for input in compiled.vertex.facts.inputs {
+        let place: Option<(u64, wgpu.VertexFormat, u32)> = match input.semantic {
+            "POSITION" | "POSITION0" => .Some((0, .Float32x3, 3))
+            "TEXCOORD" | "TEXCOORD0" => .Some((12, .Float32x2, 2))
+            "COLOR" | "COLOR0" => .Some((20, .Unorm8x4, 4))
+            "COLOR1" => .Some((24, .Unorm8x4, 4))
+            _ => .None
+        }
+        let .Some((offset, format, most)) = place else { fail shade.ShaderFault { why: "native Text declaration has no ${game.text.quoted(input.semantic)} input" } }
+        if input.kind != .Real || input.components > most { fail shade.ShaderFault { why: "native Text declaration cannot supply ${map.base.told_input(input)}" } }
+        stream.attributes.push(wgpu.VertexAttribute { format, offset, location: input.location })
+    }
+    let raster = content.gui.pdxshader.RasterizerState.new()
+    let (front_face, cull) = shade.faces_of(raster)?
+    // Nothing on the ground hides a text, and it hides nothing.
+    let tests = content.gui.pdxshader.DepthStencilState { depth_enable: false, depth_write_mask: 0, ..content.gui.pdxshader.DepthStencilState.new() }
+    let ask = shade.PassAsk { streams: [stream], front_face, cull, depth: .Some(shade.depth_of(tests, raster, map.base.DEPTH_FORMAT).0), samples: opening.quality.samples, targets: [map.base.target_of(state, map.base.SCENE_FORMAT)] }
+    let formats: [wgpu.TextureFormat; 16] = [wgpu.TextureFormat.Rgba8Unorm; 16]
+    map.base.Tied.open(opening.passes, opening.card, compiled, state, ask, 1, 0, [map.base.Known { register: 0, held: 80, ranges: [] }], formats)?
+}
+
+/// Whether a person wants to see texts of this kind.
+fn shows_text(graphics: content.settings.map_display.MapGraphics, family: record.tables.domains.events.MapEventFamily) -> bool {
+    match family {
+        .FakeDivisionRevealed => graphics.map_text(.FakeDivisions)
+        .RailwayGunOverrun => graphics.map_text(.RailwayGuns)
+        .CriticalShoreBombardment => graphics.map_text(.Bombardments)
+        .GeneralCaptured => graphics.map_text(.Generals)
+        .ParadropLanding => graphics.map_text(.Paradrops)
+        .ResistanceActivity => graphics.map_text(.Resistance)
+        .BuildingDamage => graphics.map_text(.Buildings)
+        .ScriptedMapRefresh => false
+    }
+}
+
+/// Lays out the texts that rise, as they turn towards the camera. The draws change from picture to picture, so commands finished ahead only
+/// fit while there is nothing to draw: it answers whether there is.
+pub fn FloatingTextsView.prepare(mut view_: FloatingTextsView, texts: FloatingTexts, letters: Letters, sprites: map.gui.sprites.Sprites, seen: TextsSeen, card: wgpu.Card, mut constants: map.base.Constants, mut writes: map.base.Writes) -> bool needs { wgpu.Gpu, sys.maths.C } fails { wgpu.CardFault } {
+    view_.runs.clear()
+    view_.words.clear()
+    if texts.provinces.is_empty() || !seen.interface { return false }
+    view_.list_texts(texts, letters, seen.graphics)
+    if view_.order.is_empty() { return false }
+    if view_.made.is_empty() {
+        if view_.fault is .Some(why) { refuse_text(mut view_.refusals, why) }
+        return false
+    }
+    constants.keep_behind(view_.made[0].widest_block())
+    view_.blocks.clear()
+    let cutoff: f32 = match letters.floating.cutoff { .Ok(own) => own, .Err(_) => std.f32.INFINITY }
+    for copy in 0..seen.copies.len() {
+        let camera = seen.camera.moved(-seen.copies[copy])
+        let matrix = camera.view_projection(seen.size)
+        let block: [f32; 20] = [1.0f32; 20]
+        for at in 0u64..16 { block[at] = matrix[at / 4][at % 4] }
+        view_.blocks.push(constants.add_floats(block))
+        let (right, up) = camera.world_text_axes()
+        let sides = map.base.side_planes(camera, seen.size)
+        for place in 0..view_.order.len() {
+            let own = view_.order[place]
+            let text: view RisingText = texts.provinces[own.province.to_u64()].rising[own.at.to_u64()]
+            let look = free_look(camera, text.origin, cutoff, seen.ground)
+            if look[1] < 1.0f32 / 255.0f32 { continue }
+            let (runs, words) = (view_.runs.len(), view_.words.len())
+            let laid = try lay_text(text, letters, sprites.art, right, up, look, copy.to_u32(), mut view_.room, mut view_.runs, mut view_.words)
+            if laid is .Err(refused) { refuse_text(mut view_.refusals, refused.why) }
+            // Letters that nobody sees need no draw.
+            if laid is .Err(_) || !is_seen(view_.words, words, sides) {
+                view_.words.truncate(words)
+                // It may have gone on with the run of the text before it.
+                if runs > 0 { view_.runs[runs - 1].count = std.num.min(view_.runs[runs - 1].count, (words / TEXT_WORDS).to_u32() - view_.runs[runs - 1].first) }
+                view_.runs.truncate(runs)
+            }
+        }
+    }
+    if view_.runs.is_empty() { return false }
+    let _ = view_.vertices.fit(card, view_.words.len() * 4, 65536)?
+    writes.put(view_.vertices.buffer(), 0, view_.words)
+    true
+}
+
+/// Tells once why a text is not drawn.
+priv fn refuse_text(mut refusals: Vec<map.base.Refusal>, why: str) {
+    let line = "Animated map text: 1 refused events/draws: Animated map text: refused draw: $why"
+    if std.slice.find_index(refusals, { own => own.why == line }) is .None { refusals.push(map.base.Refusal { pass: "animated text", why: line }) }
+}
+
+/// The texts that are shown, in the order in which the game's files declare their kinds.
+priv fn FloatingTextsView.list_texts(mut view_: FloatingTextsView, texts: FloatingTexts, letters: Letters, graphics: content.settings.map_display.MapGraphics) {
+    view_.order.clear()
+    let orders: [u32; 2] = [letters.order_of(.CombatLoss), letters.order_of(.Siege)]
+    for province in 0..texts.provinces.len() {
+        for at in 0..texts.provinces[province].rising.len() {
+            let text: view RisingText = texts.provinces[province].rising[at]
+            if shows_text(graphics, text.family) { view_.order.push(TextPlace { order: orders[text.style.place()], province: province.to_u32(), at: at.to_u32() }) }
+        }
+    }
+    view_.order.sort_unstable_by { a, b => a.order.cmp(b.order).then(a.province.cmp(b.province)).then(a.at.cmp(b.at)) }
+}
+priv fn Letters.order_of(letters: Letters, style: TextStyle) -> u32 { match letters.floating.of(style) { .Ok(own) => own.order, .Err(_) => 0xffff_ffffu32 } }
+
+/// How large and how strong a text is. For the map's own camera always the same; a free one sees it at nearly one size from everywhere.
+fn free_look(camera: map.base.Camera, origin: [f32; 3], cutoff: f32, ground: Option<map.gui.sprites.Ground>) -> [f32; 2] {
+    if !camera.is_free() { return [1.0f32, 1.0f32] }
+    let distance = camera.icon_distance(origin)
+    let (shrink, fade) = map.gui.sprites.distance_look(distance, cutoff, camera.object_range())
+    let sight = if ground is .Some(own) { map.gui.sprites.sight_alpha(own, camera.eye(), origin, distance) } else { 1.0f32 }
+    let reference = cutoff.min(camera.object_range()) * FREE_SIZE_SHARE
+    [distance / reference * shrink, fade * sight]
+}
+
+/// Whether the camera may see any of the letters from a word on.
+priv fn is_seen(words: Vec<u32>, from: u64, sides: map.base.Sides) -> bool {
+    if words.len() == from { return false }
+    let low: [f32; 3] = [std.f32.INFINITY, std.f32.INFINITY, std.f32.INFINITY]
+    let high: [f32; 3] = [std.f32.NEG_INFINITY, std.f32.NEG_INFINITY, std.f32.NEG_INFINITY]
+    let at = from
+    while at < words.len() {
+        for axis in 0u64..3 {
+            let own = std.f32.from_bits(words[at + axis])
+            low[axis] = low[axis].min(own)
+            high[axis] = high[axis].max(own)
+        }
+        at += TEXT_WORDS
+    }
+    sides.admits_box(low, high, 0.0f32)
+}
+
+/// One part of a colour as a byte.
+fn color_byte(part: f32) -> u32 {
+    let scaled = part * 255.0f32
+    if !(scaled >= -9_223_372_036_854_775_808.0f32 && scaled < 9_223_372_036_854_775_808.0f32) { return 0 }
+    (scaled.to_i64() & 255).to_u32()
+}
+/// Red, green, blue and strength, a byte each.
+priv fn color_word(color: [f32; 4]) -> u32 { color_byte(color[0]) | color_byte(color[1]) << 8u32 | color_byte(color[2]) << 16u32 | color_byte(color[3]) << 24u32 }
+/// The font's colours have blue first.
+priv fn turned_word(word: u32) -> u32 { word & 0xff00_ff00u32 | (word >> 16u32) & 0xffu32 | (word & 0xffu32) << 16u32 }
+
+/// An icon's sprite with the names that the game looks for.
+priv fn text_icon(art: map.gui.sprites.Art, name: [u32]) -> Option<map.gui.files.TextIcon> {
+    let (names, frame) = content.texts.localisation.icon_lookup(map.gui.files.text_of(name))
+    for one in names {
+        if art.find(one) is .Some(sprite) && art.sprite(sprite) is .Some(info) {
+            return .Some(map.gui.files.TextIcon { sprite, texture: info.texture, frames: if info.kind is .Progress { .. } | .CorneredTile { .. } { 1 } else { info.frames }, frame: frame ?? 0 })
+        }
+    }
+    .None
+}
+
+/// Puts a text's letters into the picture: two triangles each. An icon in it only takes its room, as in the game.
+@overflow(wrap)
+priv fn lay_text(text: RisingText, letters: Letters, art: map.gui.sprites.Art, right: [f32; 3], up: [f32; 3], look: [f32; 2], copy: u32, mut room: TextRoom, mut runs: Vec<TextRun>, mut words: Vec<u32>) fails { content.Refused } {
+    if text.bytes.is_empty() || !map.gui.files.decode(text.bytes, mut room.letters) { return }
+    let style = letters.style(text.style)?
+    let .Some(id) = art.find_font(style.text.text_block.font) else { fail content.Refused { why: "content font was not loaded" } }
+    let font = art.font(id)
+    let limits = map.gui.files.Limits { width: style.text.max_width, height: std.i32.MAX, border: [0, 0], newlines: true, preserve_indent: false, ellipsis: false, multiline: true, special: true, icons_add_height: font.icons_add_height }
+    map.gui.files.lay_letters(font, room.letters, limits, false, { _ => .None }, { name => text_icon(art, name) }, { sprite => std.text.from_utf8_lossy(art.name(sprite)) }, mut room.laid) catch { map.gui.files.Unlaid { why, .. } => fail content.Refused { why } }
+    let start: i32 = 0 - room.laid.widest() / 2
+    let (origin, size, fade) = risen(text, style.scale * look[0], look[0])
+    let alpha = color_byte(fade * look[1]) << 24u32
+    let own = color_word(style.text.text_block.color)
+    let color = own & 0x00ff_ffffu32 | alpha
+    let border = turned_word(font.border_color)
+    let colors = map.gui.files.Colors { own: style.text.text_block.color, font: font.text_colors, common: art.text_colors() }
+    room.stack.clear()
+    let pen = start
+    let baseline: i32 = 15
+    let before: Option<u32> = .None
+    let (at, count): (u64, u64) = (0, 0)
+    while at < room.laid.text.len() {
+        let letter = room.laid.text[at]
+        if map.gui.files.special(room.laid.text.view_of()[at..]) is .Some((length, mark)) {
+            let taken = length
+            let changed: u32 = 0
+            match mark {
+                .Color(.Some(code)) => {
+                    if code == '!' && room.stack.len() > 1 {
+                        room.stack.truncate(room.stack.len() - 1)
+                        changed = room.stack[room.stack.len() - 1]
+                    } else {
+                        let found: Option<u32> = if code & 255 == '!' { .Some(own) } else if colors.lookup(code) is .Some(known) { .Some(color_word(known)) } else { .None }
+                        if found is .Some(word) {
+                            room.stack.push(word)
+                            changed = word
+                        }
+                    }
+                }
+                .Icon { length: count_of } => if count_of > 0 && text_icon(art, room.laid.text.view_of()[at + 1..at + 1 + count_of]) is .Some(icon) {
+                    if icon.frames == 0 { fail content.Refused { why: "shows the inline icon ${std.text.from_utf8_lossy(art.name(icon.sprite))}, whose zero noOfFrames makes its advance divide by zero: the game ends on the division" } }
+                    pen += (icon.texture[0].to_u32() / icon.frames.to_u32()).to_i32()
+                }
+                .Currency => { taken = 1 + std.num.min(room.laid.text.len() - at - 1, 2) }
+                _ => {}
+            }
+            if changed != 0 { color = changed & 0x00ff_ffffu32 | alpha }
+            before = .None
+            at += taken
+            continue
+        }
+        if font.glyph(letter) is .Some(glyph) {
+            if before is .Some(last) { pen += font.kerning(last, letter) }
+            let left = pen + glyph.xoffset
+            let top = baseline - glyph.yoffset
+            pen += glyph.advance
+            before = .Some(glyph.letter)
+            if glyph.height > 0 {
+                let quad = font.quad(glyph)
+                let (first, last_run) = ((words.len() / TEXT_WORDS).to_u32(), runs.len())
+                if last_run > 0 && runs[last_run - 1].copy == copy && runs[last_run - 1].page == quad.picture && runs[last_run - 1].first + runs[last_run - 1].count == first { runs[last_run - 1].count = runs[last_run - 1].count + 6 } else { runs.push(TextRun { copy, page: quad.picture, first, count: 6 }) }
+                let (sides, ends): ([i32; 2], [i32; 2]) = ([left, left + glyph.width], [top - glyph.height, top])
+                // Lower left, upper left, lower right; upper right, lower right, upper left.
+                for corner in [(0u64, 0u64), (0u64, 1u64), (1u64, 0u64), (1u64, 1u64), (1u64, 0u64), (0u64, 1u64)] {
+                    let x = sides[corner.0].to_f32() * 0.05f32 * size
+                    let y = ends[corner.1].to_f32() * 0.05f32 * size
+                    for axis in 0u64..3 { words.push((origin[axis] + right[axis] * x + up[axis] * y).to_bits()) }
+                    words.push(quad.uv[if corner.0 == 0 { 0u64 } else { 2u64 }].to_bits())
+                    words.push(quad.uv[if corner.1 == 0 { 3u64 } else { 1u64 }].to_bits())
+                    words.push(color)
+                    words.push(border)
+                }
+                count += 1
+                if count == MOST_LETTERS { return }
+            }
+        } else {
+            if letter is '\n' | '\r' {
+                baseline -= font.line_height
+                pen = start
+            }
+            before = .None
+        }
+        at += 1
+    }
+}
+
+/// Where a text stands by now, how large its letters are, and how strong it still is: in the last quarter of its way it grows and fades.
+/// `reach` makes both larger for a free camera that is far away.
+fn risen(text: RisingText, scale: f32, reach: f32) -> ([f32; 3], f32, f32) {
+    let quarter = TEXT_LIMIT * 0.25f32
+    let fade = if text.phase > TEXT_LIMIT - quarter { (TEXT_LIMIT - text.phase) / quarter + 0.0f32 } else { 1.0f32 }
+    let size = (TEXT_LIMIT - TEXT_LIMIT * 0.5f32 * fade) * scale
+    ([text.origin[0], text.phase * 3.0f32 * reach + text.origin[1], text.origin[2]], size, fade)
+}
+
+pub fn FloatingTextsView.bind(mut view_: FloatingTextsView, sprites: map.gui.sprites.Sprites, passes: shade.Passes, constants: map.base.Constants, card: wgpu.Card) needs { wgpu.Gpu } fails { shade.ShaderFault, wgpu.CardFault } {
+    if view_.made.is_empty() || view_.runs.is_empty() { return }
+    let _ = view_.made[0].bind_constants(card, constants.at_card(), .None)?
+    for run in view_.runs {
+        let at = std.slice.find_index(view_.shown, { page => page == run.page }) ?? view_.shown.len()
+        let page = view_.pages.shown(sprites.art, run.page, card)?
+        let _ = view_.made[0].bind_pictures(card, at, [page; 16], page)?
+        if at == view_.shown.len() { view_.shown.push(run.page) }
+    }
+}
+
+/// Draws the texts that are seen on one of `map.base.views`. True when it set pictures and constants that whoever draws next has to set anew.
+pub fn FloatingTextsView.draw(view_: FloatingTextsView, copy: u32, constants: map.base.Constants, mut pass: wgpu.RenderPass) -> bool needs { wgpu.Gpu } {
+    if view_.made.is_empty() { return false }
+    let drawn = false
+    let last: Option<map.gui.files.PictureId> = .None
+    for run in view_.runs {
+        if run.copy != copy { continue }
+        if !drawn {
+            view_.made[0].begin(mut pass)
+            pass.set_vertex(0, view_.vertices.buffer().whole())
+            view_.made[0].set_constants(mut pass, [view_.blocks[copy.to_u64()], 0u32, 0u32, 0u32], 0)
+            drawn = true
+        }
+        if last != .Some(run.page) { view_.made[0].set_pictures(mut pass, std.slice.find_index(view_.shown, { page => page == run.page }) ?? 0) }
+        last = .Some(run.page)
+        pass.draw(run.count, 1, run.first, 0)
+    }
+    drawn
+}
+
+/// A picture did not reach the card. The next one brings everything in any case.
+pub fn FloatingTextsView.lost(mut view_: FloatingTextsView) { view_.runs.clear() }
+
+pub fn FloatingTextsView.release(mut view_: FloatingTextsView) needs { wgpu.Gpu } {
+    for own in mut view_.made { own.release() }
+    view_.made.clear()
+    view_.vertices.release()
+    view_.pages.release()
+    view_.shown.clear()
+    view_.runs.clear()
+}

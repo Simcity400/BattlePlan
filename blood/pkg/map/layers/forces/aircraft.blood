@@ -1,12 +1,58 @@
-/// The aircraft layer. Unit M13 writes it.
+/// The planes that fly over the map (crates/viewer-layers-forces/src/aircraft.rs).
 namespace map.layers.forces
 
-/// What it makes of an hour.
-pub struct Aircraft {}
+/// The planes of an hour.
+///
+///     flights_shown.take(slot.out.aircraft[0].flights, stock, jumps)
+pub struct Aircraft {
+    /// Which wings fly where and against whom. What the app says of wings that stay on the ground is `flights.told`.
+    pub flights: map.aircraft.Flights
+    choices: map.units.Choices
+    rooms: map.aircraft.FlightRooms
+}
 
-pub fn Aircraft.nothing() -> Aircraft { Aircraft {} }
+pub fn Aircraft.nothing() -> Aircraft { Aircraft { flights: map.aircraft.Flights {}, choices: map.units.Choices.new(), rooms: map.aircraft.FlightRooms.new() } }
 
-pub fn Aircraft.build(mut out: Aircraft, given: map.layers.run.LayerGiven) needs { map.layers.run.Building } fails { map.hour.Withheld } { sys.missing() }
+/// Adds the columns that `build` reads.
+fn Aircraft.wants(mut wanted: map.hour.Wanted) {
+    wanted.add_reads(map.aircraft.FLIGHT_READS)
+    wanted.add_reads(map.units.PLANE_CHOICE_READS)
+}
+
+/// Works the hour out from the start, for the whole map: a scene that begins out of view may fly into it. It asks who looks at the map, but not
+/// for the fog, as in the app. Files that have no planes refuse it, except at an hour that is known to have no wing.
+///
+/// A frame: one look at every wing of the hour, and the regions over which some fly. Which model a plane shows stays in the layer under the
+/// values that it was chosen by. No way is laid out here. Limit 1 ms of one thread for 3,000 wings.
+pub fn Aircraft.build(mut out: Aircraft, given: map.layers.run.LayerGiven) needs { map.layers.run.Building } fails { map.hour.Withheld } {
+    let viewer = given.viewer()?
+    let aircraft = given.world.aircraft()?
+    if aircraft.off is .Some(why) {
+        if !has_no_wing(given.hour)? { fail map.hour.Withheld { why: why.clone() } }
+        out.flights = map.aircraft.Flights {}
+        return
+    }
+    let basis = given.world.basis()
+    // Without the figures of units a wing still flies as far as its model needs none of their rules.
+    let read = try given.world.figures()
+    let figures: Option<view map.units.Figures> = if read is .Ok(own) { .Some(own) } else { .None }
+    out.flights.read(given.hour, viewer, aircraft, figures, given.world, { province, kind => basis.stacks.at(province, kind) }, { province => map.layers.infrastructure.impact_place(basis, province) }, mut out.choices, { _, items => given.holds(items) }, mut out.rooms)?
+}
+
+priv fn has_no_wing(hour: map.hour.Hour) -> bool fails { map.hour.Withheld } {
+    let .Some(wings) = whole_of(hour, .AirWings)? else { return false }
+    for row in 0..wings.count { if wings.holds(row) { return false } }
+    true
+}
 
 /// What the report of the map says about it.
-pub fn Aircraft.notes(made: Aircraft, hour: map.hour.Hour) -> map.layers.run.Notes { sys.missing() }
+pub fn Aircraft.notes(made: Aircraft, hour: map.hour.Hour) -> map.layers.run.Notes {
+    let _ = made
+    let notes = map.layers.run.Notes.nothing()
+    let told = try map.base.Limitations.of(hour)
+    if told is .Ok(lines) {
+        lines.note_aircraft()
+        notes.first = lines.lines.clone()
+    }
+    notes
+}

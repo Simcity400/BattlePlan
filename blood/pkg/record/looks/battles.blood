@@ -112,21 +112,20 @@ priv fn BattleRows.read(on: record.file.Recording, run: u64) -> BattleRows needs
     rows
 }
 
-fn colours(on: record.file.Recording, run: u64, first: i32, rules: Rules, stop: record.write.Stop) -> Told needs { record.file.Reading, std.tasks.Tasks } fails { record.write.NotWritten } {
-    let directory: view record.file.RunDirectory = on.runs[run].directory
-    let inputs = Inputs.find(on, run, first, COLOUR_INPUTS)
-    let marks = [Marks.find(on, run, first, table) for (_, table) in ALIVE_COLUMNS]
+fn colours(on: record.file.Recording, run: u64, first: i32, through: i32, rules: Rules, stop: record.write.Stop) -> LookRows needs { record.file.Reading, std.tasks.Tasks } fails { record.write.NotWritten } {
+    let inputs = Inputs.find(on, run, first, through, COLOUR_INPUTS)
+    let marks = [Marks.find(on, run, first, through, table) for (_, table) in ALIVE_COLUMNS]
     let read = try BattleRows.read(on, run)
     let nothing = BattleRows { details: [], members: [], divisions: [] }
     let rows = match move read {
         .Ok(whole) => whole
         .Err(why) => {
-            inputs.refuse(first, directory.through, why.text())
+            inputs.refuse(first, through, why.text())
             nothing
         }
     }
     let looks: Vec<RowLook> = [RowLook.nothing() for _ in rows.details]
-    for (from, to) in inputs.spans(first, directory.through) {
+    for (from, to) in inputs.spans(first, through) {
         let held = inputs.read(on.container, rules, from, to, stop)?
         let span = Span { first, from, to }
         for i in 0..ALIVE_COLUMNS.len() { marks[i].show(on, run, rules, span, stop, mut held[ALIVE_COLUMNS[i].0])? }
@@ -135,17 +134,17 @@ fn colours(on: record.file.Recording, run: u64, first: i32, rules: Rules, stop: 
         rows = move ground.rows
     }
     for own in marks { for hours in own.inputs.unread { add_unread(mut inputs.unread, hours) } }
-    told(looks, .Number, first, directory.through, inputs.unread.clone())
+    LookRows { rows: looks, unread: inputs.unread.clone() }
 }
 
 /// Which rows a table shows in the hours in which it is not whole. Few tables ever are.
 priv struct Marks { table: record.tables.Table, inputs: Inputs }
 
-priv fn Marks.find(on: record.file.Recording, run: u64, first: i32, table: record.tables.Table) -> Marks needs { record.file.Reading } {
+priv fn Marks.find(on: record.file.Recording, run: u64, first: i32, through: i32, table: record.tables.Table) -> Marks needs { record.file.Reading } {
     let is_whole = if on.runs[run].directory.table(.Recorded(table.id())) is .Some(own) { !own.standings.any({ stands => stands.standing != .Complete }) } else { true }
     let wanted: Vec<Input> = []
     if !is_whole { wanted.push(Input { column: record.file.Column { table: .Recorded(table.id()), field: .Read }, step: 1, keep: .Numbers }) }
-    Marks { table, inputs: Inputs.find(on, run, first, wanted) }
+    Marks { table, inputs: Inputs.find(on, run, first, through, wanted) }
 }
 
 /// Leaves of the rows that are there only the hours in which the table shows them.
@@ -277,8 +276,8 @@ priv fn Battle.at(mut battle: Battle, ground: Ground, hour: i32, mut next: i32) 
     next = battle.alive.next
     if !battle.alive.is_there() { return battle.alive.cell }
     if !battle.begun { battle.begin(ground, hour) }
-    let colour = battle.colours_at(ground, hour, mut next)
-    Cell { state: .Value, number: colour ?? (UNKNOWN << 2 | UNKNOWN) }
+    let colour = try battle.colours_at(ground, hour, mut next)
+    Cell { state: .Value, number: match colour { .Ok(sides) => sides, .Err(gap) => gap.number() } }
 }
 
 priv fn Battle.begin(mut battle: Battle, ground: Ground, hour: i32) {
@@ -299,30 +298,29 @@ priv fn follow(mut pen: Pen, held: Held, hour: i32, mut next: i32) {
     next = std.num.min(next, pen.next)
 }
 
-/// None when something that is needed is not there. `next` becomes the first hour in which that, too, may change.
+/// Refused with the first thing that is not there, in the app's order. `next` becomes the first hour in which that, too, may change.
 @overflow(wrap)
-priv fn Battle.colours_at(mut battle: Battle, ground: Ground, hour: i32, mut next: i32) -> Option<i64> {
+priv fn Battle.colours_at(mut battle: Battle, ground: Ground, hour: i32, mut next: i32) -> i64 fails { ColourGap } {
     follow(mut battle.detail, ground.held[DETAIL_ALIVE], hour, mut next)
     for side in 0..2u64 {
         follow(mut battle.fighting[side], ground.held[FIGHTING + side], hour, mut next)
         follow(mut battle.bonus[side], ground.held[BONUS + side], hour, mut next)
     }
     for part in 0..SIDE_PARTS { follow(mut battle.sides[part], ground.held[SIDES + part], hour, mut next) }
-    if !battle.detail.is_there() || !battle.sides[LOSS_COUNT].is_there() { return .None }
+    if !battle.detail.is_there() { fail .Details }
+    if !battle.sides[LOSS_COUNT].is_there() { fail .Other }
     let scores: [i64; 2] = [0, 0]
     for side in 0..2u64 {
-        let organisation = battle.organisation(ground, side, hour, mut next)
-        let .Some(sum) = organisation else { return .None }
+        let sum = battle.organisation(ground, side, hour, mut next)?
         if battle.sides[LOSS_COUNT + side].cell.number < 24 {
-            let estimate = battle.early_damage(ground, 1 - side, hour, mut next)
-            let .Some(damage) = estimate else { return .None }
+            let damage = battle.early_damage(ground, 1 - side, hour, mut next)?
             scores[side] = if damage > 99 { ratio(sum, damage) } else { 0x0017_4875_6160 }
         } else {
             let average = ratio(battle.sides[LOSSES + side].cell.number, 2_400_000)
             scores[side] = ratio(sum, if average < 1 { 100 } else { average })
         }
     }
-    .Some(tint(scores[1], scores[0]) << 2 | tint(scores[0], scores[1]))
+    tint(scores[1], scores[0]) << 2 | tint(scores[0], scores[1])
 }
 
 /// How a side sees the battle that has `own` against `other`.
@@ -347,9 +345,9 @@ priv fn coarse_strength(strength: i64, most: i64) -> i64 {
     std.num.max(fraction * 1_000_000 / 10_000_000_000, 1) * 10_000
 }
 
-/// The organisation of all divisions that fight on a side, or none when one of them has no row.
+/// The organisation of all divisions that fight on a side. Refused with the first one that has no row.
 @overflow(wrap)
-priv fn Battle.organisation(mut battle: Battle, ground: Ground, side: u64, hour: i32, mut next: i32) -> Option<i64> {
+priv fn Battle.organisation(mut battle: Battle, ground: Ground, side: u64, hour: i32, mut next: i32) -> i64 fails { ColourGap } {
     let alive: view Held = ground.held[DIVISIONS_ALIVE]
     let organisation: view Held = ground.held[ORGANISATION]
     let now = list_at(battle.fighting[side])
@@ -364,13 +362,14 @@ priv fn Battle.organisation(mut battle: Battle, ground: Ground, side: u64, hour:
             }
         }
     }
-    let (sum, whole): (i64, bool) = (0, true)
+    let (sum, missing): (i64, Option<u64>) = (0, .None)
     for fighter in mut battle.fighters[side] {
         follow(mut fighter.alive, alive, hour, mut next)
         follow(mut fighter.organisation, organisation, hour, mut next)
-        if fighter.alive.is_there() && fighter.organisation.is_there() { sum += fighter.organisation.amount(organisation) } else { whole = false }
+        if fighter.alive.is_there() && fighter.organisation.is_there() { sum += fighter.organisation.amount(organisation) } else if missing is .None { missing = .Some(fighter.id) }
     }
-    if whole { .Some(sum) } else { .None }
+    if missing is .Some(id) { fail .Division(id) }
+    sum
 }
 
 priv fn place_of(fighters: [Fighter], id: u64) -> Option<u64> {
@@ -382,25 +381,21 @@ priv fn ids_in(bytes: [u8]) -> Vec<u64> { [std.bytes.load_u64_le(bytes, 8 * at) 
 
 /// The damage that a side is expected to do while fewer than 24 losses of the other are known.
 @overflow(wrap)
-priv fn Battle.early_damage(mut battle: Battle, ground: Ground, firing: u64, hour: i32, mut next: i32) -> Option<i64> {
+priv fn Battle.early_damage(mut battle: Battle, ground: Ground, firing: u64, hour: i32, mut next: i32) -> i64 fails { ColourGap } {
     battle.muster(ground, hour)
     next = std.num.min(next, battle.members_until)
-    let is_whole = true
     for side in 0..2u64 {
         for unit in mut battle.units[side] {
             unit.follow(ground, hour)
             next = std.num.min(next, unit.until)
-            if unit.facts is .None { is_whole = false }
         }
     }
-    if !is_whole { return .None }
     let (hardness, defended): (i64, i64) = (0, 0)
     let targets = battle.units[1 - firing].len().to_i64()
     for unit in battle.units[1 - firing] {
-        if unit.facts is .Some(facts) {
-            hardness += facts.values[2]
-            defended += facts.values[firing]
-        }
+        let .Some(facts) = unit.facts else { fail unit.gap(1 - firing) }
+        hardness += facts.values[2]
+        defended += facts.values[firing]
     }
     if targets > 0 {
         hardness = hardness * WHOLE / (targets * WHOLE)
@@ -409,9 +404,12 @@ priv fn Battle.early_damage(mut battle: Battle, ground: Ground, firing: u64, hou
     defended = fixed_mul(defended, 10_000)
     let bonus = battle.bonus[firing].amount(ground.held[BONUS + firing])
     let total: i64 = 0
-    for unit in battle.units[firing] {
-        let .Some(facts) = unit.facts else { return .None }
-        let (.Some(strength), .Some(most)) = (facts.strength, facts.most) else { return .None }
+    // From the last one on, as the app does it: which gap is named depends on it, and the sum does not.
+    for at in 0..battle.units[firing].len() {
+        let unit: view Unit = battle.units[firing][battle.units[firing].len() - 1 - at]
+        let .Some(facts) = unit.facts else { fail unit.gap(firing) }
+        let .Some(strength) = facts.strength else { fail .Division(unit.id) }
+        let .Some(most) = facts.most else { fail .MaximumStrength(unit.id) }
         let soft = fixed_mul(fixed_mul(facts.values[3], 10_000), WHOLE - hardness)
         let hard = fixed_mul(fixed_mul(facts.values[4], 10_000), hardness)
         let attack = fixed_mul(soft + hard, fixed_mul(facts.damage_scale, facts.own_scale))
@@ -420,7 +418,7 @@ priv fn Battle.early_damage(mut battle: Battle, ground: Ground, firing: u64, hou
         let damage = (coarse_strength(strength, most) + bonus) * ground.rules.organisation_die.to_i64() * 50_000 / WHOLE
         total += fixed_mul(damage, covered + uncovered)
     }
-    .Some(total)
+    total
 }
 
 /// Finds the member row of every committed division anew, when the lists or the members have changed.
@@ -466,6 +464,9 @@ priv fn Unit.follow(mut unit: Unit, ground: Ground, hour: i32) {
     for column in 0..UNIT_COLUMNS { follow(mut unit.pens[column], ground.held[UNIT + column], hour, mut unit.until) }
     unit.facts = unit.read(ground)
 }
+
+/// Why there are no facts of a unit of this side.
+priv fn Unit.gap(unit: Unit, side: u64) -> ColourGap { if unit.member is .None { .Member { side: side.to_u8(), division: unit.id } } else { .Numbers { side: side.to_u8(), division: unit.id } } }
 
 /// What the pens say. None without a member row or without its values (`LandCombatDivisionRow::values_of`).
 priv fn Unit.read(unit: Unit, ground: Ground) -> Option<UnitFacts> {

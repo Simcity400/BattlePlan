@@ -1,0 +1,13 @@
+/// Our side of unit M18's comparison: the cards of the map. How the still map and the hour are read, and what is asked, stands in unit M2's program.
+Package {
+    name: "parity_m18"
+    entry: "parity_m18.main"
+    caps: [.Clock, .Env, .Fs, .Stdio, .Scheduler]
+    ffi: Ffi {}
+    deps: [
+        Dep { name: "parity_m2", caps: [.Clock, .Env, .Fs, .Stdio, .Scheduler], allow_ffi: true }
+        Dep { name: "map", caps: [.Clock, .Fs, .Scheduler], allow_ffi: true }, Dep { name: "shade", caps: [.Fs, .Scheduler], allow_ffi: true }, Dep { name: "wgpu", allow_ffi: true }
+        Dep { name: "content", caps: [.Fs, .Scheduler], allow_ffi: true }, Dep { name: "script", caps: [.Fs, .Scheduler], allow_ffi: true }, Dep { name: "exe", caps: [.Fs, .Scheduler] }, Dep { name: "record", caps: [.Fs, .Scheduler], allow_ffi: true }
+        Dep { name: "game" }, Dep { name: "sys", allow_ffi: true }, Dep { name: "codec", allow_ffi: true }, Dep { name: "lua", allow_ffi: true }
+    ]
+}

@@ -1,0 +1,22 @@
+/// The naval_missions layer: what the navy of the country that looks does in each sea region, and what the regions in view show in the mode of
+/// strategic navy. It needs the layers `Relations` and `Vision`.
+namespace map.layers.counters
+
+/// What it makes of an hour. What the two are and how they are asked stands with their types.
+pub struct NavalMissions { pub missions: map.counters.naval.SeaMissions, pub areas: map.counters.naval.SeaAreas }
+
+pub fn NavalMissions.nothing() -> NavalMissions { NavalMissions { missions: map.counters.naval.SeaMissions.nothing(), areas: map.counters.naval.SeaAreas.nothing() } }
+
+/// Built when a mission, a task force or a ledger changes. In strategic navy also when the camera moves.
+pub fn NavalMissions.build(mut out: NavalMissions, given: map.layers.run.LayerGiven) needs { map.layers.run.Building } fails { map.hour.Withheld } {
+    map.counters.naval.SeaMissions.build(mut out.missions, given)?
+    map.counters.naval.SeaAreas.build(mut out.areas, given)?
+}
+
+/// The columns of both, for `Layer.columns`.
+pub fn NavalMissions.reads() -> Vec<record.file.Column> {
+    let columns = map.counters.naval.SeaMissions.reads()
+    let others = map.counters.naval.SeaAreas.reads()
+    for column in others { columns.push(column) }
+    columns
+}

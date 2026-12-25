@@ -1,0 +1,346 @@
+/// How likely a raid against somebody succeeds, and what he can do about it (crates/viewer-raids/src/map/raids/tooltips/{chance,success,intel}.rs).
+namespace map.raids
+
+/// What a modifier of the chance is worked out from.
+priv struct ChanceInput {
+    raw: Result<i64, str>
+    /// Whether it does not count here, and whether the defender can do something about it.
+    skips: Result<bool, str>
+    can_be_countered: Result<bool, str>
+}
+/// The chance in the game's fixed numbers, and a text for everything that the defender can better.
+struct Chance { success: Result<i64, str>, counterplay: Vec<Result<str, str>> }
+
+/// The numbers around which the game's fixed numbers cannot be reckoned with.
+fn is_reckoned(value: i64) -> bool { map.reads.air.is_finite(value) }
+@overflow(wrap)
+fn ratio_of(a: i64, b: i64, what: str) -> i64 fails { content.Refused } {
+    if b == 0 || !is_reckoned(a) { return 0xffff_ffff }
+    let scaled = a * 100_000
+    if b == -1 && scaled == std.i64.MIN { fail refused("$what signed division overflow") }
+    scaled / b
+}
+
+/// Where a modifier's value lies between its two ends.
+@overflow(wrap)
+fn mapped(modifier: content.raids.tooltips.Modifier, raw: i64) -> i64 fails { content.Refused } {
+    let span = modifier.reference - modifier.start_reference
+    let part = (raw - modifier.start_reference) * (modifier.weight - modifier.start_weight) / 100_000
+    let share: i64 = 0xffff_ffff
+    if span != 0 && part >= std.i64.MIN + 2 && part <= std.i64.MAX - 1 {
+        let scaled = part * 100_000
+        if span == -1 && scaled == std.i64.MIN { fail refused("native success mapping would overflow signed division") }
+        share = scaled / span
+    }
+    std.num.clamp(share + modifier.start_weight, std.num.min(modifier.start_weight, modifier.weight), std.num.max(modifier.start_weight, modifier.weight))
+}
+
+/// The chance of a raid that comes at the viewing country.
+@overflow(wrap)
+fn RaidDesk.chance_of(own: RaidDesk, mut pen: RaidPen, raid: record.tables.domains.projects.RaidRow, scope: record.tables.domains.projects.RaidScope, formula: content.raids.tooltips.Formula) -> Chance {
+    let read = try own.success_inputs(raid, scope)
+    let sum: Result<i64, str> = .Ok(formula.base)
+    let counterplay: Vec<Result<str, str>> = []
+    for modifier in formula.modifiers {
+        let input = ChanceInput { raw: .Err(""), skips: .Ok(false), can_be_countered: .Err("") }
+        match read {
+            .Ok(inputs) => { input = inputs.input(own, mut pen, modifier) }
+            .Err(refusal) => {
+                input.raw = .Err(refusal.why.clone())
+                input.can_be_countered = .Err(refusal.why.clone())
+            }
+        }
+        let value = worded(try input.value(modifier))
+        if sum is .Ok(before) { match value { .Ok(more) => { sum = .Ok(before + more) }, .Err(why) => { sum = .Err("success modifier ${modifier.name}: $why") } } }
+        if input.can_be_countered == .Ok(false) || input.skips == .Ok(true) { continue }
+        match (try own.counterplay_of(input, modifier, value)) {
+            .Ok(.Some(text)) => counterplay.push(.Ok(text))
+            .Ok(.None) => ()
+            .Err(refusal) => counterplay.push(.Err("success_modifier_${modifier.name}_counterplay: ${refusal.why}"))
+        }
+    }
+    Chance { success: match sum { .Ok(total) => .Ok(100_000 - std.num.clamp(total, 0, 100_000)), .Err(why) => .Err(why) }, counterplay }
+}
+priv fn ChanceInput.value(input: ChanceInput, modifier: content.raids.tooltips.Modifier) -> i64 fails { content.Refused } {
+    if map.cards.lent(input.skips)?.to_owned() { return 0 }
+    mapped(modifier, map.cards.lent(input.raw)?.to_owned())?
+}
+/// What the defender could do about a modifier. None for one that is at its best for him already.
+priv fn RaidDesk.counterplay_of(own: RaidDesk, input: ChanceInput, modifier: content.raids.tooltips.Modifier, value: Result<i64, str>) -> Option<str> fails { content.Refused } {
+    let _ = map.cards.lent(input.can_be_countered)?
+    let _ = map.cards.lent(input.skips)?
+    let now = map.cards.lent(value)?.to_owned()
+    if now == std.num.min(modifier.weight, modifier.start_weight) { return .None }
+    let raw = map.cards.lent(input.raw)?.to_owned()
+    let limits = map.cards.lent(own.rules.thresholds)?.to_owned()
+    .Some(own.counterplay_text(modifier, raw, now, limits)?)
+}
+priv fn RaidDesk.counterplay_text(own: RaidDesk, modifier: content.raids.tooltips.Modifier, raw: i64, value: i64, limits: [i64; 2]) -> str fails { content.Refused } {
+    let texts = own.desk.texts()
+    let head = "success_modifier_${modifier.name}"
+    let key = if texts.get("${head}_counterplay") is .Some(_) { "${head}_counterplay" } else { "${head}_improvement" }
+    let out = if texts.get(key) is .Some(_) { own.plain(key)? } else { "" }
+    let end = if modifier.weight <= modifier.start_weight { modifier.reference } else { modifier.start_reference }
+    let source_key = if texts.get("${head}_source_counterplay") is .Some(_) { "${head}_source_counterplay" } else { "${head}_source" }
+    let source = if texts.get(source_key) is .Some(_) { own.say(source_key, [("VAL", .Fixed5(raw)), ("MAX", .Fixed5(end))])? } else { "" }
+    let (now, most) = (own.effect_text(negative(value), limits)?, own.effect_text(negative(std.num.min(modifier.weight, modifier.start_weight)), limits)?)
+    let detail = if source.is_empty() { own.say("tooltip_raid_modifier_effect_improvement_no_source", [("VALUE", .Text(now)), ("MAX", .Text(most))])? } else { own.say("tooltip_raid_modifier_effect_improvement", [("VALUE", .Text(now)), ("MAX", .Text(most)), ("SOURCE", .Text(source))])? }
+    if detail.is_empty() { out } else { "${map.base.with_newlines(out, 1)}$detail" }
+}
+@overflow(wrap)
+priv fn negative(value: i64) -> i64 { value * -100_000 / 100_000 }
+@overflow(wrap)
+priv fn RaidDesk.effect_text(own: RaidDesk, value: i64, limits: [i64; 2]) -> str fails { content.Refused } {
+    let percent = value * 10_000_000 / 100_000
+    own.say(if percent < limits[0] { "RAID_SUCCESS_MODIFIER_VALUE_BAD" } else if percent < limits[1] { "RAID_SUCCESS_MODIFIER_VALUE_NEUTRAL" } else { "RAID_SUCCESS_MODIFIER_VALUE_GOOD" }, [("VAL", .Fixed5(value))])?
+}
+
+/// The numbers of the raid whose chance is asked for.
+priv struct SuccessInputs { held: Operands, raid: view record.tables.domains.projects.RaidRow, scope: record.tables.domains.projects.RaidScope }
+priv fn RaidDesk.success_inputs(own: RaidDesk, raid: record.tables.domains.projects.RaidRow, scope: record.tables.domains.projects.RaidScope) -> SuccessInputs from { raid } fails { content.Refused } {
+    let held = own.operands(reference_of(raid))?
+    if held.one(game.values.raids.operands.UNREADABLE, 0) is .Some(_) { fail refused("raid operands were unreadable when recorded") }
+    if held.one(game.values.raids.operands.REFERENCES, 0) != .Some(raid.unit.to_i64()) || held.one(game.values.raids.operands.REFERENCES, 1) != .Some(raid.air_wing.to_i64()) { fail refused("RaidTooltipOperands reference witness differs from Raids") }
+    SuccessInputs { held, raid, scope }
+}
+priv fn SuccessInputs.required(own: SuccessInputs, kind: u32, key: u32) -> i64 fails { content.Refused } { map.cards.present(own.held.one(kind, key), "RaidTooltipOperands lacks $kind/${record.derive.hex(key.to_u64())}")? }
+/// The sum of all rows of a kind with this key.
+@overflow(wrap)
+priv fn SuccessInputs.sum_of(own: SuccessInputs, kind: u32, key: u32) -> i64 {
+    let sum: i64 = 0
+    for row in own.held.rows { if row.kind == kind && row.key == key { sum = sum + row.raw } }
+    sum
+}
+/// A modifier that the recording keeps before the game's switches are applied to it.
+priv fn SuccessInputs.modifier(own: SuccessInputs, words: RaidDesk, kind: u32, key: u32) -> i64 fails { content.Refused } {
+    let .Some(raw) = own.held.one(kind, key | game.values.raids.operands.LOOKUP) else { return 0 }
+    let definition: record.tables.domains.politics.ModifierDefinitionRow = words.desk.row(key.to_u64(), "modifier definition ${record.derive.hex(key.to_u64())} absent")?
+    words.hour.whole(.SimulationFeatures)?
+    let features = words.hour.given.world.rows.simulation_features.view_of()
+    if features.is_empty() { fail refused("simulation feature flags absent") }
+    game.values.modifiers.Operands { flags: definition.flags, selector: definition.feature_selector, eligibility_flags: features[0].dlc_mask }.effective(raw)
+}
+priv fn SuccessInputs.input(own: SuccessInputs, words: RaidDesk, mut pen: RaidPen, modifier: content.raids.tooltips.Modifier) -> ChanceInput {
+    if !modifier.custom.is_empty() {
+        let why = "custom success modifier ${modifier.name} uses unsupported expression fields"
+        return ChanceInput { raw: .Err(why.clone()), skips: .Err(why.clone()), can_be_countered: .Err(why) }
+    }
+    let skips: Result<bool, str> = if modifier.name == "resistance" { worded(try own.has_core(words, mut pen)) } else { .Ok(false) }
+    let raw: Result<i64, str> = if skips == .Ok(true) { .Ok(0) } else { worded(try own.raw(words, mut pen, modifier.name)) }
+    ChanceInput { raw, skips, can_be_countered: .Ok(modifier.name is "air_superiority" | "interception" | "anti_air" | "radar" | "resistance" | "enemy_units") }
+}
+/// Whether the state is a core of the country that holds it: then its resistance does not count.
+priv fn SuccessInputs.has_core(own: SuccessInputs, words: RaidDesk, mut pen: RaidPen) -> bool fails { content.Refused } {
+    let .Some(target) = words.hour.target_country(mut pen.e, own.scope)? else { return false }
+    for row in own.held.rows {
+        if row.kind != game.values.raids.operands.TARGET_CORES { continue }
+        if map.cards.present(words.hour.given.world.slot(mut pen.e.notes, row.raw.to_u32()), "target core country unresolved")? == target { return true }
+    }
+    false
+}
+
+@overflow(wrap)
+priv fn SuccessInputs.raw(own: SuccessInputs, words: RaidDesk, mut pen: RaidPen, name: str) -> i64 fails { content.Refused } {
+    let has_army = own.held.one(game.values.raids.operands.ARMY, game.values.raids.operands.ARMY_STRENGTH) is .Some(_)
+    let has_wing = own.held.one(game.values.raids.operands.WING, game.values.raids.operands.WING_EXPERIENCE) is .Some(_)
+    let has_place = own.held.one(game.values.raids.operands.CONTEXT, game.values.raids.operands.TARGET_PROVINCE) is .Some(_)
+    match name {
+        "intel" => words.intel_on(mut pen, own.scope, own.raid.parent_slot)?
+        "recon" => if has_army { own.required(game.values.raids.operands.ARMY_STATS, game.values.raids.operands.ARMY_STATS_RECON)? } else { 0 }
+        "organisation" => if has_army { own.required(game.values.raids.operands.ARMY, game.values.raids.operands.ARMY_ORGANISATION)? } else { 0 }
+        "strength" => {
+            if !has_army { return 0 }
+            let (now, most) = (own.required(game.values.raids.operands.ARMY, game.values.raids.operands.ARMY_STRENGTH)?, own.required(game.values.raids.operands.ARMY_STATS, game.values.raids.operands.ARMY_STATS_MAX_STRENGTH)?)
+            std.num.clamp(ratio_of(now, std.num.max(most, 100), "raid success")?, 0, 100_000)
+        }
+        "experience" => {
+            if has_army {
+                let men: i32 = 0
+                for row in own.held.rows { if row.kind == game.values.raids.operands.MANPOWER { men = men + row.raw.to_i32() } }
+                return if men <= 0 { 0 } else { ratio_of(own.required(game.values.raids.operands.ARMY, game.values.raids.operands.ARMY_EXPERIENCE)?, men.to_i64() * 100_000, "raid success")? }
+            }
+            if !has_wing { return 0 }
+            let most = map.cards.lent(words.rules.most_experience)?.to_owned()
+            if most < 1 { 100_000 } else { ratio_of(own.required(game.values.raids.operands.WING, game.values.raids.operands.WING_EXPERIENCE)?, most, "raid success")? }
+        }
+        "reliability" => if has_wing && has_place { own.required(game.values.raids.operands.WING_STATS, game.values.raids.operands.WING_STAT_RELIABILITY)? } else { 0 }
+        "air_defence" | "air_agility" | "strategic_bomber" => if has_wing && has_place { own.in_the_air(words, name)? } else { 0 }
+        "resistance" => own.held.one(game.values.raids.operands.TARGET_STATE, game.values.raids.operands.TARGET_STATE_RESISTANCE) ?? 0
+        "anti_air" => {
+            let total: i32 = 0
+            for row in own.held.rows {
+                if row.kind != game.values.raids.operands.ANTI_AIR_LEVELS || row.raw <= 0 { continue }
+                let building = words.hour.told_building(mut pen.e, row.key)?
+                total = total + row.raw.to_i32() * building.air_defence
+            }
+            total.to_i64() * 100_000
+        }
+        "air_superiority" => {
+            let .Some(area) = own.held.one(game.values.raids.operands.CONTEXT, game.values.raids.operands.TARGET_REGION) else { return 0 }
+            let .Some(scores) = words.scores_of(mut pen, own.raid.parent_slot, area.to_u32())? else { return 0 }
+            air_ratio(scores.0, scores.1)?
+        }
+        "interception" => {
+            let .Some(area) = own.held.one(game.values.raids.operands.CONTEXT, game.values.raids.operands.TARGET_REGION) else { return 0 }
+            let total: i64 = 0
+            for row in own.held.rows {
+                if row.kind != game.values.raids.operands.INTERCEPTION_ENABLED { continue }
+                let supported = own.required(game.values.raids.operands.INTERCEPTION_SUPPORTED, row.key)?
+                if intercepts(row.raw.to_u32(), supported.to_u32()) && own.held.one(game.values.raids.operands.INTERCEPTION_REGION, row.key) == .Some(area) { total = total + own.required(game.values.raids.operands.INTERCEPTION_PLANES, row.key)? * 100_000 }
+            }
+            total
+        }
+        "enemy_units" => {
+            let holder = own.slot_of(words, mut pen, own.required(game.values.raids.operands.CONTEXT, game.values.raids.operands.TARGET_COUNTRY)?.to_u32(), "target owner unresolved")?
+            let total: i64 = 0
+            for row in own.held.rows { if row.kind == game.values.raids.operands.TARGET_UNIT_OWNERS && own.slot_of(words, mut pen, row.raw.to_u32(), "target unit owner unresolved")? == holder { total = total + 100_000 } }
+            total
+        }
+        "radar" => {
+            let .Some(state) = words.state_of(own.scope)? else { return 0 }
+            let .Some(target) = words.hour.target_country(mut pen.e, own.scope)? else { return 0 }
+            for row in words.desk.all<record.tables.domains.presentation.RadarCoverageRow>()? { if row.state == .Some(state) && words.hour.given.world.slot(mut pen.e.notes, row.country) == .Some(target) { return 100_000 } }
+            0
+        }
+        _ => fail refused("unsupported success modifier $name")
+    }
+}
+priv fn SuccessInputs.slot_of(_own: SuccessInputs, words: RaidDesk, mut pen: RaidPen, number: u32, absent: str) -> Option<u32> fails { content.Refused } { if number == 0 { .None } else { .Some(map.cards.present(words.hour.given.world.slot(mut pen.e.notes, number), absent)?) } }
+/// Whether planes on these missions rise against a raid.
+priv fn intercepts(enabled: u32, supported: u32) -> bool { enabled & supported & 1 == 0 && enabled & supported & 4 != 0 }
+
+/// How much of an ace a wing of this size has.
+priv fn SuccessInputs.ace_share(own: SuccessInputs, words: RaidDesk) -> i64 { if own.held.one(game.values.raids.operands.ACE_WING, game.values.raids.operands.ACE_WING_PLANES) is .Some(planes) { ace_wing_scale(planes, words.hour.raids.rules.ace_wing_size, words.hour.raids.rules.ace_wing_size_max_bonus) } else { 100_000 } }
+priv fn SuccessInputs.has_ace(own: SuccessInputs) -> bool { (own.held.one(game.values.raids.operands.ACE, game.values.raids.operands.ACE_ALIVE) ?? 0) != 0 }
+@overflow(wrap)
+priv fn SuccessInputs.ace(own: SuccessInputs, words: RaidDesk, key: u32) -> i64 fails { content.Refused } {
+    if !own.has_ace() { return 0 }
+    let more = own.modifier(words, game.values.raids.operands.ACE_OWNER_MODIFIERS, game.values.modifier_keys.ACE_EFFECTIVENESS_FACTOR)?
+    times(times(own.modifier(words, game.values.raids.operands.ACE_MODIFIERS, key)?, own.ace_share(words)), 100_000 + more)
+}
+/// The defence, the agility or the bombs of a wing in the weather and at the hour of its raid.
+@overflow(wrap)
+priv fn SuccessInputs.in_the_air(own: SuccessInputs, words: RaidDesk, name: str) -> i64 fails { content.Refused } {
+    map.cards.told(try record.derive.modifiers.check_recording(words.desk.frame(), record.derive.modifiers.RAID_SUCCESS, words.desk.cards.modifier_names))?
+    let is_bombing = name == "strategic_bomber"
+    let is_defence = name == "air_defence"
+    let key = if is_bombing { game.values.modifier_keys.AIR_STRATEGIC_BOMBER_BOMBING_FACTOR } else if is_defence { game.values.modifier_keys.AIR_DEFENCE_FACTOR } else { game.values.modifier_keys.AIR_AGILITY_FACTOR }
+    let base = own.required(game.values.raids.operands.WING_STATS, if is_bombing { game.values.raids.operands.WING_STAT_STRATEGIC_BOMBING } else if is_defence { game.values.raids.operands.WING_STAT_AIR_DEFENCE } else { game.values.raids.operands.WING_STAT_AGILITY })?
+    let factor: i64 = 100_000
+    if is_bombing {
+        base = base + own.ace(words, key)?
+        factor = factor + own.modifier(words, game.values.raids.operands.WING_COUNTRY_MODIFIERS, key)?
+    } else {
+        factor = factor + own.sum_of(game.values.raids.operands.WING_MODIFIERS, key) + own.sum_of(game.values.raids.operands.WING_COUNTRY_MODIFIERS, key)
+        if own.has_ace() {
+            let share = own.ace_share(words)
+            for row in own.held.rows {
+                if row.key != key { continue }
+                if row.kind == game.values.raids.operands.ACE_MODIFIERS { factor = factor + times(share, row.raw) }
+                if row.kind == game.values.raids.operands.ACE_TYPE_MODIFIERS && row.raw > 0 { factor = factor + own.modifier(words, game.values.raids.operands.WING_COUNTRY_MODIFIERS, game.values.modifier_keys.AIR_ACE_BONUSES_FACTOR)? }
+            }
+        }
+    }
+    if own.held.one(game.values.raids.operands.CONTEXT, game.values.raids.operands.WING_REGION) is .Some(_) { factor = factor + own.on_the_way(words, key, is_defence)? }
+    times(factor, base)
+}
+/// What the weather, the night and the distance from home do to a wing.
+@overflow(wrap)
+priv fn SuccessInputs.on_the_way(own: SuccessInputs, words: RaidDesk, key: u32, is_defence: bool) -> i64 fails { content.Refused } {
+    let country = game.values.raids.operands.WING_COUNTRY_MODIFIERS
+    let more: i64 = 0
+    if is_defence { more = own.modifier(words, country, game.values.modifier_keys.AIR_STRATEGIC_BOMBER_DEFENCE_FACTOR)? }
+    let bad = game.values.modifier_keys.AIR_WEATHER_PENALTY
+    let weather = 100_000 + own.modifier(words, country, bad)? + own.modifier(words, game.values.raids.operands.WING_MODIFIERS, bad)? + own.ace(words, bad)?
+    more = more + times(own.modifier(words, game.values.raids.operands.WEATHER_MODIFIERS, key)?, std.num.clamp(weather, 0, 200_000))
+    if own.required(game.values.raids.operands.CONTEXT, game.values.raids.operands.NIGHT_FACTOR)? > map.cards.lent(words.rules.night)?.to_owned() {
+        let dark = game.values.modifier_keys.AIR_NIGHT_PENALTY
+        let night = 100_000 + own.modifier(words, country, dark)? + own.modifier(words, game.values.raids.operands.WING_MODIFIERS, dark)? + own.required(game.values.raids.operands.WING_STATS, game.values.raids.operands.WING_STAT_NIGHT_PENALTY)? + own.ace(words, dark)?
+        if own.required(game.values.raids.operands.CONTEXT, game.values.raids.operands.WING_MISSION_MASK)? & 8 != 0 { night = night + own.modifier(words, country, game.values.modifier_keys.AIR_STRATEGIC_BOMBER_NIGHT_PENALTY)? }
+        if (own.held.one(game.values.raids.operands.CONTEXT, game.values.raids.operands.CARRIER_MISSION) ?? 0) != 0 { night = night - own.modifier(words, country, game.values.modifier_keys.AIR_CARRIER_NIGHT_PENALTY_REDUCTION_FACTOR)? }
+        more = more + times(own.modifier(words, game.values.raids.operands.NIGHT_MODIFIERS, key)?, std.num.clamp(night, 0, 200_000))
+    }
+    if !is_defence { return more }
+    let target = map.cards.present(words.hour.ways.areas.get_cloned(own.required(game.values.raids.operands.CONTEXT, game.values.raids.operands.TARGET_PROVINCE)?.to_u32()), "target province has no strategic region")?
+    let base = (own.held.one(game.values.raids.operands.CONTEXT, game.values.raids.operands.BASE_REGION) ?? 0xaa).to_u32()
+    if target != 0 && base != 0 { more = more + own.modifier(words, country, if target == base { game.values.modifier_keys.AIR_HOME_DEFENCE_FACTOR } else { game.values.modifier_keys.AIR_POWER_PROJECTION_FACTOR })? }
+    more
+}
+
+/// The share of the friendly planes in a region. Without any planes half of it.
+@overflow(wrap)
+fn air_ratio(friendly: i64, enemy: i64) -> i64 fails { content.Refused } {
+    let total = friendly + enemy
+    if total < 1 { 50_000 } else { ratio_of(friendly, total, "air superiority")? }
+}
+/// The planes for and against a country in a region. None when the hour tells nothing about the country at all.
+fn RaidDesk.scores_of(own: RaidDesk, mut pen: RaidPen, country: u32, area: u32) -> Option<(i64, i64)> fails { content.Refused } {
+    own.desk.whole(.RaidAirScores)?
+    let is_told = false
+    for link in own.hour.given.world.rows.country_links {
+        if link.canonical_slot != country { continue }
+        let rows: Vec<record.tables.domains.projects.RaidAirScoreRow> = map.cards.told(try own.desk.frame().of_first(link.id))?
+        for row in rows {
+            is_told = true
+            if row.area == area { return .Some((row.friendly, row.enemy)) }
+        }
+    }
+    if is_told { .Some((0, 0)) } else { .None }
+}
+
+/// What a sum of knowledge is made of.
+@derive(Copy)
+struct IntelTerms { lane: i64, network: i64, neighbour: bool, air: i64, is_decrypted: bool, counter: i64 }
+@overflow(wrap)
+fn intel_total(terms: IntelTerms, lane: u64, rules: TargetIntelRules) -> i64 {
+    let sum = times(terms.lane, rules.lanes[lane]) + times(terms.network, rules.network) + (if terms.neighbour { rules.neighbour } else { 0 })
+    sum = sum + (terms.air - 50_000) * rules.air * 100 / 100_000 + (if terms.is_decrypted { rules.decryption } else { 0 })
+    sum - times(terms.counter, rules.counter)
+}
+/// How much a country knows about a target, as the game counts it for raids.
+fn RaidDesk.intel_on(own: RaidDesk, mut pen: RaidPen, scope: record.tables.domains.projects.RaidScope, viewer: u32) -> i64 fails { content.Refused } {
+    let lane: u64 = 0
+    if scope.building_type != 0 {
+        let building = own.hour.told_building(mut pen.e, scope.building_type)?
+        lane = building.detecting_intel_type
+        if lane > 3 { fail refused("the kind of intelligence that finds the building is not one of the four") }
+    }
+    let rules = map.cards.lent(own.rules.target)?.to_owned()
+    if viewer == 0 { return 0 }
+    let world: view script.triggers.World = own.hour.given.world
+    let target = map.cards.present(own.hour.target_country(mut pen.e, scope)?, "target has no controller")?
+    let state = map.cards.present(own.state_of(scope)?, "target has no state")?
+    let inputs: Vec<record.tables.domains.projects.RaidIntelInputRow> = own.desk.all()?
+    let theirs = map.cards.present(inputs.find_index({ row => world.slot(mut pen.e.notes, row.country) == .Some(target) }), "target country lacks RaidIntelInputs")?
+    let ours = map.cards.present(inputs.find_index({ row => world.slot(mut pen.e.notes, row.country) == .Some(viewer) }), "viewing country lacks RaidIntelInputs")?
+    let terms = IntelTerms { lane: 0, network: 0, neighbour: false, air: 0, is_decrypted: false, counter: 0 }
+    for row in own.desk.all<record.tables.domains.intelligence.CountryIntelRow>()? {
+        if row.target_index != target || world.slot(mut pen.e.notes, row.owner_country) != .Some(viewer) { continue }
+        terms.lane = [row.civilian, row.army, row.navy, row.air][lane]
+        break
+    }
+    if inputs[ours].strategic_present != 0 {
+        for row in own.desk.all<record.tables.domains.intelligence.IntelNetworkRow>()? {
+            if row.state_id != state.to_i32() || world.slot(mut pen.e.notes, row.owner_country) != .Some(viewer) || world.slot(mut pen.e.notes, row.target_country) != .Some(target) { continue }
+            terms.network = row.local_strength_raw
+            break
+        }
+    }
+    let beside: view std.BTreeMap<u32, Vec<u32>> = map.cards.lent(own.desk.cards.border.neighbors)?
+    let .Some(neighbours) = beside.get_view(state) else { fail refused("target state has no neighbour roster") }
+    for other in neighbours.view_of() { if world.state_controller(mut pen.e.notes, other) == .Some(viewer) { terms.neighbour = true } }
+    let provinces = own.hour.state_order(state)?
+    if provinces.is_empty() { fail refused("target state has no province") }
+    let area = map.cards.present(own.hour.ways.areas.get_cloned(provinces[0]), "target state has no strategic region")?
+    let scores = map.cards.present(own.scores_of(mut pen, viewer, area)?, "RaidAirScores has no owner witness for country $viewer")?
+    terms.air = air_ratio(scores.0, scores.1)?
+    for row in own.desk.all<record.tables.domains.intelligence.CryptologyRow>()? {
+        if world.slot(mut pen.e.notes, row.owner_country) != .Some(viewer) || world.slot(mut pen.e.notes, row.target_country) != .Some(target) { continue }
+        let needed: Option<i64> = if inputs[theirs].crypto_strength is .Some(strength) { .Some(rules.code.threshold(strength)) } else { .None }
+        terms.is_decrypted = map.cards.present(script.texts.rules.is_broken(row.amount_raw, row.bonus_active, needed), "target has no authenticated cryptology owner")?
+        break
+    }
+    let guards = own.hour.raids.intel_rules()?
+    terms.counter = counter_rating(inputs[theirs], map.cards.lent(guards.counter)?.to_owned())?
+    intel_total(terms, lane, rules)
+}

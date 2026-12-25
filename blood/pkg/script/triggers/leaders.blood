@@ -10,6 +10,12 @@ pub enum LeaderVisibility {
     Conditioned(Vec<content.parser.Item>)
 }
 
+/// Learns from the files which roles commanders got while the game ran, whom the recording names only by their numbers. For every world, right behind `read` or `after`.
+pub fn World.learn_roles(mut world: World, layers: content.layers.Layers) needs { content.Reading } {
+    let missing = world.learn(RoleFiles.read(layers, []))
+    if !missing.is_empty() { let _ = world.learn(RoleFiles.read(layers, missing)) }
+}
+
 /// When the commander shows.
 pub fn Evaluator.leader_visibility(mut e: Evaluator, given: Given, row: record.tables.domains.intelligence.UnitLeaderRow) -> LeaderVisibility {
     if row.visibility_choice == 0 && row.template_visibility == 0 { return .Decided(.True) }

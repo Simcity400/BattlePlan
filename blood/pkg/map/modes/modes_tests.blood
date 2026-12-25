@@ -1,0 +1,86 @@
+namespace map.modes
+
+test "names stand for what the mode shows" {
+    let modes = made_modes()
+    let mine = content.map.scripted_map_modes.MapMode {
+        name: "mine", file: [], top: content.map.scripted_map_modes.Layer { kind: .None, color: [], targets: .None, thickness: false }, bottom: content.map.scripted_map_modes.Layer { kind: .None, color: [], targets: .None, thickness: false }
+        far_text: .Some(.Faction), near_text: .None, update_daily: false
+    }
+    modes.scripted.modes.push(mine)
+    assert modes.knows(.Stock(.Raids)) && modes.knows(.Scripted("mine")) && !modes.knows(.Scripted("other"))
+    assert modes.name_layers(.Stock(.Factions)) == NameLayers { far: .Factions, near: .Factions } && modes.name_layers(.Stock(.Players)).far == .Players
+    assert modes.name_layers(.Stock(.StrategicNavy)).near == .StrategicRegions && modes.name_layers(.Stock(.States)) == NameLayers { far: .Countries, near: .States }
+    assert modes.name_layers(.Stock(.Default)) == NameLayers { far: .Countries, near: .Nothing } && modes.name_layers(.Stock(.Raids)).near == .Countries
+    assert modes.name_layers(.Scripted("mine")) == NameLayers { far: .Factions, near: .Nothing } && modes.name_layers(.Scripted("other")) == NameLayers { far: .Nothing, near: .Nothing }
+    let wanted = map.hour.Wanted.nothing()
+    NameLayer.Countries.wants(mut wanted)
+    assert wanted == map.hour.Wanted.nothing()
+}
+
+priv fn seat(slot: u32, id: i32, ordinal: Option<i64>) -> PlayerSeat { PlayerSeat { slot, id, ordinal, row: id.to_u32() } }
+
+test "the first player of a country gives his name to it" {
+    let made = leaders_of([seat(12, 4, .Some(3)), seat(11, 9, .None), seat(12, 5, .Some(1)), seat(13, 1, .Some(2)), seat(13, 2, .Some(2)), seat(14, 1, .None), seat(14, 2, .Some(1))])
+    let told = [(one.0, if one.1 is .Ok(own) { "${own.id}" } else if one.1 is .Err(why) { why.clone() } else { "" }) for one in made]
+    assert told == [(11u32, "9"), (12, "5"), (13, "its first player has a duplicate roster ordinal"), (14, "its players' roster order was not recorded")]
+}
+
+priv fn hour_with(more: [MadeTable]) -> (map.hour.HourColumns, map.hour.History) {
+    let made = made_countries()
+    made.push(made_provinces(PLAIN_LAND))
+    for table in more { made.push(table.clone()) }
+    made_hour(all_wanted(.Stock(.Infrastructure)), made)
+}
+
+test "players and factions name the land of several countries" {
+    let players = MadeTable { table: .Players, fields: ["country", "name", "user", "ordinal"], rows: [row(5, [.Number(2), .Text("Ann"), .Text("ann1"), .Number(0)]), row(6, [.Number(9), .Text("Bob"), .Text(""), .Number(0)])] }
+    let factions = MadeTable { table: .Factions, fields: ["name", "template_token"], rows: [row(70, [.Text("Axis"), .Missing])] }
+    let members = MadeTable { table: .FactionMembers, fields: ["faction"], rows: [row(1, [.Number(70)]), row(3, [.Number(71)])] }
+    let (columns, history) = hour_with([players, factions, members])
+    let hour = columns.look(history)
+    let viewer = made_viewer(hour)?
+    let led = GroupLabels.of_players(hour, viewer)?
+    assert !led.others_named && led.groups.len() == 1 && led.groups[0].slot == 12 && led.groups[0].group == 12 && led.groups[0].name is .Ok(name) && name.contains("Ann")
+    let words = content.texts.localisation.Localisation.from_pairs("english", [("made", "made")])?
+    let joined = GroupLabels.of_factions(hour, viewer, made_modes(), words)?
+    assert joined.others_named && joined.groups.len() == 2 && joined.groups[0].slot == 11 && joined.groups[0].group == 70
+    assert joined.groups[1] == GroupLabel { slot: 13, group: 71, name: .Err("faction 71 has no Factions row") }
+}
+
+test "the hover tells how far the infrastructure is built" {
+    let words = MadeTable { table: .LexicalTokens, fields: ["literal"], rows: [row(10, [.Text("Infrastructure")])] }
+    let built = record.tables.domains.world.StateInfrastructure { building_type: 10, level: 3, maximum: 5 }
+    let states = MadeTable { table: .States, fields: ["infrastructure"], rows: [row(1, [nested(Option.Some(built))]), row(2, [.Unrecorded])] }
+    let (columns, history) = hour_with([words, states])
+    let hour = columns.look(history)
+    let modes = made_modes()
+    assert modes.infrastructure_level(hour, 1)? == 3 && modes.infrastructure_level(hour, 5)? == 0 && modes.infrastructure_level(hour, 900)? == 0
+    assert (try modes.infrastructure_level(hour, 2)) is .Err(why) && why.why == "States.infrastructure not recorded"
+    assert (try modes.infrastructure_level(hour, 3)) is .Err(gone) && gone.why == "the province's state was not captured"
+    modes.infrastructure = .Err("no such building")
+    assert (try modes.infrastructure_level(hour, 1)) is .Err(none) && none.why == "no such building"
+}
+
+test "provinces find their region, and ideologies their colour" {
+    let areas = Areas.of(made_land(), made_regions())
+    assert areas.regions == [10u32, 20, 30] && areas.region_of == [0u32, 1, 1, 1, 1, 2, 3, 1] && areas.sea_of == [0u32, 0, 0, 0, 0, 2, 3, 0]
+    let modes = made_modes()
+    assert modes.ideology(b"Red") == .Some([1.0f32, 0.0f32, 0.0f32, 0.6f32]) && modes.ideology(b"grey") is .None && modes.ideology(b"blue") is .None
+}
+
+test "the reasons of terrain that has no colour" {
+    let kinds = content.script.terrain.TerrainDefinitions { categories: [], palette: std.BTreeMap.new(), skipped: [] }
+    assert (try terrain_color(kinds, .None, .None, [1.0f32, 1.0f32])) is .Err(why) && why.why == "provinces without a terrain record"
+    let reasons: Vec<(str, u64)> = []
+    for why in ["b", "a", "b"] { count_reason(mut reasons, why) }
+    assert reasons == [("b", 2u64), ("a", 1)]
+}
+
+test "the name of a player's account is not shown" {
+    assert chosen_name(b"Somebody", b"Somebody").label(5) == "Player 5 (name not set)"
+    assert chosen_name(b"Somebody", b"account").label(5) == "Somebody" && chosen_name(b"Somebody", []).label(5) == "Somebody"
+    assert chosen_name([], []).label(5) == "Player 5 (name not set)"
+    let wanted = map.hour.Wanted.nothing()
+    NameLayer.Players.wants(mut wanted)
+    assert wanted.tables.len() == 1 && wanted.tables[0].fields.len() == 4
+}

@@ -248,7 +248,7 @@ fn sample_words() -> content.script.Vocabulary {
     registries.trigger_classes.push((10, 0, .Assign))
     let auxiliary = content.script.Auxiliary {
         equipment_categories: .Ok(numbered), category_names: .Ok(categories), stat_metadata: .Ok(stats), ai_strategy_types: .Ok([]), missions: .Ok([]), equipment_missions: .Ok([("naval_bomber", 1), ("naval_patrol", 2)])
-        execution_types: .Ok([]), order_types: .Ok([]), selectors: .Ok([])
+        execution_types: .Ok([]), order_types: .Ok([]), selectors: .Ok([]), air_detection_override_prefix: .Ok("DETECTION SET TO ")
         category_families: .Ok(content.script.CategoryFamilies { land: 0, air: 0x2_0000_C400, naval: 0xC0_01C1, ship_designer: 0xC0_01C0, tank_designer: 0, plane_designer: 0x2_0000_C400 })
     }
     let modifiers: Vec<str> = ["naval_hit_chance", "naval_damage_factor", "naval_defense_factor", "naval_detection", "naval_speed_factor", "positioning", "screening_efficiency", "carrier_traffic", "naval_accidents_chance", "naval_morale"]

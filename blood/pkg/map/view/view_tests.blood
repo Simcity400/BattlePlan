@@ -1,0 +1,233 @@
+namespace map.view
+
+priv const NO_FIELD: map.base.FieldDefines = map.base.FieldDefines { center: 0.0f32, country_thickness: [0.0f32, 0.0f32], country_area: [0.0f32, 0.0f32], strategic_thickness: 0.0f32, optimization_range: 0.0f32, navy_neutral: [0, 0, 0], mode_thickness_max: 0.0f32 }
+priv const DEFINES: map.base.MapDefines = map.base.MapDefines {
+    tilt_lead: 30.0f32, heights: [50.0f32, 3000.0f32], outside: [200.0f32, 200.0f32], sun: [900.0f32, 500.0f32, 300.0f32], moon: [800.0f32, 250.0f32], second_latitude: [600.0f32, 700.0f32]
+    gradient_borders: [1.0f32, 2.0f32, 3.0f32, 4.0f32], shadows: [400.0f32, 100.0f32], fog: [1000.0f32, 200.0f32], tree_fade: [0.0f32, 0.0f32]
+    ambient: [[0.1f32, 0.0f32, 0.0f32], [0.2f32, 0.0f32, 0.0f32], [0.3f32, 0.0f32, 0.0f32], [0.4f32, 0.0f32, 0.0f32], [0.5f32, 0.0f32, 0.0f32], [0.6f32, 0.0f32, 0.0f32]]
+    sun_diffuse: [1.0f32, 1.0f32, 1.0f32, 2.0f32], moon_diffuse: [0.0f32, 0.0f32, 0.0f32, 3.0f32], raid_icons: [0.0f32, 0.0f32], raid_icons_raid_mode: 0.0f32, sun_specular: 5.0f32, cubemap: 6.0f32
+    country_names_cutoff: 0.0f32, gradient_field: NO_FIELD, border_width: 0.0f32, border_fades: [[0.0f32, 0.0f32], [0.0f32, 0.0f32]], sprawl_cutoff: 0.0f32, map_objects_cutoff: 1100.0f32
+    railway_cutoff: 0.0f32, railway_cutoff_speed: 0.0f32, projection: .FitHeight
+}
+priv const SIZE: map.base.MapSize = map.base.MapSize { width: 5632, height: 2048 }
+priv const SCREEN: [u32; 2] = [1920, 1080]
+priv fn over(x: f32, z: f32, height: f32) -> map.base.Camera { map.base.Placement.over([x, z], height).on(SIZE, DEFINES) }
+priv fn is_near(a: f32, b: f32, by: f32) -> bool { (a - b).abs() < by }
+
+test "the light of an hour" {
+    let noon = DayNight.at(12)
+    assert noon.hour_fraction == 0.5f32 && noon.strength == 1.0f32 && is_near(noon.sun[0] * noon.sun[0] + noon.sun[1] * noon.sun[1] + noon.sun[2] * noon.sun[2], 1.0f32, 0.0001f32)
+    assert DayNight.at(-12).hour_fraction == 0.5f32 && DayNight.within(13, 0.5).hour_fraction == 0.5625f32 && DayNight.within(23, 1.0).hour_fraction == 0.0f32
+    assert !noon.differs(noon) && noon.differs(DayNight.at(13)) && noon.differs(noon.with_cycle(false)) && !noon.differs(DayNight { strength: 0.999995f32, ..noon })
+}
+
+test "light glides forward through midnight, and jumps back at once" {
+    let glide = LightGlide {}
+    assert glide.go(23, DayNight.at(23), 10.0, 1.0) == DayNight.at(23)
+    // Half of the hour's time later it is half an hour on, over the end of the day.
+    let half = glide.go(24, DayNight.at(24), 10.5, 1.0)
+    assert is_near(half.hour_fraction, 23.5f32 / 24.0f32, 0.00001f32)
+    let whole = glide.go(24, DayNight.at(24), 11.5, 1.0)
+    assert is_near(whole.hour_fraction, 0.0f32, 0.00001f32) || is_near(whole.hour_fraction, 1.0f32, 0.00001f32)
+    assert glide.go(3, DayNight.at(3), 11.6, 1.0).hour_fraction == 0.125f32
+    glide.stand(9, DayNight.at(9), 20.0)
+    assert glide.go(9, DayNight.at(9), 20.1, 1.0).hour_fraction == DayNight.at(9).hour_fraction
+}
+
+test "the game's speeds" {
+    let speeds = GameSpeeds { seconds: [2.0, 0.5, 0.2, 0.1, 0.0] }
+    assert speeds.level(0.5) == 0 && speeds.level(2.0) == 1 && speeds.level(10.0) == 3 && speeds.level(24.0) == 4
+    assert speeds.shows_cycle(true, 10.0) && !speeds.shows_cycle(true, 24.0) && speeds.shows_cycle(false, 24.0)
+}
+
+test "how shadows and fog fade with the height" {
+    assert shadow_fade(DEFINES, 300.0f32) == 1.0f32 && shadow_fade(DEFINES, 350.0f32) == 0.5f32 && shadow_fade(DEFINES, 500.0f32) == 0.0f32
+    // Fog fades by the square.
+    assert fog_fade(DEFINES, 900.0f32, true) == 0.25f32 && fog_fade(DEFINES, 800.0f32, true) == 1.0f32 && fog_fade(DEFINES, 800.0f32, false) == 0.0f32
+}
+
+test "the constants of a picture stand where the shaders read them" {
+    provide { sys.maths.C } {
+        let camera = over(2816.0f32, 1024.0f32, 350.0f32)
+        let given = FrameGiven { camera, size: SCREEN, light: DayNight.at(6), time: 7.5f32, fog: true, snow_fade: 0.25f32, channels: [.None, .Some([8.0f32, 9.0f32])] }
+        let .Some(block) = frame_constants(given) else { assert false; return }
+        // The time stands at the bytes 236 and 244, the fog at 240 and its fade at 300: `map.base.moves` looks there.
+        assert block[59] == 7.5f32 && block[61] == 7.5f32 && block[60] == 1.0f32 && block[75] == 1.0f32 && block[62] == 0.25f32 && block[63] == 1.0f32
+        // The mode's second layer sets its own two numbers, the first keeps the rules'.
+        assert block[32] == 1.0f32 && block[33] == 8.0f32 && block[34] == 3.0f32 && block[35] == 9.0f32
+        // At six the sun stands three quarters to the east, the moon half a map from it on the map itself.
+        assert block[36] == 4224.0f32 && block[37] == 900.0f32 && block[38] == 500.0f32 && block[39] == 300.0f32 && block[40] == 1408.0f32 && block[42] == 1148.0f32 && block[43] == 250.0f32
+        assert block[44] == 1408.0f32 && block[46] == 600.0f32 && block[48] == 4224.0f32 && block[50] == 700.0f32 && block[52] == 2816.0f32 && block[53] == 350.0f32 && block[54] == 994.0f32 && block[55] == 1.0f32
+        assert block[64] == 0.25f32 && block[68] == 0.1f32 && block[71] == 0.5f32 && block[83] == 1.0f32 && block[91] == 6.0f32 && block[95] == 2.0f32 && block[99] == 3.0f32 && block[100] == 1024.0f32 && block[101] == 5.0f32
+        assert frame_constants(FrameGiven { camera: map.base.Camera { center: [std.f32.NAN, 0.0f32], ..camera }, ..given }) is .None
+    }
+}
+
+test "how often pictures are wanted" {
+    assert Refresh {}.rate() == 60.0
+    let screen = Refresh { screen: .Some(144.0) }
+    let limited = Refresh { screen: .Some(144.0), limit: .Some(30.0) }
+    let slow = Refresh { screen: .Some(60.0), limit: .Some(100.0) }
+    // A screen that says 0 says nothing.
+    let silent = Refresh { screen: .Some(0.0), limit: .Some(40.0) }
+    assert screen.rate() == 144.0 && limited.rate() == 30.0 && slow.rate() == 60.0 && silent.rate() == 40.0
+    let beat = Beat {}
+    let hundred = Refresh { limit: .Some(100.0) }
+    assert beat.until(5) == 0
+    beat.take(1000, hundred)
+    assert beat.until(1000) == 10000000 && beat.until(20000000) == 0
+    // Three thousandths late: the next one keeps to the beat all the same.
+    beat.take(13001000, hundred)
+    assert beat.until(13001000) == 7000000
+    // Much too late: the beat begins anew.
+    beat.take(100000000, hundred)
+    assert beat.until(100000000) == 10000000
+    beat.take(100000000, screen)
+    assert beat.until(100000000) == 0
+}
+
+test "the camera that shows a stretch of ground" {
+    provide { sys.maths.C } {
+        let bounds: [f32; 4] = [2700.0f32, 900.0f32, 2900.0f32, 1000.0f32]
+        let placed = fit_ground(SIZE, DEFINES, bounds, SCREEN, 0.1f32)
+        let .Some(seen) = placed.on(SIZE, DEFINES).visible_ground(SCREEN, 0.0f32) else { assert false; return }
+        assert placed.center[0] == 2800.0f32 && seen[0] <= 2680.0f32 && seen[2] >= 2920.0f32 && seen[1] <= 890.0f32 && seen[3] >= 1010.0f32
+        // One pixel lower it would show too little.
+        let .Some(less) = map.base.Placement.over(placed.center, placed.height - 1.0f32).on(SIZE, DEFINES).visible_ground(SCREEN, 0.0f32) else { assert false; return }
+        assert less[0] > 2680.0f32 || less[2] < 2920.0f32 || less[1] > 890.0f32 || less[3] < 1010.0f32
+        assert fit_ground(SIZE, DEFINES, [0.0f32, 0.0f32, 5632.0f32, 2048.0f32], SCREEN, 0.5f32).height == 3000.0f32
+    }
+}
+
+test "a part of a picture, and which part another camera shows" {
+    provide { sys.maths.C } {
+        let camera = over(2816.0f32, 1024.0f32, 800.0f32)
+        assert cropped(camera, SCREEN, [0.0f32, 0.0f32, 1.0f32, 1.0f32]) == camera.placement()
+        let middle = cropped(camera, SCREEN, [0.25f32, 0.25f32, 0.5f32, 0.5f32])
+        assert middle.height == 400.0f32 && is_near(middle.center[0], 2816.0f32, 0.5f32) && is_near(middle.center[1], 1024.0f32, 0.5f32)
+        let right = cropped(camera, SCREEN, [0.5f32, 0.0f32, 0.5f32, 1.0f32])
+        assert right.center[0] > 2900.0f32 && right.height == 800.0f32
+        let .Some(part) = part_shown(camera, SCREEN, middle, SCREEN) else { assert false; return }
+        assert part[2] == 0.5f32 && part[3] == 0.5f32 && is_near(part[0], 0.25f32, 0.02f32) && is_near(part[1], 0.25f32, 0.02f32)
+        let free = map.base.Camera { pose: .Free(map.base.Free.new(0.0f32, -0.5f32, map.base.Lens.MAP)), ..camera }
+        let .Free(turned) = cropped(free, SCREEN, [0.5f32, 0.0f32, 0.5f32, 0.5f32]).pose else { assert false; return }
+        // To the right and up, and with a narrower lens.
+        assert turned.yaw > 0.01f32 && turned.pitch > -0.5f32 && turned.lens.fov_y < map.base.FOV_Y
+    }
+}
+
+test "a frame that was dragged and turned stands where it ends" {
+    provide { sys.maths.C } {
+        let land = map.base.PickedLand { width: 0, height: 0, provinces: [], heights: [] }
+        let law = map.view.steering.CameraLaw { speed: 10.0f32, key_scale: 1.0f32, distance_mult: 1.0f32, interpolation: 1.0f32, zoom_speed: 10.0f32, camera_speed: 50.0f32, scroll_speed: 1.0f32, edge_scrolling: false }
+        let camera = over(2816.0f32, 1024.0f32, 800.0f32)
+        assert reframed(camera, SCREEN, .None, 0, [0.0f32, 0.0f32], law, land) == camera.placement()
+        let pulled = reframed(camera, SCREEN, .Some(([960.0f32, 540.0f32], [1160.0f32, 540.0f32])), 0, [0.0f32, 0.0f32], law, land)
+        assert pulled.center[0] < 2816.0f32 && pulled.height == 800.0f32
+        // Without the land's pictures nobody knows what lies under the pointer, so the wheel does nothing.
+        assert reframed(camera, SCREEN, .None, 3, [960.0f32, 540.0f32], law, land) == camera.placement()
+    }
+}
+
+test "what is left out, and how one hour follows another" {
+    let out = LeaveOut.parse("trees, rails")?
+    assert out == LeaveOut { trees: true, rails: true } && (try LeaveOut.parse("trees,sea")) is .Err(refused) && refused.why == "unknown omitted layer `sea`"
+    let line = record.hour.Line { id: 3, branch: record.hour.Branch { id: 1, tip: 0 }, stretches: [], joins: [], gaps: [record.hour.Gap { first: 20, last: 30, reason: "" }], live: false }
+    let before = ShownHour { line: 3, hour: 10, viewer: .Some(1) }
+    assert went(.None, before, false, line) == .Anew && went(.Some(before), before, false, line) == .On && went(.Some(before), before, true, line) == .Anew
+    assert went(.Some(before), ShownHour { hour: 11, ..before }, false, line) == .On && went(.Some(before), ShownHour { hour: 9, ..before }, false, line) == .Anew && went(.Some(before), ShownHour { line: 4, ..before }, false, line) == .Anew
+    assert went(.Some(before), ShownHour { hour: 11, viewer: .Some(2), ..before }, false, line) == .OnForAnother
+    // Hours are missing between the two, but not when the way ends at the gap's first.
+    assert went(.Some(before), ShownHour { hour: 31, ..before }, false, line) == .Anew && went(.Some(before), ShownHour { hour: 20, ..before }, false, line) == .On
+    // Where one session follows another no hour is missing, however fast the campaign plays.
+    let joined = record.hour.Line { id: 3, branch: record.hour.Branch { id: 1, tip: 0 }, stretches: [], joins: [], gaps: [record.hour.Gap { first: 15, last: 14, reason: "" }], live: false }
+    assert went(.Some(before), ShownHour { hour: 40, ..before }, false, joined) == .On
+}
+
+test "how large the interface may be drawn" {
+    assert is_ui_scale(0.5f32) && is_ui_scale(3.0f32) && !is_ui_scale(3.1f32) && !is_ui_scale(std.f32.NAN) && to_interface([3.0f32, 6.0f32], 1.5f32) == [2.0f32, 4.0f32]
+}
+
+test "where stacks stand" {
+    provide { std.tasks.PoolTasks } {
+        // Province 1 in the west, 2 in the east, none of 3.
+        let ids: Vec<u32> = Vec.from_fn(64) { at => if at % 8 < 4 { 1u32 } else { 2 } }
+        let geometry = map.base.ProvinceGeometry.build(map.base.ProvinceMap { width: 8, height: 8, ids })?
+        let bytes: Vec<u8> = Vec.filled(64, 200u8)
+        let heights = map.base.HeightField { width: 8, height: 8, values: bytes }
+        let at = content.map.positions.UnitStack { province: 1, kind: map.base.DEFENDING, x: 1.0f32, y: 11.0f32, z: 2.0f32, rotation: 0.0f32, scale: 0.5f32 }
+        let far = content.map.positions.UnitStack { province: 4000000000, ..at }
+        let later = content.map.positions.UnitStack { x: 3.0f32, scale: 0.75f32, ..at }
+        let places = places_of([at, far, later], [0, 1, 2, 3], geometry, heights)
+        assert places.lacking == [3] && places.at(1, map.base.DEFENDING) == .Some([3.0f32, 11.0f32, 2.0f32]) && places.scale(1, map.base.DEFENDING) == 0.75f32
+        // A town stands with the defenders, anything else in the middle of the pixels.
+        assert places.at(1, map.base.VICTORY_POINT) == .Some([3.0f32, 11.0f32, 2.0f32]) && !places.is_seeded(1, map.base.VICTORY_POINT) && places.scale(1, map.base.VICTORY_POINT) == 1.0f32
+        assert places.at(1, map.base.STANDSTILL) == .Some([1.0f32, 20.0f32, 3.0f32]) && places.is_seeded(1, map.base.STANDSTILL) && places.is_seeded(2, map.base.VICTORY_POINT)
+        assert places.at(3, map.base.STANDSTILL) is .None && !places.is_seeded(3, map.base.STANDSTILL) && places.at(4000000000, map.base.DEFENDING) is .None && places.at(1, STACK_KINDS) is .None
+    }
+}
+
+test "what a view draws into" {
+    let four = ViewShape { size: [1712, 960], full_resolution: true, quality: map.ground.Quality { samples: 4 } }
+    let plain = ViewShape { size: [1712, 960], full_resolution: false, quality: map.ground.Quality { samples: 1 } }
+    assert four.world_size() == [1712u32, 960u32] && plain.world_size() == [856u32, 480u32]
+    let pixels: u64 = 1712 * 960
+    let light: u64 = 2048 * 2048 * 9
+    // Samples, depth, scene, ground, sea bed with depth, shadow twice with depth, light, glow three times, two reductions and two of one texel.
+    assert four.bytes() == pixels * (4 * 8 + 4 * 5 + 8 + 4 + 9 + 13) + light + 856 * 480 * 24 + 428 * 240 * 4 + 4
+    assert plain.bytes() == 856 * 480 * (5 + 8) + pixels * (4 + 9 + 13) + light + 428 * 240 * 24 + 214 * 120 * 4 + 4
+    four.check(8192)?
+    assert (try four.check(1000)) is .Err(refused) && refused.why == "render dimensions 1712x960 must be nonzero and no larger than the GPU limit 1000"
+    let (dot, dot_of_four) = (ViewShape { size: [1, 1], ..plain }, ViewShape { size: [1, 1], ..four })
+    assert (try dot.check(8192)) is .Err(_) && (try dot_of_four.check(8192)) is .Err(seed) && seed.why == "Map post seed: render dimensions 0x0 must be nonzero and no larger than the GPU limit 8192"
+}
+
+test "how the scene gets smaller until three by three texels are left" {
+    let steps = Reductions.of([1712, 960])
+    assert steps.bright == [856u32, 480u32] && steps.backing == [428u32, 240u32] && steps.steps[0].size == [428u32, 240u32] && steps.steps[0].uv_scale == [1.0f32, 1.0f32]
+    assert steps.steps[1].size == [214u32, 120u32] && steps.steps[steps.steps.len() - 1].size == steps.last && steps.last == [4u32, 2u32]
+    let small = Reductions.of([8, 8])
+    assert small.steps.is_empty() && small.last == [4u32, 4u32]
+}
+
+test "where the light stands, and what it sees" {
+    provide { sys.maths.C } {
+        let camera = over(2816.0f32, 1024.0f32, 300.0f32)
+        assert ShadowStages.of(camera, true) == ShadowStages { casts: true, receives: true } && ShadowStages.of(camera, false) == ShadowStages { casts: false, receives: true }
+        assert ShadowStages.of(over(2816.0f32, 1024.0f32, 400.0f32), true) == ShadowStages { casts: false, receives: true } && ShadowStages.of(over(2816.0f32, 1024.0f32, 1000.0f32), true) == ShadowStages { casts: false, receives: false }
+        let .Some(light) = light_of(camera, SCREEN, [2816.0f32, 900.0f32, 500.0f32], [0.0f32, 800.0f32, 1148.0f32]) else { assert false; return }
+        // The place that the camera looks at lies inside of what the light sees, and in the same place of its picture.
+        let seen: [f32; 3] = [0.0f32; 3]
+        let texel: [f32; 3] = [0.0f32; 3]
+        for at in 0..3 {
+            seen[at] = 2816.0f32 * light.cast[0][at] + 9.5f32 * light.cast[1][at] + 1024.0f32 * light.cast[2][at] + light.cast[3][at]
+            texel[at] = 2816.0f32 * light.received[0][at] + 9.5f32 * light.received[1][at] + 1024.0f32 * light.received[2][at] + light.received[3][at]
+        }
+        assert seen[0].abs() < 1.0f32 && seen[1].abs() < 1.0f32 && 0.0f32 < seen[2] && seen[2] < 1.0f32
+        assert is_near(texel[0], seen[0] * 0.5f32 + 0.5f32, 0.001f32) && is_near(texel[1], 0.5f32 - seen[1] * 0.5f32, 0.001f32) && is_near(texel[2], seen[2], 0.001f32)
+        let copy = beside_copy(light.cast, 5632.0f32)
+        assert copy[3][0] == light.cast[3][0] + light.cast[0][0] * 5632.0f32 && copy[1] == light.cast[1]
+        // The box changes by whole tens only, so a small step to the side hardly moves a shadow.
+        let .Some(beside) = light_of(over(2816.5f32, 1024.0f32, 300.0f32), SCREEN, [2816.0f32, 900.0f32, 500.0f32], [0.0f32, 800.0f32, 1148.0f32]) else { assert false; return }
+        assert is_near(beside.cast[0][0], light.cast[0][0], 0.0001f32)
+    }
+}
+
+test "what the light sees is drawn again only when something in it is different" {
+    let held = CastHeld {}
+    let light: [[f32; 4]; 4] = [[1.0f32; 4]; 4]
+    let camera = over(1.0f32, 2.0f32, 300.0f32)
+    assert held.step(light, camera, SCREEN, [0.0f32], [1, 2], false) == .Draw && held.step(light, camera, SCREEN, [0.0f32], [1, 2], false) == .Keep
+    assert held.step(light, camera, SCREEN, [0.0f32], [1, 3], false) == .Draw && held.step(light, camera, SCREEN, [0.0f32, 5632.0f32], [1, 3], false) == .Draw
+    // With arrows it is drawn in every picture, and in the first one behind them.
+    assert held.step(light, camera, SCREEN, [0.0f32], [1, 3], true) == .Draw && held.step(light, camera, SCREEN, [0.0f32], [1, 3], true) == .Draw && held.step(light, camera, SCREEN, [0.0f32], [1, 3], false) == .Draw
+    assert held.step(light, camera, SCREEN, [0.0f32], [1, 3], false) == .Keep && held.rest() == .Clear && held.rest() == .Nothing && held.step(light, camera, SCREEN, [0.0f32], [1, 3], false) == .Draw
+    held.lost()
+    assert held.rest() == .Clear
+}
+
+test "the blur of shadows gets narrower with the height" {
+    let low = shadow_blur_block(1000, 0.0f32)
+    let half = shadow_blur_block(1000, 350.0f32)
+    assert low[0] == 0.0f32 && is_near(low[1], 0.00138462f32, 0.0000001f32) && is_near(half[1], low[1] * 0.5f32, 0.0000001f32) && shadow_blur_block(1000, 900.0f32)[2] == 0.0f32 && low[6] == 1.0f32
+}

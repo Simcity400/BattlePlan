@@ -224,7 +224,7 @@ priv fn clock_ships(frame: record.derive.Frame, mut clock: Clock) {
 }
 
 priv fn clock_signs(hour: i32, rules: Rules, mut clock: Clock) {
-    let members = [made_up_member(hour, i) for i in 0..600u64]
+    let members = [made_up_member(hour, i, rules.supply) for i in 0..600u64]
     clock.time("signs of 200 made-up stacks") { =>
         let sum: u64 = 0
         for stack in 0..200u64 {
@@ -237,10 +237,10 @@ priv fn clock_signs(hour: i32, rules: Rules, mut clock: Clock) {
 }
 
 @overflow(wrap)
-priv fn made_up_member(hour: i32, i: u64) -> map.reads.counters.Member {
+priv fn made_up_member(hour: i32, i: u64, limits: map.reads.counters.SupplyThresholds) -> map.reads.counters.Member {
     let key = mixed(hour.to_i64().to_u64() * 1_000 + i)
     map.reads.counters.Member {
-        supply_ratio: if key % 5 == 0 { .Missing } else { .Exact((mixed(key + 1) % 120_000).to_i64()) }, naval_transfer: trit(key, 5), entrenchment: if bit(key, 7) { 0 } else { (key >> 9 & 7).to_i64() }, entrenchment_cap: (key >> 12 & 7).to_i64()
+        supply: if key % 5 == 0 { .None } else { .Some(map.reads.counters.supply_shown((mixed(key + 1) % 120_000).to_i64(), limits)) }, naval_transfer: trit(key, 5), entrenchment: if bit(key, 7) { 0 } else { (key >> 9 & 7).to_i64() }, entrenchment_cap: (key >> 12 & 7).to_i64()
         attrition: key >> 15 & 15 == 0, exercising: if key >> 20 & 3 == 0 { trit(key, 21) } else { .Some(false) }, grouped: bit(key, 23), own: bit(key, 24), has_order: trit(key, 25), invalid_orders: (key >> 27 & 1).to_u8()
     }
 }

@@ -1,0 +1,159 @@
+/// The small counter of convoys beside a battle or under the icon of a sea region (gui_windows.rs: `convoy_setup`, `convoy_calls`).
+namespace map.counters.naval
+
+priv const CONVOY_ICON_GAP: str = "a convoy addition's GFX_unit_transport_icon_medium_white is not defined; drawn with the icon's authored sprite"
+const CONVOY_WINDOW_ABSENT: str = "a convoy addition's GFX_mapicon_tiny_unit_counter window is not declared; not drawn"
+
+@derive(Copy)
+priv struct ConvoySpots { background: Option<map.gui.files.Spot>, count: Option<map.gui.files.Spot>, icon: Option<map.gui.files.Spot>, spotting: Option<map.gui.files.Spot> }
+
+/// Its window made ready, once for all of them.
+struct ConvoyKit {
+    window: Vec<map.gui.files.Window>
+    first: Vec<map.gui.files.Instance>
+    spots: ConvoySpots
+    failed: Option<str>
+    /// Whether the game's files declare no such window at all.
+    is_absent: bool
+    at: [i32; 2]
+    size: [i32; 2]
+    layouts: u64
+}
+fn ConvoyKit.new() -> ConvoyKit { ConvoyKit { window: [], first: [], spots: ConvoySpots { background: .None, count: .None, icon: .None, spotting: .None }, failed: .None, is_absent: false, at: [0, 0], size: [0, 0], layouts: 0 } }
+/// Another size of the interface needs another window.
+fn ConvoyKit.renew(mut kit: ConvoyKit) {
+    // What was painted for an earlier window is never taken for a new one.
+    let layouts = kit.layouts
+    kit = ConvoyKit.new()
+    kit.layouts = layouts
+}
+
+fn ConvoyKit.prepare(mut kit: ConvoyKit, now: Picture, mut walk: map.gui.files.Walk) -> bool {
+    if kit.is_absent || kit.failed is .Some(_) { return false }
+    if !kit.window.is_empty() { return true }
+    if now.world.basis().interface.number(map.gui.files.TINY_UNIT_COUNTER_WINDOW) is .None {
+        kit.is_absent = true
+        return false
+    }
+    let made = try kit.make(now, mut walk)
+    if made is .Err(refused) {
+        kit.failed = .Some(refused.why.clone())
+        kit.window.clear()
+        return false
+    }
+    true
+}
+priv fn ConvoyKit.make(mut kit: ConvoyKit, now: Picture, mut walk: map.gui.files.Walk) fails { map.gui.files.Unmade } {
+    let given = now.given()
+    let window = map.gui.files.Window.new(given, map.gui.files.TINY_UNIT_COUNTER_WINDOW)?
+    let first = map.gui.files.Instance.new(given, window, now.extent(), mut walk)?
+    let frame = window.frame(window.root(), now.extent()) catch { map.gui.files.Refusal { detail, .. } => fail map.gui.files.Unmade { why: detail.clone() } }
+    let root = window.root()
+    kit.spots = ConvoySpots { background: window.find(root, .Icon, "background"), count: window.find(root, .TextBox, "count"), icon: window.find(root, .Icon, "icon"), spotting: window.find(root, .Container, "spotting_bar_container") }
+    put_shown(mut first, window, kit.spots.spotting, false)
+    kit.at = frame.at
+    kit.size = frame.size
+    kit.first.push(first)
+    kit.window.push(window)
+}
+
+/// One counter of convoys as it stands.
+struct ConvoyTile { instance: map.gui.files.Instance, written: Option<u64>, layout: u64, why: str, lacks_sprite: bool }
+fn ConvoyKit.tile(kit: ConvoyKit) -> ConvoyTile { ConvoyTile { instance: kit.first[0].clone(), written: .None, layout: 0, why: "", lacks_sprite: false } }
+
+/// How many convoys one side of a battle has; or a raider of ours that hunts some, of which it knows only how far it has found them, in 100,000ths
+/// of a percent.
+@derive(Copy, Eq)
+enum ConvoyShown { Count(u32), Raider(Option<i64>) }
+
+/// How far down the bar of a raider begins.
+fn spotting_offset(spotted: i64, height: i32) -> i32 { content.parser.truncate_f32((1.0f32 - spotted.to_f32() / 100_000.0f32 / 100.0f32) * height.to_f32()) }
+
+/// Shows how far a raider has found its convoys. Answers why nobody knows, or nothing.
+priv fn ConvoyKit.write_spotting(kit: ConvoyKit, mut tile: ConvoyTile, spotted: Option<i64>, ask: NavyAsk, mut walk: map.gui.files.Walk) -> str {
+    let window: view map.gui.files.Window = kit.window[0]
+    put_flagged(mut tile.instance, window, kit.spots.spotting, true)
+    let .Some(bar) = window.find(window.root(), .Icon, "spotting_bar_fg") else { return "" }
+    let .Some(share) = spotted else { return "regional convoy spotting is unavailable" }
+    match height_of(ask.now.given(), window, map.gui.files.TINY_UNIT_COUNTER_WINDOW, .Some(bar), mut walk) {
+        .Err(why) => why
+        .Ok(height) => {
+            tile.instance.control(window, bar, { mut control => control.position = .Some([0, spotting_offset(share, height)]) })
+            ""
+        }
+    }
+}
+
+/// Writes a counter, unless it shows the same already. A colour that nobody knows leaves it out.
+fn ConvoyKit.write(kit: ConvoyKit, mut tile: ConvoyTile, shown: ConvoyShown, tint: Result<[f32; 4], str>, opacity: f32, ask: NavyAsk, mut walk: map.gui.files.Walk) {
+    let window: view map.gui.files.Window = kit.window[0]
+    let stamp = match shown { .Count(count) => stamped(ask.shared, count.to_u64()), .Raider(.Some(share)) => stamped(stamped(ask.shared, 1u64 << 40), share.to_u64()), .Raider(.None) => stamped(ask.shared, 1u64 << 41) }
+    match tint {
+        .Ok(colour) => { stamp = stamped_colour(stamp, colour) }
+        .Err(why) => { stamp = stamped_text(stamp, why) }
+    }
+    if tile.written != .Some(stamp) {
+        tile.written = .Some(stamp)
+        tile.lacks_sprite = false
+        match tint {
+            .Err(why) => { tile.why = why.clone() }
+            .Ok(colour) => {
+                tile.why = ""
+                let given = ask.now.given()
+                put_colour(mut tile.instance, window, kit.spots.background, colour)
+                if kit.spots.count is .Some(spot) { tile.instance.set_text(given, window, spot, if shown is .Count(count) { "$count" } else { "?" }, mut walk) }
+                if shown is .Raider(spotted) {
+                    let missing = kit.write_spotting(mut tile, spotted, ask, mut walk)
+                    tile.why = missing
+                }
+                if kit.spots.icon is .Some(spot) {
+                    let sprite = std.bytes.of_str(CONVOY_SPRITE)
+                    if map.gui.files.sprite_resolves(given, sprite) { tile.instance.set_sprite(given, window, spot, sprite, .Icon) } else { tile.lacks_sprite = true }
+                }
+            }
+        }
+        tile.instance.gui_show(window, window.root())
+    }
+    if tile.instance.opacity() != opacity { tile.instance.set_opacity(window, window.root(), opacity, true) }
+}
+/// Lets time pass for a counter and lays it out, if anything is another one. Answers whether something in it moves by itself.
+fn ConvoyKit.settle(mut kit: ConvoyKit, mut tile: ConvoyTile, ask: NavyAsk, regions: bool, tick: map.gui.files.Tick, mut walk: map.gui.files.Walk) -> bool needs { sys.maths.C, sys.maths.C64 } {
+    let given = ask.now.given()
+    tile.instance.tick(given, kit.window[0], tick, mut walk)
+    if tile.instance.lay(given, kit.window[0], map.gui.files.LayFor { regions, stamp: ask.now.art_stamp(), flag_stamp: ask.now.flag_stamp(ask.made) }, mut walk) {
+        kit.layouts += 1
+        tile.layout = kit.layouts
+    }
+    tile.instance.active(kit.window[0])
+}
+/// Counts what a counter lacks. Answers whether it is drawn.
+fn ConvoyTile.tell(tile: ConvoyTile, mut notes: SeaNotes) -> bool {
+    if tile.lacks_sprite { notes.count(.BattleGrids, CONVOY_ICON_GAP, 1) }
+    if !tile.why.is_empty() {
+        notes.count(.BattleGrids, tile.why, 1)
+        return false
+    }
+    let refused = tile.instance.refused()
+    if refused.len() > 0 { map.gui.sprites.count_refused(mut notes.held[tally_at(.BattleGrids)], map.gui.files.TINY_UNIT_COUNTER_WINDOW, refused) }
+    let .Some(layout) = tile.instance.layout() else { return false }
+    if layout.diagnostics.len() > 0 { map.gui.sprites.count_noted(mut notes.held[tally_at(.BattleGrids)], map.gui.files.TINY_UNIT_COUNTER_WINDOW, layout.diagnostics) }
+    true
+}
+
+/// The same for whoever has counted already.
+fn ConvoyTile.is_drawn(tile: ConvoyTile) -> bool { tile.why.is_empty() && tile.instance.layout() is .Some(_) }
+
+/// The colour of a side's convoys: by how the side stands to us, or that of its first country.
+fn BattleSide.tint(side: BattleSide, ask: NavyAsk) -> Result<[f32; 4], str> {
+    let found: Result<[f32; 4], str> = match side.allegiance {
+        .Err(why) => .Err(why.clone())
+        .Ok(own) => if !ask.now.settings.by_country { .Ok(ask.defines.tints.of(own)) } else {
+            match side.country {
+                .Err(why) => .Err(why.clone())
+                .Ok(.None) => .Ok(ask.defines.tints.other)
+                .Ok(.Some(slot)) => country_colour(ask.made, .Some(slot))
+            }
+        }
+    }
+    match found { .Ok(colour) => .Ok(colour), .Err(why) => .Err("a convoy addition is not drawn: $why") }
+}

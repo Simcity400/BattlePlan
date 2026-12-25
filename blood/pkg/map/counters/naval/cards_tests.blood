@@ -1,0 +1,520 @@
+/// The rules behind the cards that need neither a recording nor the game's files. The expected values are worked out by hand from the Rust code.
+namespace map.counters.naval
+
+test "how a search saturates" {
+    assert saturated(0, 40_000) == 0 && saturated(1_000_000, 40_000) == 40_000 && saturated(5_000_000, 40_000) == 40_000
+    // At a density of one it is half of the most. The power is the game's own, 1.99997 for 2.
+    assert saturated(100_000, 40_000) == 20_000
+    assert quotient(5, 0) == 0xffff_ffff && quotient(std.i64.MAX, 7) == 0xffff_ffff && quotient(7, -1) == -700_000 && shown_chance(770_002) == 7_700
+}
+
+test "what goes into the chance of a patrol" {
+    let rules = PatrolRules { base: 500_000, radar: 0, navy_factor: 0, navy: 40_000, air: 60_000, dominance: 10_000, control_ratio: 0 }
+    let parts = SpottingParts { dominates: true, navy_density: 1_000_000, air_density: 0, radar: 7, decryption: -3, weather: 50_000 }
+    let ours = rules.chance(parts)
+    assert ours.total == 770_002 && ours.base == 500_000 && ours.navy_density == 1_100_000 && ours.navy == 40_000 && ours.air == 0
+    let theirs = rules.chance(SpottingParts { dominates: false, ..parts })
+    assert theirs.total == 270_002 && theirs.navy_density == 1_000_000
+    assert rules.chance(SpottingParts { decryption: -9_000_000, ..parts }).total == 0
+}
+
+priv fn made_hunters() -> ConvoyRules {
+    ConvoyRules {
+        base: [1_000, 2_000, 3_000], multiplier: [100_000, 100_000, 100_000], surface: 100_000, sub: 100_000, count_power: 0, visibility: 100_000, detection: 100, repair_visibility: 200_000, enemy_running: 100_000, running: 100_000
+        catching: 100_000, coordination: 0, naval_speed: 100_000, radar: 0, air_superiority: 0, decryption_min: 10_000, decryption_max: 50_000, decryption_bonus: 20_000, out_of_fuel: 0
+    }
+}
+
+test "what the difference in intelligence gives" {
+    let rules = made_hunters()
+    assert rules.decryption(30_000) == 10_000 && rules.decryption(-30_000) == -10_000 && rules.decryption(5_000) == 0 && rules.decryption(0) == 0
+    // More than the most counts as the most, and a span of nothing gives nothing.
+    assert rules.decryption(900_000) == 20_000
+    rules.decryption_max = 10_000
+    assert rules.decryption(30_000) == 0
+}
+
+test "how fast a raider closes in" {
+    let rules = made_hunters()
+    let hunt = ConvoyHunt.without_design(2)
+    let blind = rules.speed(hunt)
+    assert blind.base == 3_000 && blind.value == 0 && blind.night is .None
+    hunt.kind = 0
+    hunt.convoys = 5
+    hunt.design = .Some([300_000, 100_000, 50_000, 20_000])
+    hunt.detection = 200_000
+    hunt.visibility = [100_000, 40_000]
+    hunt.speed = 30_000
+    let plain = rules.speed(hunt)
+    assert plain.our_detection == 600_000 && plain.their_detection == 100_000 && plain.their_sub_detection == 20_000 && plain.surface == 500_000 && plain.sub == -20_000 && plain.delta == 10_000
+    assert plain.value == 11_480 && plain.coordination == 100_000 && plain.spotting == 100_000 && daily_speed(11_480) == 2_755
+    // Ships that go home for repairs are seen twice as well here, and half of the supplies find half as much.
+    let home = hunt
+    home.is_repairing = true
+    assert rules.speed(home).value == 11_360
+    let hungry = hunt
+    hungry.supply = .Some(50_000)
+    assert rules.speed(hungry).value == 11_180
+    let full = hunt
+    full.supply = .Some(100_000)
+    assert rules.speed(full).value == 11_480
+    let dark = hunt
+    dark.is_night = true
+    dark.night_modifier = -50_000
+    assert rules.speed(dark).value == 5_740 && rules.speed(dark).night == .Some(-50_000)
+}
+
+priv fn made_search() -> AirSearchRules {
+    AirSearchRules {
+        wing_size: 100, mission_factors: [100_000], detection: 100_000, most_attack: 100_000, most_defence: 100_000, most_speed: 100_000, disruption_defence: 0, disruption_attack: 0, disruption_speed: 0, night_threshold: 0
+        day_night: record.tables.base.day_night.Defines { gmt_offset: 0, south_pole_offset: 0, north_pole_offset: 0, day_night_feather: 0 }, ace: map.reads.air.RangeDefines { map_scale: 0, ace_wing_size: 0, ace_wing_size_max_bonus: 0 }
+        night: [.Ok(-40_000), .Err("night air_defence_factor: because")]
+    }
+}
+
+test "what interceptors and the night leave of a wing" {
+    let rules = made_search()
+    assert rules.disruption(400_000, 1, 0, 0, 0) == 100_000 && rules.disruption(400_000, 1, 0, 1, 0) == 36_749
+    // However many there are, a little always gets through.
+    assert rules.disruption(900_000_000, 1, 0, 1, 0) == 100
+    assert rules.weight(50, 100_000, 100_000) == 50_000 && rules.weight(100, 50_000, 50_000) == 25_000
+    let half = try rules.night_term(.Some(50_000), 0)
+    assert half is .Ok(own) && own == -20_000
+    let none = try rules.night_term(.Some(-100_000), 1)
+    assert none is .Ok(own) && own == 0
+    let unknown = try rules.night_term(.None, 0)
+    assert unknown is .Err(why) && why.why == "Air patrol held night accumulator application marker is unavailable"
+    let broken = try rules.night_term(.Some(50_000), 1)
+    assert broken is .Err(why) && why.why == "night air_defence_factor: because"
+    let strange = try rules.night_term(.Some(100_001), 0)
+    assert strange is .Err(why) && why.why == "Air patrol night application marker is outside its native domain"
+}
+
+test "one mission at a time" {
+    assert only_mission(1) == .Some(0) && only_mission(0x8000) == .Some(15) && only_mission(0) is .None && only_mission(3) is .None && only_mission(0x8000_0000) is .None
+}
+
+test "the register of wings over a region has no gaps" {
+    let ours: Vec<(u32, u32, u64)> = [(4u32, 0u32, 40u64), (4u32, 1u32, 41u64), (7u32, 0u32, 70u64)]
+    let there = try in_register(ours, 4)
+    assert there is .Ok(own) && own == [40u64, 41]
+    let nobody = try in_register(ours, 5)
+    assert nobody is .Ok(own) && own.is_empty()
+    // A gap in another region refuses this one too.
+    ours[2].1 = 1
+    let broken = try in_register(ours, 4)
+    assert broken is .Err(why) && why.why == "Air patrol regional registration order is incomplete"
+}
+
+test "how well wings do their mission together" {
+    assert mean_efficiency([(10i32, 100_000i64), (30i32, 50_000i64)]) == .Some(62_500) && mean_efficiency([]) is .None && mean_efficiency([(0i32, 100_000i64)]) is .None
+}
+
+test "the colours of numbers on cards" {
+    assert share_text(100_000) == "100%" && share_text(75_000) == coloured("75%", "Y") && share_text(74_999) == coloured("74%", "R") && share_text(-5) == coloured("0%", "R") && share_text(900_000) == "100%"
+    assert tinted(12_345, 2, false) == coloured("0.12", "G") && tinted(0, 0, true) == coloured("0%", "Y") && tinted(-50_000, 0, true) == coloured("-50%", "R")
+}
+
+priv fn made_words(texts: content.texts.localisation.Localisation) -> script.texts.variants.Words from { texts } { script.texts.variants.Words { localisation: texts, recorded: "english" } }
+
+test "a text with values in it" {
+    let texts = content.texts.localisation.Localisation.from_pairs("english", [("HEAD", r"$KEY$: $NUM$ of $VAL|2$"), ("WORD", "Patrol")])?
+    let words = made_words(texts)
+    let out = map.base.Tooltip.default()
+    say_line(words, mut out, false, 0, "HEAD", [("KEY", CardValue.Key("WORD")), ("NUM", CardValue.number(3)), ("VAL", CardValue.amount(150_000))])
+    say_line(words, mut out, false, 2, "WORD", [])
+    assert out.title == "Patrol: 3 of 1.50\n\nPatrol" && out.refused.is_empty()
+    // A name that is no text refuses the line and leaves the rest.
+    say_line(words, mut out, true, 0, "HEAD", [("KEY", CardValue.Stored([0xffu8, 0xfe], "a name"))])
+    assert out.body.is_empty() && out.refused.len() == 1
+}
+
+test "the lines about the chance to find somebody" {
+    let texts = content.texts.localisation.Localisation.from_pairs("english", [("SPOTTING_BASE_CHANCE_TOTAL", r"T$VAL|2$,"), ("SPOTTING_BASE_CHANCE", r"B$VAL|2$,"), ("SPOTTING_BASE_CHANCE_FROM_NAVY", r"N$VAL|2$,"), ("NAVAL_DETECTION_CHANCE_DETAILS_WEATHER", r"W$VAL$")])?
+    let words = made_words(texts)
+    let chance = SpottingChance { total: 10_000_000, base: 5_000_000, navy_density: 1, navy: 2_000_000, air_density: 0, air: 9, radar: 0, decryption: 0, dominates: false, dominance_bonus: 9, weather: 100_000 }
+    let plain = map.base.Tooltip.default()
+    chance.tell(words, mut plain, true)
+    assert plain.body == "T1.00,B0.50,N0.20," && plain.title.is_empty()
+    let wet = map.base.Tooltip.default()
+    let damp = SpottingChance { weather: 90_000, navy_density: 0, ..chance }
+    damp.tell(words, mut wet, false)
+    assert wet.title == "T1.00,B0.50,\nW${coloured("-10.0%", "R")}"
+}
+
+test "the state of patrols" {
+    let texts = content.texts.localisation.Localisation.from_pairs("english", [("REGION_WITH_NO_PATROL", "none"), ("CURRENT_ASSIGNED_TASK_FORCE_FOR_PATROL", r"of $NUM$"), ("CURRENT_ALL_ACTIVE_TASK_FORCE_FOR_MISSION", r"all $NUM$"), ("CURRENT_NO_ACTIVE_TASK_FORCE_FOR_MISSION", r"no $NUM$"), ("CURRENT_ACTIVE_TASK_FORCE_FOR_MISSION", r"some $NUM$")])?
+    let words = made_words(texts)
+    let entry = MissionEntry { kind: 1, total: 2, active: .Ok(.Some(0u32)), pride: .Ok(false), alert: .Ok(true), efficiency: .None }
+    let idle = map.base.Tooltip.default()
+    tell_patrols(words, entry, mut idle)
+    assert idle.title == "none\n\nof 2\nno 0"
+    entry.active = .Ok(.Some(2u32))
+    let busy = map.base.Tooltip.default()
+    tell_patrols(words, entry, mut busy)
+    assert busy.title == "of 2\nall 2"
+    entry.active = .Err("because")
+    let unknown = map.base.Tooltip.default()
+    tell_patrols(words, entry, mut unknown)
+    assert unknown.title == "of 2" && unknown.refused.get_cloned("patrol active status: because") == .Some(1u64)
+}
+
+test "the card of some wings" {
+    let texts = content.texts.localisation.Localisation.from_pairs("english", [("AIRWING_STACK_INFO_MAP_ICON", r"i$ICONFRAME$ "), ("AIRWING_R_STR", r"r$COUNT$/$LIMIT$"), ("AIRWING_H_STR", r"h$COUNT$/$LIMIT$"), ("AIRWING_G_STR", r"g$COUNT$/$LIMIT$")])?
+    let words = made_words(texts)
+    let half = wings_text(words, .Ok("Wing"), .Some(5), [wing_of(40), wing_of(60)])
+    assert half.title == "Wing" && half.body == "i5 h100/200"
+    assert wings_text(words, .Ok("Wing"), .Some(5), [wing_of(99)]).body == "i5 g99/100" && wings_text(words, .Ok("Wing"), .Some(5), [wing_of(49)]).body == "i5 r49/100"
+    let lost = wing_of(10)
+    lost.capacity = .None
+    let unknown = wings_text(words, .Err("no name"), .None, [wing_of(10), lost])
+    assert unknown.title.is_empty() && unknown.body.is_empty() && unknown.refused.len() == 3
+    assert unknown.refused.contains("Air grid strength: wing capacity is unavailable") && unknown.refused.contains("Air grid header: no name") && unknown.refused.contains("Air grid type icon: primary archetype icon frame is unavailable")
+}
+
+test "the signs on a counter of wings" {
+    let texts = content.texts.localisation.Localisation.from_pairs("english", [("AIR_WING_NO_MISSION", "idle"), ("AIR_WING_NO_REGION", "nowhere"), ("AIR_WING_NO_COVERAGE", "too far"), ("AIR_WING_TRAINING", "trains"), ("AIRWING_MISSION_TRAINING_WILL_STOP_AT_MAX", "stops")])?
+    let words = made_words(texts)
+    let wing = wing_of(10)
+    assert sign_text(words, [wing], .NoMission).body == "idle" && sign_text(words, [wing], .NoArea).body == "nowhere" && sign_text(words, [wing], .Training).body == "trains"
+    wing.is_covered = .Some(false)
+    assert sign_text(words, [wing], .NoArea).body == "too far"
+    wing.is_covered = .None
+    let unknown = sign_text(words, [wing], .NoArea)
+    assert unknown.body.is_empty() && unknown.refused.contains("AIR_WING_NO_REGION: representative's retained coverage byte is unavailable")
+    wing.is_training = true
+    wing.stops_training = .Some(true)
+    assert sign_text(words, [wing], .Training).body == "trains\n\nstops" && sign_text(words, [], .Training).body.is_empty()
+}
+
+test "the cards of an air region" {
+    let texts = content.texts.localisation.Localisation.from_pairs("english", [
+        ("HEADER", r"$KEY$:"), ("AIRWING_MISSION_TYPE_CAS", "Support"), ("AIR_VIEW_INTERCEPTED_EN_ROUTE_BY_ENEMY", "met"), ("AIRWING_MISSION_EFFICIENCY", r"$AMOUNT|%0$"), ("LMB_TO_SELECT_ALL", "click")
+        ("AIR_SUPPLY_LOW_SUPPLY", r"$NEED|0$ $VAL|0$/$MAX|0$"), ("AIR_MORE_GROUND_CREWS", "Crews"), ("AIR_MORE_GROUND_CREWS_DESC", r"$NAME$ $VALUE|0$ $VAL|0$"), ("AIR_MORE_GROUND_CREWS_CANCEL_DESC", r"end $NAME$")
+        ("AIR_MORE_GROUND_CREWS_NOT_ENOUGH", "dear"), ("SEA", "North Sea")
+    ])?
+    let words = made_words(texts)
+    let warned = air_work_card(words, 1, true, .Ok(.Some(62_500i64)), .Some("nobody knows"))
+    assert warned.title == "Support:\nmet\n62%" && warned.body == "click" && warned.refused.contains("mission count and alert: nobody knows")
+    let calm = air_work_card(words, 1, false, .Err(record.Invalid { why: "because" }), .None)
+    assert calm.title == "Support:" && calm.refused.contains("mission efficiency: because")
+    assert supply_card(words, record.tables.domains.air.AirSupplySummary { severity: 1, needed: 500_000, supplied: 200_000, deficit: 300_000 }).title == "3 2/5"
+    let rules = map.counters.base.GroundCrewRules { cost: 1_000_000, boost: 200_000 }
+    let dear = map.base.Tooltip.default()
+    tell_crews(words, "SEA", rules, GroundCrews { frame: 2, enabled: false }, mut dear)
+    assert dear.title == "Crews:" && dear.body == "North Sea 10 2\ndear"
+    let there = map.base.Tooltip.default()
+    tell_crews(words, "SEA", rules, GroundCrews { frame: 3, enabled: true }, mut there)
+    assert there.body == "end North Sea"
+}
+
+test "wings with a mission over a region" {
+    let made = AirMissions.nothing()
+    made.flying = [(4u32, 0u32, 40u64, 3u32), (4u32, 1u32, 41u64, 2u32), (7u32, 0u32, 70u64, 1u32)]
+    made.doubts = [(4u32, 1u32, "because")]
+    assert made.wings_with(4, 0) == [40u64] && made.wings_with(4, 1) == [40u64, 41] && made.wings_with(5, 0).is_empty() && made.wings_with(7, 1).is_empty()
+    assert made.doubt_about(4, 1) == .Some("because") && made.doubt_about(4, 0) is .None && made.doubt_about(7, 1) is .None
+}
+
+test "the mission behind an icon" {
+    let made = SeaMissions.nothing()
+    for kind in [1u32, 3, 4] { made.entries.push(MissionEntry { kind, total: kind, active: .Ok(.None), pride: .Ok(false), alert: .Ok(false), efficiency: .None }) }
+    made.areas = [AreaMissions { area: 5, entries: map.gui.files.Span { from: 0, to: 2 } }, AreaMissions { area: 9, entries: map.gui.files.Span { from: 2, to: 3 } }]
+    assert made.entry_of(5, 3) is .Some(own) && own.total == 3
+    assert made.entry_of(5, 4) is .None && made.entry_of(9, 4) is .Some(_) && made.entry_of(6, 1) is .None
+}
+
+test "what cards look at" {
+    // A name that a table does not have ends this test. Each card names its tables once.
+    for part in [MissionPart.Button, MissionPart.Status, MissionPart.Pride] { for mission in 1u32..10 {
+        let reads = mission_card_reads(MissionHit { area: 1, mission, part, rect: [0.0; 4], layer: 0 })
+        let tables = record.derive.gathered(reads)
+        assert (part == .Button && mission != PATROLS || part == .Status && !(mission is 2 | 3 | 4 | 9)) == tables.is_empty()
+    } }
+    let raids = record.derive.gathered(raiders_card_reads())
+    assert raids.any({ own => own.table == .CountryIntel }) && raids.any({ own => own.table == .NavalSupremacy }) && raids.any({ own => own.table == .WarRelations })
+    assert record.derive.gathered(air_mission_card_reads()).any({ own => own.table == .AirWings }) && record.derive.gathered(wings_card_reads()).len() == 2
+    // Older recordings lack some modifiers, and lists are no numbers: both are asked for in dominance.
+    assert record.derive.gathered(dominance_reads()).any({ own => own.table == .NavalMissionCommanders })
+}
+
+priv fn force_of_test(id: u64, fleet: u64, mission: u32) -> record.tables.domains.naval.TaskForceRow {
+    record.tables.domains.naval.TaskForceRow { id, fleet, roster_owner: 7, logical_owner: 7, expeditionary_owner: 0, province: 40, mission, route_count: 0, combat_references: 0 }
+}
+priv fn orders_of_test(id: u64, factor: i64) -> record.tables.domains.naval.NavalMissionTaskForceRow fails { record.Invalid } {
+    let row: record.tables.domains.naval.NavalMissionTaskForceRow = record.rows.blank_row(uint.U128.from_u64(id))?
+    row.raiding_factor = factor
+    row.leader = 900
+    row.headquarters = [800]
+    row.range_fleet = 5
+    row.range_end = 2
+    row.convoys = 3
+    row.mission_owner = 7
+    row.local_coordination = .Some(4_000)
+    row.weather_speed = .Some(-2_000)
+    row
+}
+priv fn commander_of_test(reference: u64, source: u8, coordination: Option<i64>) -> record.tables.domains.naval.NavalMissionCommanderRow {
+    record.tables.domains.naval.NavalMissionCommanderRow {
+        country: 7, reference, source, coordination, raiding: .None, range: .None, range_factor: .None, detection: .Value(.None), spotting: .Value(.None), night_spotting: .Value(.None), visibility: .Value(.None), speed: .NotRecorded
+    }
+}
+priv fn country_of_test() -> record.tables.domains.naval.NavalMissionCountryRow fails { record.Invalid } {
+    let row: record.tables.domains.naval.NavalMissionCountryRow = record.rows.blank_row(uint.U128.from_u64(7))?
+    row.coordination = .Some(10_000)
+    row.hubs = [40, 41]
+    // A recording from before this modifier was read.
+    row.detection = .NotRecorded
+    row
+}
+priv fn ship_of_test(id: u64, force: u64) -> record.tables.domains.naval.ShipRow fails { record.Invalid } {
+    let row: record.tables.domains.naval.ShipRow = record.rows.blank_row(uint.U128.from_u64(id))?
+    row.task_force = force
+    row.class_id = 60
+    row
+}
+priv fn model_of_test(ship: u64, flags: u64, deck: u64) -> record.tables.domains.presentation.ShipModelRow fails { record.Invalid } {
+    let row: record.tables.domains.presentation.ShipModelRow = record.rows.blank_row(uint.U128.from_u64(ship))?
+    row.formation_flags = flags
+    row.counter = .Some(record.tables.domains.presentation.ShipCounterInputs {
+        roster_ordinal: 0, definition_valid: 1, carrier_air_base: deck, maximum_strength: 0, anti_air_base: 0, maximum_organisation: 0, positive_equipment_flags: 0
+    })
+    row
+}
+priv fn counter_of_test(id: u64) -> record.tables.domains.presentation.TaskForceCounterInputRow fails { record.Invalid } {
+    let row: record.tables.domains.presentation.TaskForceCounterInputRow = record.rows.blank_row(uint.U128.from_u64(id))?
+    row.is_in_regions = 1
+    row.engagement_rule = 2
+    row
+}
+priv fn definition_of_test(key: u32, token: u32) -> record.tables.domains.politics.ModifierDefinitionRow fails { record.Invalid } {
+    let row: record.tables.domains.politics.ModifierDefinitionRow = record.rows.blank_row(uint.U128.from_u64(key.to_u64()))?
+    row.token = token
+    row
+}
+priv fn word_of_test(token: u32, literal: str) -> record.tables.domains.politics.LexicalTokenRow { record.tables.domains.politics.LexicalTokenRow { token, literal: std.bytes.of_str(literal) } }
+
+/// The task forces 11 and 12 of the fleet 5, of which one has its orders in the table of missions and the other in that of ranges, and 21 of another
+/// fleet.
+priv fn hour_of_test() -> record.derive.Frame fails { record.Invalid } {
+    let frame = record.derive.Frame.without_rows(100, GATHER_READS)
+    frame.put(record.derive.Held.of_rows([force_of_test(11, 5, RAIDERS), force_of_test(12, 5, STRIKERS), force_of_test(21, 6, PATROLS)], .Complete, .None)?)
+    frame.put(record.derive.Held.of_rows([counter_of_test(11)?], .Complete, .None)?)
+    frame.put(record.derive.Held.of_rows([record.tables.domains.weather.TaskForceMissionRow { task_force: 11, owner: 7, current_region: 30, regions: [30, 31] }], .Complete, .None)?)
+    frame.put(record.derive.Held.of_rows([record.tables.domains.naval.NavalMissionLedgerRow { owner: 7, area: 30, task_forces: [11, 12], ring: false, positive: 0, total: 0 }], .Complete, .None)?)
+    frame.put(record.derive.Held.of_rows([ship_of_test(101, 11)?, ship_of_test(102, 12)?], .Complete, .None)?)
+    frame.put(record.derive.Held.of_rows([model_of_test(101, 0x80, 0)?], .Complete, .None)?)
+    frame.put(record.derive.Held.of_rows_in(.NavalMissionTaskForces, [orders_of_test(11, 25_000)?], .Complete, .None)?)
+    frame.put(record.derive.Held.of_rows_in(.NavalDominanceTaskForceRanges, [orders_of_test(12, 1)?], .Complete, .None)?)
+    frame.put(record.derive.Held.of_rows([country_of_test()?], .Complete, .None)?)
+    let commanders: Vec<record.tables.domains.naval.NavalMissionCommanderRow> = []
+    for source in 1u8..5 { commanders.push(commander_of_test(800, source, if source == 1 { .Some(1_000i64) } else { .None })) }
+    commanders.push(commander_of_test(900, 0, .Some(3_000)))
+    frame.put(record.derive.Held.of_rows(commanders, .Complete, .None)?)
+    frame.put(record.derive.Held.of_rows([record.tables.domains.politics.SliceReadRow { table: record.tables.Table.NavalMissionCommanders.id().to_u32(), owner: 7, sample_hour: 100 }], .Complete, .None)?)
+    frame.put(record.derive.Held.of_rows([definition_of_test(game.values.modifier_keys.NAVAL_COORDINATION, 500)?], .Complete, .None)?)
+    frame.put(record.derive.Held.of_rows([word_of_test(60, "destroyer"), word_of_test(61, "cruiser"), word_of_test(500, "naval_coordination")], .Complete, .None)?)
+    frame
+}
+priv fn missions_of_test() -> CardMissions {
+    let missions = CardMissions.nothing()
+    missions.bonds.links = record.derive.Links.of([(7u32, 1u32)])
+    missions.bonds.numbers = [(1u32, 7u32)]
+    missions
+}
+
+test "the forces of a fleet out of the rows of an hour" {
+    let (frame, missions) = (hour_of_test()?, missions_of_test())
+    // 99 is registered and gone. 12 is not registered, but of the same fleet.
+    missions.gather(frame, [11u64, 99])?
+    assert missions.facts.forces.len() == 2 && missions.facts.forces[0].id == 11 && missions.facts.forces[1].id == 12 && missions.facts.fleets == [(5u64, 0u32), (5u64, 1u32)]
+    assert missions.areas[0] == [30u32, 31] && missions.areas[1].is_empty() && missions.facts.forces[0].current == 30 && missions.facts.forces[1].current == 0
+    assert missions.facts.forces[0].inputs == .Some((1u8, 2i32)) && missions.facts.forces[1].inputs is .None
+    // A ship without a model stays, and nobody knows what it is.
+    let ours = missions.facts.ships_of(0)?
+    assert ours.len() == 1 && ours[0].id == 101 && ours[0].class == 60 && ours[0].flags == .Some(0x80i64)
+    let others = missions.facts.ships_of(1)?
+    assert others.len() == 1 && others[0].id == 102 && others[0].flags is .None
+    // Nobody read the fleets, and the hour has no naval base.
+    assert missions.facts.lacks.fleets == .Some("hour 100 Fleets is unavailable: table was not selected") && missions.facts.lacks.ships is .None && missions.facts.bases.is_empty()
+}
+
+test "the orders of forces and their commanders out of the rows of an hour" {
+    let (frame, missions) = (hour_of_test()?, missions_of_test())
+    missions.gather(frame, [11u64])?
+    let (first, second) = (missions.facts.orders_of(0)?, missions.facts.orders_of(1)?)
+    assert first.raiding_factor == 25_000 && first.leader == 900 && first.range_end == 2 && first.convoys == 3 && first.owner == 7 && second.raiding_factor == 1
+    assert first.local[COORDINATION] == .Some(4_000i64) && first.weather[SPEED] == .Some(-2_000i64) && first.local[SPEED] is .None
+    assert first.headquarters.to - first.headquarters.from == 1 && missions.facts.headquarters[first.headquarters.from.to_u64()] == 800
+    let country = missions.facts.country(7)?
+    assert country.hubs.to - country.hubs.from == 2 && missions.facts.hubs == [40u32, 41] && missions.facts.country_value(missions.bonds, 7, COORDINATION)? == 10_000
+    // What this recording does not have refuses whoever asks for it, and nobody else.
+    let older = try missions.facts.country_value(missions.bonds, 7, DETECTION)
+    assert older is .Err(refused) && refused.why == "naval mission detection not recorded"
+    // Three of the four parts of the headquarters have no value, which is none and not a gap.
+    assert missions.facts.witnessed == [7u32] && missions.facts.commander_value(7, 900, 0, COORDINATION)? == 3_000 && missions.facts.commander_value(7, 800, 1, COORDINATION)? == 1_000
+    assert missions.facts.commander_value(7, 800, 2, COORDINATION)? == 0 && missions.facts.commander_value(7, 0, 0, COORDINATION)? == 0
+    let stranger = try missions.facts.commander_value(7, 901, 0, COORDINATION)
+    assert stranger is .Err(refused) && refused.why == "commander 0x385 source 0 has no NavalMissionCommanders row"
+}
+
+test "words of kinds of ships that no force has" {
+    let (frame, missions) = (hour_of_test()?, missions_of_test())
+    missions.gather(frame, [11u64])?
+    assert missions.facts.word(60) is .Ok(own) && own == "destroyer"
+    assert missions.facts.word(61) is .Err(_)
+    missions.learn_word(frame, 61)?
+    missions.learn_word(frame, 62)?
+    missions.learn_word(frame, 61)?
+    // The list still rises, and one that the game does not have is known to be absent.
+    assert missions.facts.word(61) is .Ok(own) && own == "cruiser"
+    assert missions.facts.words.len() == 4 && missions.facts.words[1].0 == 61 && missions.facts.words[2].0 == 62 && missions.facts.words[3].0 == 500
+    assert missions.facts.word(62) is .Err(refused) && refused.text() == "token 62 is not in lexical tokens"
+}
+
+test "words and orders of which the recorder left some out" {
+    let (frame, missions) = (hour_of_test()?, missions_of_test())
+    frame.put(record.derive.Held.of_rows([word_of_test(60, "destroyer")], .Truncated { missing: 2 }, .None)?)
+    frame.put(record.derive.Held.of_rows([counter_of_test(11)?], .Truncated { missing: 1 }, .None)?)
+    missions.gather(frame, [11u64])?
+    // What is there counts, and of the rest it is said that it is missing.
+    assert missions.facts.word(60) is .Ok(own) && own == "destroyer"
+    assert missions.facts.word(500) is .Err(refused) && refused.text() == "token 500 is among lexical tokens' missing rows"
+    assert missions.facts.forces[0].inputs == .Some((1u8, 2i32)) && missions.facts.forces[1].inputs is .None
+    frame.put(record.derive.Held.without(.LexicalTokens, .Unavailable { reason: "because" }))
+    missions.gather(frame, [11u64])?
+    assert missions.facts.word(60) is .Err(refused) && refused.text() == "token 60 is among lexical tokens' missing rows"
+}
+
+test "tables that an hour lacks cost only what needs them" {
+    let (frame, missions) = (hour_of_test()?, missions_of_test())
+    frame.put(record.derive.Held.without(.Ships, .Unavailable { reason: "because" }))
+    frame.put(record.derive.Held.without(.NavalDominanceTaskForceRanges, .Truncated { missing: 3 }))
+    missions.gather(frame, [11u64])?
+    let ships = try missions.facts.ships_of(0)
+    assert ships is .Err(refused) && refused.why == "hour 100 Ships is unavailable: because"
+    let ranges = try missions.facts.orders_of(1)
+    assert missions.facts.orders_of(0)?.raiding_factor == 25_000 && ranges is .Err(refused) && refused.why == "hour 100 NavalDominanceTaskForceRanges is truncated (3 missing rows)"
+    // Without the missions themselves nothing can be told.
+    frame.put(record.derive.Held.without(.TaskForceMissions, .Truncated { missing: 1 }))
+    let nothing = try missions.gather(frame, [11u64])
+    assert nothing is .Err(refused) && refused.why == "hour 100 TaskForceMissions is truncated (1 missing rows)"
+}
+
+test "the register of a country and the orders of any force" {
+    let frame = hour_of_test()?
+    assert registered_in(frame, 7, 30)? == [11u64, 12] && registered_in(frame, 7, 31)?.is_empty() && registered_in(frame, 8, 30)?.is_empty()
+    assert orders_row(frame, 11)?.raiding_factor == 25_000 && orders_row(frame, 12)?.raiding_factor == 1
+    let without = try orders_row(frame, 21)
+    assert without is .Err(refused) && refused.why == "task force 0x15 has no naval dominance range operands"
+    let gone = try force_row(frame, 99)
+    assert force_row(frame, 21)?.mission == PATROLS && gone is .Err(refused) && refused.why == "naval mission task force 0x63 is absent"
+}
+
+priv fn weather_of_test(area: u32, is_whole: bool, detection: record.rows.Recorded<Option<i64>>) -> record.tables.domains.weather.WeatherRegionRow fails { record.Invalid } {
+    let row: record.tables.domains.weather.WeatherRegionRow = record.rows.blank_row(uint.U128.from_u64(area.to_u64()))?
+    row.map_modifiers_known = .Value(is_whole)
+    row.naval_detection = detection
+    row
+}
+
+test "what the weather leaves of a search" {
+    let (frame, missions) = (hour_of_test()?, missions_of_test())
+    frame.put(record.derive.Held.of_rows([definition_of_test(game.values.modifier_keys.NAVAL_DETECTION, 501)?], .Complete, .None)?)
+    let skies: Vec<record.tables.domains.weather.WeatherRegionRow> = []
+    skies.push(weather_of_test(30, true, .Value(.Some(-20_000)))?)
+    skies.push(weather_of_test(31, true, .Value(.Some(-300_000)))?)
+    skies.push(weather_of_test(32, false, .Value(.None))?)
+    skies.push(weather_of_test(33, true, .NotRecorded)?)
+    skies.push(weather_of_test(34, true, .Value(.None))?)
+    frame.put(record.derive.Held.of_rows(skies, .Complete, .None)?)
+    missions.gather(frame, [11u64])?
+    // It never takes more than all, and a region without a row or a value has none that matters.
+    assert missions.weather(frame, 30)? == 80_000 && missions.weather(frame, 31)? == 0 && missions.weather(frame, 34)? == 100_000 && missions.weather(frame, 99)? == 100_000
+    let unknown = try missions.weather(frame, 32)
+    assert unknown is .Err(refused) && refused.why == "patrol regional weather modifier census is unavailable"
+    let older = try missions.weather(frame, 33)
+    assert older is .Err(refused) && refused.why == "naval_detection not recorded"
+}
+
+test "what a country knows of units and of navies" {
+    let frame = hour_of_test()?
+    let units: Vec<record.tables.domains.intelligence.UnitIntelRow> = []
+    for own in [(11u64, 0u32, 2u32, 3i8), (11u64, 1u32, 1u32, 0i8), (11u64, 2u32, 1u32, 2i8), (12u64, 0u32, 1u32, 1i8)] { units.push(record.tables.domains.intelligence.UnitIntelRow { unit: own.0, ordinal: own.1, viewer: own.2, level: own.3 }) }
+    frame.put(record.derive.Held.of_rows(units, .Complete, .None)?)
+    // Its first row about a unit counts, also where a later one says more.
+    assert is_known(frame, 11, 2)? && !is_known(frame, 11, 1)? && is_known(frame, 12, 1)? && !is_known(frame, 12, 2)? && !is_known(frame, 13, 1)?
+    let navies = [record.tables.domains.intelligence.CountryIntelRow { owner_country: 7, target_index: 3, army: 1, air: 2, civilian: 3, navy: 40_000 }]
+    frame.put(record.derive.Held.of_rows(navies, .Complete, .None)?)
+    assert navy_known(frame, 7, 3)? == 40_000 && navy_known(frame, 7, 4)? == 0 && navy_known(frame, 3, 7)? == 0 && navy_known(frame, 0, 3)? == 0
+}
+
+test "whom a raider hunts" {
+    let row = orders_of_test(11, 0)?
+    let nobody = try target_kind(row)
+    assert nobody is .Err(refused) && refused.why == "convoy spotting target lifetimes are unavailable"
+    // Convoys come first, whatever is unknown of transports.
+    row.raiding_targets = .Some([.Some(true), .None])
+    assert target_kind(row)? == 0
+    row.raiding_targets = .Some([.Some(false), .Some(false)])
+    let gone = try target_kind(row)
+    assert gone is .Err(refused) && refused.why == "convoy spotting has no live target"
+    row.raiding_targets = .Some([.Some(false), .Some(true)])
+    let unclear = try target_kind(row)
+    assert unclear is .Err(refused) && refused.why == "convoy spotting transport invasion flag is unavailable"
+    row.raiding_transport_invasion = .Some(0)
+    assert target_kind(row)? == 1
+    row.raiding_transport_invasion = .Some(1)
+    assert target_kind(row)? == 2
+}
+
+test "which raider has a card in a region" {
+    let frame = hour_of_test()?
+    // Nobody recorded where it raids.
+    assert raiding_row(frame, 30, 11)? is .None
+    let row = orders_of_test(11, 25_000)?
+    row.raiding_region = .Some(30)
+    row.raiding_targets = .Some([.Some(true), .None])
+    frame.put(record.derive.Held.of_rows_in(.NavalMissionTaskForces, [row], .Complete, .None)?)
+    assert raiding_row(frame, 30, 11)? is .Some(own) && own.raiding_factor == 25_000
+    assert raiding_row(frame, 31, 11)? is .None && raiding_row(frame, 30, 12)? is .None
+    let gone = try raiding_row(frame, 30, 99)
+    assert gone is .Err(refused) && refused.why == "naval mission task force 0x63 is absent"
+}
+
+priv const CARRIER: u64 = 1 << 22
+priv fn deck_of_test(id: u64, capacity: i32, slots: [u32]) -> record.tables.domains.air.AirBaseRow fails { record.Invalid } {
+    let row: record.tables.domains.air.AirBaseRow = record.rows.blank_row(uint.U128.from_u64(id))?
+    row.capacity = capacity
+    let countries: Vec<record.tables.domains.air.AirBaseCountryOccurrence> = []
+    for slot in slots { countries.push(record.tables.domains.air.AirBaseCountryOccurrence { country: 7, slot }) }
+    row.carrier = .Value(.Some(record.tables.domains.air.AirBaseCarrierInputs { registered_countries: .Some(move countries), host_name: .None }))
+    row
+}
+priv fn guests_of_test(base: u64, slot: u32, wings: [u64]) -> record.tables.domains.air.AirBaseRegistrationRow fails { record.Invalid } {
+    let row: record.tables.domains.air.AirBaseRegistrationRow = record.rows.blank_row(uint.U128.from_u64(base).shl(32).bit_or(uint.U128.from_u64(slot.to_u64())))?
+    for wing in wings { row.wings.push(wing) }
+    row
+}
+priv fn planes_of_test(id: u64, planes: i32) -> record.tables.domains.air.AirWingRow fails { record.Invalid } {
+    let row: record.tables.domains.air.AirWingRow = record.rows.blank_row(uint.U128.from_u64(id))?
+    row.planes = planes
+    row
+}
+
+test "how full the decks of a force are" {
+    let frame = record.derive.Frame.without_rows(100, GATHER_READS)
+    frame.put(record.derive.Held.of_rows([force_of_test(11, 5, PATROLS), force_of_test(12, 5, PATROLS)], .Complete, .None)?)
+    frame.put(record.derive.Held.of_rows([ship_of_test(101, 11)?, ship_of_test(102, 11)?, ship_of_test(103, 11)?, ship_of_test(104, 12)?], .Complete, .None)?)
+    // 103 has a deck and is no carrier. Of 104 the hour has no deck.
+    frame.put(record.derive.Held.of_rows([model_of_test(101, CARRIER, 300)?, model_of_test(102, CARRIER, 301)?, model_of_test(103, 0, 300)?, model_of_test(104, CARRIER, 999)?], .Complete, .None)?)
+    frame.put(record.derive.Held.of_rows([deck_of_test(300, 100, [1, 2])?, deck_of_test(301, 20, [1])?], .Complete, .None)?)
+    frame.put(record.derive.Held.of_rows([guests_of_test(300, 1, [70, 71])?, guests_of_test(300, 2, [72])?, guests_of_test(301, 1, [73])?], .Complete, .None)?)
+    frame.put(record.derive.Held.of_rows([planes_of_test(70, 30)?, planes_of_test(71, 20)?, planes_of_test(72, 25)?, planes_of_test(73, 60)?], .Complete, .None)?)
+    let missions = missions_of_test()
+    missions.gather(frame, [11u64])?
+    // Three quarters of the one, and no more than all of the other, on which three times as many stand as it has room for.
+    assert missions.decks(frame, 0)? == 175_000
+    let lost = try missions.decks(frame, 1)
+    assert lost is .Err(refused) && refused.why == "patrol carrier air base is unavailable"
+}

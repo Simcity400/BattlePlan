@@ -1,0 +1,372 @@
+/// Which colours the finished picture gets: `gfx/posteffect_volumes.txt` names tables of colours for heights, for boxes of the map, for day
+/// and night and for winter, and here is worked out what of them holds for an eye (Rust: `viewer-scene-base/src/post.rs`, `Volumes`).
+namespace map.view
+
+/// The rules for the finish (`NDefines.NGraphics`).
+@derive(Copy, Eq)
+struct FinishDefines {
+    /// How dark and how bright the eye may make a picture, and how fast it gets used to it.
+    hdr: [f32; 2]
+    speed: f32
+    middle_grey: f32
+    white_squared: f32
+    /// How wide the glow is, how strong, and from how bright on.
+    bloom: [f32; 3]
+    emissive: f32
+    poles: [f32; 2]
+    gmt_offset: f32
+    feather_distance: [f32; 2]
+    feather_amount: [f32; 2]
+}
+
+fn FinishDefines.read(rules: content.defines_values.Defines) -> FinishDefines fails { content.Failure } {
+    let white = finish_number(rules, "TONE_MAP_LUMINANCE_WHITE")?
+    FinishDefines {
+        hdr: [finish_number(rules, "MIN_HDR_ADJUSTMENT")?, finish_number(rules, "MAX_HDR_ADJUSTMENT")?], speed: finish_number(rules, "HDR_ADJUSTMENT_SPEED")?
+        middle_grey: finish_number(rules, "TONE_MAP_MIDDLE_GREY")?, white_squared: white * white
+        bloom: [finish_number(rules, "BLOOM_WIDTH")?, finish_number(rules, "BLOOM_SCALE")?, finish_number(rules, "BRIGHT_THRESHOLD")?], emissive: finish_number(rules, "EMISSIVE_BLOOM_STRENGTH")?
+        poles: [finish_fixed(rules, "SOUTH_POLE_OFFSET")?, finish_fixed(rules, "NORTH_POLE_OFFSET")?], gmt_offset: finish_number(rules, "GMT_OFFSET")?.trunc()
+        feather_distance: [finish_number(rules, "POSTEFFECT_FEATHER_MIN_DISTANCE")?, finish_number(rules, "POSTEFFECT_FEATHER_MAX_DISTANCE")?]
+        feather_amount: [finish_number(rules, "POSTEFFECT_FEATHER_AT_MIN")?, finish_number(rules, "POSTEFFECT_FEATHER_AT_MAX")?]
+    }
+}
+
+priv fn finish_number(rules: content.defines_values.Defines, key: str) -> f32 fails { content.Failure } { map.base.define(rules, "NGraphics", key)? }
+priv fn finish_fixed(rules: content.defines_values.Defines, key: str) -> f32 fails { content.Failure } { rules.fixed5("NGraphics", key)?.to_f32() / 100000.0f32 }
+
+/// A table of colours: one of the files, or one that is blended for the picture.
+@derive(Copy, Eq)
+enum ColorTable { Read(u32), Blended(u32) }
+
+/// How a picture is finished in one place (Rust: `PostValuesResolved`).
+@derive(Copy, Eq)
+struct FinishLook {
+    table: ColorTable
+    middle_grey: f32
+    hdr: [f32; 2]
+    bloom: [f32; 3]
+}
+
+/// Two tables into one, or four: the first pair and the second by `shares[0]`, and what comes of them by `shares[1]`.
+@derive(Copy, Eq)
+struct TableBlend {
+    of: [ColorTable; 4]
+    shares: [f32; 2]
+    is_double: bool
+}
+priv const NO_BLEND: TableBlend = TableBlend { of: [.Read(0), .Read(0), .Read(0), .Read(0)], shares: [0.0f32, 0.0f32], is_double: false }
+
+/// The blends of a picture, one behind the other. A picture never needs more than three.
+@derive(Copy, Eq)
+struct TableBlends { list: [TableBlend; 3], count: u64 }
+
+fn TableBlends.none() -> TableBlends { TableBlends { list: [NO_BLEND, NO_BLEND, NO_BLEND], count: 0 } }
+
+/// Why a picture looks as it does.
+@derive(Copy, Eq)
+struct FinishChoice {
+    height: u64 = 0
+    height_share: f32 = 0.0f32
+    /// The box that the eye is in.
+    box_: Option<u64> = .None
+    box_share: f32 = 0.0f32
+    snow: Option<f32> = .None
+    night: f32 = 0.0f32
+}
+
+/// Nobody sees a smaller step of the night, so the blended tables stay.
+priv const LEAST_NIGHT: f32 = 0.001f32
+
+/// Whether the tables that were blended for `before` are good enough for this one. Never asked for a step of a drag.
+priv fn FinishChoice.keeps(now: FinishChoice, before: FinishChoice) -> bool {
+    now.height == before.height && now.height_share == before.height_share && now.box_ == before.box_ && now.box_share == before.box_share && now.snow == before.snow && (now.night - before.night).abs() < LEAST_NIGHT
+}
+
+/// What a picture is finished with.
+@derive(Copy, Eq)
+struct Grading {
+    look: FinishLook
+    blends: TableBlends
+    choice: FinishChoice
+}
+
+/// The same as before when the difference is too small to see (Rust: `PostPass::grading`).
+fn Grading.settled(now: Grading, before: Option<Grading>) -> Grading { if before is .Some(own) && now.choice.keeps(own.choice) { own } else { now } }
+
+priv fn mixed(a: f32, b: f32, t: f32) -> f32 { a + (b - a) * t }
+
+priv fn FinishLook.mix(a: FinishLook, b: FinishLook, t: f32, table: ColorTable) -> FinishLook {
+    FinishLook {
+        table, middle_grey: mixed(a.middle_grey, b.middle_grey, t), hdr: [mixed(a.hdr[0], b.hdr[0], t), mixed(a.hdr[1], b.hdr[1], t)]
+        bloom: [mixed(a.bloom[0], b.bloom[0], t), mixed(a.bloom[1], b.bloom[1], t), mixed(a.bloom[2], b.bloom[2], t)]
+    }
+}
+
+priv fn TableBlends.push(mut blends: TableBlends, of: [ColorTable; 4], inner: f32, outer: f32, is_double: bool) -> ColorTable {
+    let at = blends.count
+    blends.list[at] = TableBlend { of, shares: [inner, outer], is_double }
+    blends.count = at + 1
+    .Blended(at.to_u32())
+}
+
+priv fn TableBlends.blend(mut blends: TableBlends, a: FinishLook, b: FinishLook, t: f32) -> FinishLook {
+    if t == 0.0f32 { return a }
+    if t == 1.0f32 { return b }
+    let table = if a.table == b.table { a.table } else { blends.push([a.table, a.table, b.table, b.table], 0.0f32, t, false) }
+    a.mix(b, t, table)
+}
+
+/// The first two by `inner`, the other two as well, and what comes of them by `outer`.
+fn TableBlends.compose(mut blends: TableBlends, four: [FinishLook; 4], inner: f32, outer: f32) -> FinishLook {
+    let (a, b, c, d) = (four[0], four[1], four[2], four[3])
+    if inner == 0.0f32 { return blends.blend(a, c, outer) }
+    if inner == 1.0f32 { return blends.blend(b, d, outer) }
+    let first = a.mix(b, inner, a.table)
+    let second = c.mix(d, inner, c.table)
+    let table = if a.table == b.table && c.table == d.table { blends.blend(first, second, outer).table } else { blends.push([a.table, b.table, c.table, d.table], inner, outer, true) }
+    first.mix(second, outer, table)
+}
+
+/// From a height on. By day and by night.
+@derive(Copy, Eq)
+struct HeightLook { looks: [FinishLook; 2], height: f32, fade: f32 }
+
+/// In a box of the map. By day, by night, and the same in winter if the file has both.
+@derive(Copy, Eq)
+struct BoxLook {
+    looks: [FinishLook; 2]
+    winter: Option<[FinishLook; 2]>
+    position: [f32; 3]
+    size: [f32; 3]
+    fade: f32
+}
+
+/// All that the file says, with every name looked up already: nothing in a frame searches for a text.
+struct FinishRules {
+    defines: FinishDefines
+    /// The lowest first.
+    heights: Vec<HeightLook> = []
+    /// In the order of the file. The first one that the eye is in counts.
+    boxes: Vec<BoxLook> = []
+}
+
+/// What the file says of one name, before what it inherits.
+priv struct SaidLook {
+    inherit: Option<str>
+    table: Option<str>
+    /// The middle grey, the least and the greatest exposure, and the three numbers of the glow.
+    numbers: [Option<f32>; 6]
+}
+priv const LOOK_KEYS: [str; 6] = ["tonemap_middlegrey", "hdr_min_adjustment", "hdr_max_adjustment", "BLOOM_WIDTH", "BLOOM_SCALE", "BRIGHT_THRESHOLD"]
+
+priv fn refused_look(why: str) -> content.Failure { content.Failure.invalid("gfx/posteffect_volumes.txt: $why") }
+
+priv fn value_in(items: [content.parser.Item], key: str) -> Option<view content.parser.Value> from { items } {
+    let at = std.slice.find_index(items, { item => item.has_key(std.bytes.of_str(key)) })?
+    .Some(items[at].value)
+}
+
+/// A text without blanks and quotes around it.
+priv fn bare_text(items: [content.parser.Item], key: str) -> Option<str> {
+    let value = value_in(items, key)?
+    let said = value.scalar_str()?
+    let text = game.text.trim(said)
+    let bytes = std.bytes.of_str(text)
+    let (start, end) = (0u64, bytes.len())
+    while start < end && bytes[start] == '"' { start += 1 }
+    while end > start && bytes[end - 1] == '"' { end -= 1 }
+    .Some("${text[start..end]}")
+}
+
+priv fn SaidLook.read(items: [content.parser.Item]) -> SaidLook fails { content.Failure } {
+    let numbers: [Option<f32>; 6] = [.None, .None, .None, .None, .None, .None]
+    for at in 0..6 {
+        let .Some(value) = value_in(items, LOOK_KEYS[at]) else { continue }
+        let said = value.scalar_str()
+        let number: Option<f32> = if said is .Some(text) { (try std.num.parse_f32(game.text.trim(text))).ok() } else { .None }
+        if number is .None { fail refused_look("${LOOK_KEYS[at]} is not a number") }
+        numbers[at] = number
+    }
+    SaidLook { inherit: bare_text(items, "inherit"), table: bare_text(items, "lut"), numbers }
+}
+
+/// What holds for a name with all that it inherits. A table that nobody named yet is added to `files`.
+priv fn look_of(said: std.BTreeMap<str, SaidLook>, name: str, defines: FinishDefines, mut files: Vec<str>) -> FinishLook fails { content.Failure } {
+    let own: [f32; 6] = [defines.middle_grey, defines.hdr[0], defines.hdr[1], defines.bloom[0], defines.bloom[1], defines.bloom[2]]
+    let found: [bool; 6] = [false; 6]
+    let table: Option<str> = .None
+    let next: Option<str> = .Some(name.clone())
+    let steps: u64 = 0
+    loop {
+        let .Some(current) = next.clone() else { break }
+        let .Some(entry) = said.get_view(current) else { fail refused_look("${game.text.quoted(name)} inherits unknown values ${game.text.quoted(current)}") }
+        if steps == said.len() { fail refused_look("${game.text.quoted(name)} has an inheritance cycle") }
+        steps += 1
+        if table is .None && entry.table is .Some(file) { table = .Some(file.clone()) }
+        for at in 0..6 {
+            if found[at] { continue }
+            if entry.numbers[at] is .Some(number) {
+                own[at] = number
+                found[at] = true
+            }
+        }
+        next = entry.inherit.clone()
+    }
+    let file = table ?? ""
+    let place = files.find_index({ known => known == file }) ?? files.len()
+    if place == files.len() { files.push(file) }
+    FinishLook { table: .Read(place.to_u32()), middle_grey: own[0], hdr: [own[1], own[2]], bloom: [own[3], own[4], own[5]] }
+}
+
+/// Reads the file. `files` gets the tables of colours in the order of their numbers; the first one has no name and changes nothing. The boxes come
+/// back as the file has them, for the snow that falls into them.
+fn FinishRules.read(document: content.parser.Document, defines: FinishDefines, mut files: Vec<str>) -> (FinishRules, Vec<map.ground.BoxVolume>) fails { content.Failure } {
+    let said: std.BTreeMap<str, SaidLook> = std.BTreeMap.new()
+    for value in document.get_all(b"posteffect_values") {
+        let .Some(items) = value.items() else { fail refused_look("posteffect_values is not a block") }
+        let .Some(name) = bare_text(items, "name") else { fail refused_look("posteffect_values without a name") }
+        said.insert(name, SaidLook.read(items)?)
+    }
+    files.clear()
+    files.push("")
+    let names: Vec<str> = []
+    said.for_each { name, _ => names.push(name.clone()) }
+    let looks: Vec<FinishLook> = []
+    for name in names { looks.push(look_of(said, name, defines, mut files)?) }
+    let (heights, boxes) = map.ground.volumes(document, { name => said.contains(name) })?
+    let out = FinishRules { defines }
+    for own in heights { out.heights.push(HeightLook { looks: [named(names, looks, own.day), named(names, looks, own.night)], height: own.height, fade: own.fade_distance }) }
+    out.heights.sort_by { a, b => game.number.total_cmp_f32(a.height, b.height) }
+    for own in boxes {
+        let winter: Option<[FinishLook; 2]> = .None
+        if own.day_winter is .Some(day) && own.night_winter is .Some(night) { winter = .Some([named(names, looks, day), named(names, looks, night)]) }
+        out.boxes.push(BoxLook { looks: [named(names, looks, own.day), named(names, looks, own.night)], winter, position: own.position, size: own.size, fade: own.fade_distance })
+    }
+    (out, boxes)
+}
+
+/// The names are sorted, and `volumes` leaves out what none of them is.
+priv fn named(names: Vec<str>, looks: Vec<FinishLook>, name: str) -> FinishLook { looks[std.slice.partition_point(names, { own => own < name })] }
+
+/// What a table of colours is that changes none: 32 squares of red by green, one for each blue.
+fn plain_table() -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(TABLE_BYTES)
+    for green in 0..32u64 { for blue in 0..32u64 { for red in 0..32u64 {
+        for value in [red, green, blue] { out.push((value.to_f32() * (255.0f32 / 31.0f32) + 0.5f32).to_u8()) }
+        out.push(255)
+    } } }
+    out
+}
+const TABLE_SIZE: [u32; 2] = [1024, 32]
+priv const TABLE_BYTES: u64 = 131072
+
+/// How far inside a box the eye is.
+priv fn BoxLook.share(own: BoxLook, eye: [f32; 3]) -> f32 {
+    let inside: f32 = std.f32.INFINITY
+    for axis in 0..3 {
+        let lower = own.position[axis] - own.size[axis] * 0.5f32
+        let upper = own.position[axis] + own.size[axis] * 0.5f32
+        inside = inside.min((eye[axis] - lower).min(upper - eye[axis]))
+    }
+    map.ground.saturate(inside / own.fade)
+}
+
+/// How much of the night lies over the place under the eye.
+fn night_share(eye: [f32; 3], map_: map.base.MapSize, light: DayNight, defines: FinishDefines) -> f32 needs { sys.maths.C } {
+    let sun = light.numbers()
+    let turned = (eye[0] - defines.gmt_offset) / map_.x() + sun[0]
+    let x = turned - turned.trunc()
+    let y = defines.poles[0] + (defines.poles[1] - defines.poles[0]) * (eye[2] / map_.y())
+    y = -sys.maths.C.cos(y * std.f32.PI)
+    let level = 1.0f32 - y.abs()
+    let turn = x * (2.0f32 * std.f32.PI)
+    let way: [f32; 3] = [sys.maths.C.sin(turn) * level, y, sys.maths.C.cos(turn) * level]
+    let length = (way[0] * way[0] + way[1] * way[1] + way[2] * way[2]).sqrt()
+    if length == 0.0f32 { return 0.0f32 }
+    way = [way[0] / length, way[1] / length, way[2] / length]
+    let value = way[1] * sun[2] + way[0] * sun[1] + way[2] * sun[3]
+    let height = map.ground.saturate((eye[1] - defines.feather_distance[0]) / (defines.feather_distance[1] - defines.feather_distance[0]))
+    let feather = mixed(defines.feather_amount[0], defines.feather_amount[1], height)
+    map.ground.saturate((value + feather) / (2.0f32 * feather) * light.strength)
+}
+
+/// What holds for this eye. `snow` has for each box how wintry it is, or none where nobody knows. Under 1 us.
+fn FinishRules.select(rules: FinishRules, camera: map.base.Camera, light: DayNight, snow: [Option<f32>]) -> Grading needs { sys.maths.C } {
+    let eye = camera.eye()
+    let night = night_share(eye, camera.map, light, rules.defines)
+    let blends = TableBlends.none()
+    let choice = FinishChoice { night }
+    if rules.heights.is_empty() {
+        let defines = rules.defines
+        return Grading { look: FinishLook { table: .Read(0), middle_grey: defines.middle_grey, hdr: defines.hdr, bloom: defines.bloom }, blends, choice }
+    }
+    let at = rules.heights.len()
+    while at > 0 {
+        at -= 1
+        let share = map.ground.saturate((eye[1] - rules.heights[at].height) / rules.heights[at].fade)
+        if share > 0.0f32 {
+            choice.height = at
+            choice.height_share = share
+            break
+        }
+    }
+    let current = rules.heights[choice.height]
+    let look = if choice.height == 0 { blends.blend(current.looks[0], current.looks[1], night) } else {
+        let below = rules.heights[choice.height - 1]
+        blends.compose([below.looks[0], below.looks[1], current.looks[0], current.looks[1]], night, choice.height_share)
+    }
+    for place in 0..rules.boxes.len() {
+        let share = rules.boxes[place].share(eye)
+        if !(share > 0.0f32) { continue }
+        let own = rules.boxes[place]
+        choice.box_ = .Some(place)
+        choice.box_share = share
+        choice.snow = if place < snow.len() { snow[place] } else { .None }
+        if own.winter is .Some(winter) {
+            // Nobody knows whether it is winter there: then the box counts for nothing.
+            let .Some(depth) = choice.snow else { break }
+            if depth != 0.0f32 {
+                let inside = blends.compose([own.looks[0], own.looks[1], winter[0], winter[1]], night, depth)
+                look = blends.blend(look, inside, share)
+                break
+            }
+        }
+        look = blends.compose([look, look, own.looks[0], own.looks[1]], night, share)
+        break
+    }
+    Grading { look, blends, choice }
+}
+
+/// The weights of the glow along one side and how far apart they lie: `[inverse size, axis, first weight, four weights, four places]`
+/// without the first three. None for a glow that adds nothing.
+fn glow_weights(width: f32, scale: f32) -> Option<[f32; 9]> needs { sys.maths.C } {
+    let variance = (2.0f32 * width * width).max(0.01f32)
+    let norm = (variance * std.f32.PI).sqrt()
+    let taps: [f32; 9] = [0.0f32; 9]
+    for at in 0..9 { taps[at] = sys.maths.C.exp(-(at * at).to_f32() / variance) / norm }
+    let beside: f32 = 0.0f32
+    for at in 1..9 { beside += taps[at] }
+    let total = taps[0] + 2.0f32 * beside
+    for at in 0..9 { taps[at] = taps[at] / total * scale }
+    let out: [f32; 9] = [0.0f32; 9]
+    out[0] = taps[0]
+    let any = taps[0] != 0.0f32
+    for at in 0..4 {
+        let (near, far) = (taps[2 * at + 1], taps[2 * at + 2])
+        let weight = near + far
+        out[1 + at] = weight
+        out[5 + at] = if weight == 0.0f32 { 0.0f32 } else { ((2 * at + 1).to_f32() * near + (2 * at + 2).to_f32() * far) / weight }
+        if weight != 0.0f32 { any = true }
+    }
+    if any { .Some(out) } else { .None }
+}
+
+/// The constants of the glow: across with `axis` 1, down with 0.
+fn glow_block(bright: [u32; 2], weights: [f32; 9], axis: f32) -> [f32; 12] {
+    let out: [f32; 12] = [0.0f32; 12]
+    out[0] = 1.0f32 / bright[0].to_f32()
+    out[1] = 1.0f32 / bright[1].to_f32()
+    out[2] = axis
+    for at in 0..9 { out[3 + at] = weights[at] }
+    out
+}
