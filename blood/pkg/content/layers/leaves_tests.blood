@@ -163,7 +163,7 @@ fn shared_in(root: str, readers: Vec<Vec<str>>) -> Vec<str> needs { content.Read
     done?
     made
 }
-test "two readers whose parts lie in one file leave each other's there, and nothing of files that are others" {
+test "of two readers in one opening whose parts lie in one file both have theirs written" {
     provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
         let folder = std.r#test.TempDir.with_prefix("battleplan-parts-shared")?
         defer std.r#test.TempDir.close_quiet(move folder)
@@ -171,10 +171,19 @@ test "two readers whose parts lie in one file leave each other's there, and noth
         installation(root)?
         let ideas = "$root/steamapps/common/Game/common/ideas"
         put("$ideas/b.txt", "ideas = { b = 0 }")?
-        // In one opening, each with a part that the other lacks.
         assert shared_in(root, [["a.txt", "b.txt"], ["b.txt", "mod.txt"]])? == ["a.txt", "b.txt", "b.txt", "mod.txt"]
         assert shared_in(root, [["a.txt", "b.txt", "mod.txt"]])?.is_empty()
-        // In two, where the first makes one anew and does not know of the third.
+    }
+}
+test "a reader that makes a part anew leaves those there that only another one asks for, unless their files are others" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-parts-unasked")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let root = folder.path().replace("\\", "/")
+        installation(root)?
+        let ideas = "$root/steamapps/common/Game/common/ideas"
+        put("$ideas/b.txt", "ideas = { b = 0 }")?
+        assert shared_in(root, [["a.txt", "b.txt", "mod.txt"]])? == ["a.txt", "b.txt", "mod.txt"]
         put("$ideas/a.txt", "ideas = { a = 77 }")?
         assert shared_in(root, [["a.txt", "b.txt"]])? == ["a.txt"]
         assert shared_in(root, [["a.txt", "b.txt", "mod.txt"]])?.is_empty()
