@@ -16,7 +16,8 @@ priv fn typed<T: record.rows.Row>(read: Result<record.hour.TableRows, record.hou
     match read {
         .Ok(table) => {
             let rows: Vec<T> = []
-            for place in table.rows { rows.push(table.typed<T>(place.to_u64()) catch { refused => fail Problem { why: refused.why.clone() } }) }
+            let cells = record.rows.Cells.new()
+            for place in table.rows { rows.push(table.typed<T>(place.to_u64(), mut cells) catch { refused => fail Problem { why: refused.why.clone() } }) }
             rows
         }
         .Err(refused) => fail Problem { why: refused.told_at(hour) }

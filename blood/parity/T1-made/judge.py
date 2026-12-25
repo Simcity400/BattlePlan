@@ -18,7 +18,6 @@ import shutil
 import subprocess
 import sys
 
-# How the file lies on the disk: its format and revision, the link of a chain that says where the one before it lies, and what a writer notes for itself.
 OF_THE_FILE = re.compile(r'^(file format .* runs|named "(recorder\.records|recorder\.resume|format\.[a-z]+)" bytes .*$)')
 ASKED = ("digests", "hours", "answers", "recording info", "recording branches", "dev inspect")
 # The exporter refuses map-world-unrecorded one time in twelve, with the same file: some of its threads read the content before the recording's own tables

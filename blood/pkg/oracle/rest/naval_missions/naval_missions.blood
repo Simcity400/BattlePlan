@@ -1,0 +1,386 @@
+/// What fleets are ordered to do: the task forces on a mission, the ledgers of who is where, and the patrols.
+namespace oracle.rest.naval_missions
+
+/// The missions that a task force has a row of its own for: strike force, raiding, escort and the last one.
+priv const KINDS: [u32; 4] = [2, game.values.native.naval_missions.RAIDING, game.values.native.naval_missions.ESCORT, 9]
+/// How many hours of presence the game looks at.
+priv const PRESENCE_HOURS: u64 = 720
+
+/// Five groups, each under the name of its table. `bind_save_fields` comes first. Who: `oracle.rest.pass_inputs`, at its beginning.
+pub fn compare(captured: oracle.Captured, save: content.save.Save, mut report: oracle.Report) {
+    let _ = report.attempt_table(.NavalDominanceTaskForceRanges) { mut report => try compare_ranges(captured, save.naval_missions, mut report) }
+    let _ = report.attempt_table(.NavalPatrolMissionInputs) { mut report => try compare_patrols(captured, save.naval_missions, mut report) }
+    let _ = report.attempt_table(.NavalMissionTaskForces) { mut report => try compare_task_forces(captured, save, mut report) }
+    let _ = report.attempt_table(.NavalMissionLedgers) { mut report => try compare_ledgers(captured, save.naval_missions, mut report) }
+    let _ = report.attempt_table(.NavalMissionCountries) { mut report => try compare_escort_trees(captured, mut report) }
+    report.limitation(
+        "the game saves neither the navy ledger order nor the supply hubs; the save also omits country, fleet-leader, headquarters, task-force and region-weather modifier accumulators and modifier metadata",
+        "NavalMissionTaskForces.local_*, weather_*; NavalMissionCountries modifiers, hubs and escort_tree; NavalMissionCommanders modifiers"
+    )
+}
+
+/// Reads the parts of the save whose names only the recording knows: what raiders and patrols are after. Two groups, "NavalMissionTaskForces"
+/// and "NavalPatrolMissionInputs"; the checks refuse where a part was needed and not read.
+pub fn bind_save_fields(captured: oracle.Captured, document: content.save.countries.SaveDocument, mut save: content.save.Save, mut report: oracle.Report) {
+    let _ = report.attempt_table(.NavalMissionTaskForces) { mut report => try bind_raiding(captured, document, mut save.naval_missions, mut report) }
+    let _ = report.attempt_table(.NavalPatrolMissionInputs) { mut report => try bind_patrols(captured, document, mut save.naval_missions, mut report) }
+}
+priv fn bind_raiding(captured: oracle.Captured, document: content.save.countries.SaveDocument, mut saved: content.save.naval_missions.Pack, mut report: oracle.Report) fails { record.Invalid } {
+    let rows: Vec<record.tables.domains.naval.NavalMissionTaskForceRow> = captured.frame.complete_in(.NavalMissionTaskForces)?
+    if !rows.any({ row => row.raiding_spotting.is_some() || row.raiding_region.is_some() }) { return }
+    captured.frame.check_complete(.LexicalTokens)?
+    let tokens = captured.tokens(mut report)?
+    let missing = "retained raiding save token unavailable"
+    let keys: [Vec<u8>; 2] = [key_of(tokens.word(game.values.fixed_tokens.FixedToken.NavalMissionSpotting.id()), .NavalMissionSpotting, missing)?, key_of(tokens.word(game.values.fixed_tokens.FixedToken.RaidingRegion.id()), .RaidingRegion, missing)?]
+    let layout: Option<Vec<content.save.countries.CountryEmissionIdentity>> = oracle.country_emission_layout(captured) ?? Option.None
+    saved.raiding_grid = .Some(if layout is .Some(places) { projected_grid(document, places, keys)? } else { oracle.told_by_content(try document.mission_raiding_grid(keys))? })
+}
+/// The same read out of the save in which each country stands once.
+priv fn projected_grid(document: content.save.countries.SaveDocument, layout: [content.save.countries.CountryEmissionIdentity], keys: [Vec<u8>; 2]) -> std.BTreeMap<u64, content.save.naval_missions.raiding_grid.RaidingGridFields> from {} fails { record.Invalid } {
+    let projection = document.project(layout) catch { content.Failure { why, .. } => fail oracle.invalid(why.clone()) }
+    projection.mission_raiding_grid(keys) catch { content.Failure { why, .. } => fail oracle.invalid(why.clone()) }
+}
+priv fn bind_patrols(captured: oracle.Captured, document: content.save.countries.SaveDocument, mut saved: content.save.naval_missions.Pack, mut report: oracle.Report) fails { record.Invalid } {
+    let rows: Vec<record.tables.domains.naval.NavalPatrolMissionInputRow> = captured.frame.complete()?
+    if rows.is_empty() { return }
+    captured.frame.check_complete(.LexicalTokens)?
+    let tokens = captured.tokens(mut report)?
+    let keys: [Vec<u8>; 3] = [patrol_key(tokens, .PatrolTarget)?, patrol_key(tokens, .NavalMissionSpotting)?, patrol_key(tokens, .PatrolSpottingChance)?]
+    let layout: Option<Vec<content.save.countries.CountryEmissionIdentity>> = oracle.country_emission_layout(captured) ?? Option.None
+    let has_caches = rows.any({ row => row.radar_cache.is_some() || row.air_cache.is_some() })
+    saved.patrol_inputs = .Some(if layout is .Some(places) { projected_patrols(document, places, keys)? } else { oracle.told_by_content(try document.mission_patrol_inputs(keys))? })
+    if !has_caches { return }
+    let caches = cache_keys(tokens)?
+    saved.spotting_caches = .Some(if layout is .Some(places) { projected_caches(document, places, caches)? } else { oracle.told_by_content(try document.mission_spotting_caches(caches))? })
+}
+priv fn projected_patrols(document: content.save.countries.SaveDocument, layout: [content.save.countries.CountryEmissionIdentity], keys: [Vec<u8>; 3]) -> std.BTreeMap<u64, content.save.naval_missions.patrol_inputs.PatrolMissionFields> from {} fails { record.Invalid } {
+    let projection = document.project(layout) catch { content.Failure { why, .. } => fail oracle.invalid(why.clone()) }
+    projection.mission_patrol_inputs(keys) catch { content.Failure { why, .. } => fail oracle.invalid(why.clone()) }
+}
+priv fn projected_caches(document: content.save.countries.SaveDocument, layout: [content.save.countries.CountryEmissionIdentity], keys: [Vec<u8>; 2]) -> std.BTreeMap<u64, [Option<content.parser.Decimal>; 2]> from {} fails { record.Invalid } {
+    let projection = document.project(layout) catch { content.Failure { why, .. } => fail oracle.invalid(why.clone()) }
+    projection.mission_spotting_caches(keys) catch { content.Failure { why, .. } => fail oracle.invalid(why.clone()) }
+}
+priv fn cache_keys(tokens: oracle.Tokens) -> [Vec<u8>; 2] fails { record.Invalid } { [patrol_key(tokens, .PatrolRadarCache)?, patrol_key(tokens, .PatrolAirCache)?] }
+priv fn patrol_key(tokens: oracle.Tokens, token: game.values.fixed_tokens.FixedToken) -> Vec<u8> fails { record.Invalid } {
+    let word = tokens.word(token.id())
+    let missing = "patrol mission save token unavailable"
+    if word is .Some(spelling) && spelling.is_empty() { fail oracle.invalid(missing) }
+    key_of(word, token, missing)?
+}
+/// How the recording spells the word, which must be the one we mean.
+priv fn key_of(word: Option<view Vec<u8>>, token: game.values.fixed_tokens.FixedToken, missing: str) -> Vec<u8> fails { record.Invalid } {
+    let .Some(spelling) = word else { fail oracle.invalid(missing.clone()) }
+    record.derive.told(try token.verify(spelling.view_of()))?
+    spelling.to_owned()
+}
+
+/// The modifier tree of convoy escorts adds up to the value that the country has. Nothing of it is saved.
+priv fn compare_escort_trees(captured: oracle.Captured, mut report: oracle.Report) fails { record.Invalid } {
+    let rows: Vec<record.tables.domains.naval.NavalMissionCountryRow> = captured.frame.complete()?
+    let features: Vec<record.tables.domains.presentation.SimulationFeatureRow> = (try captured.frame.complete<record.tables.domains.presentation.SimulationFeatureRow>()).ok() ?? []
+    let mask: Option<u32> = if features.is_empty() { .None } else { .Some(features[0].dlc_mask) }
+    // Asked for by the first country that has a value.
+    let definition: Vec<record.tables.domains.politics.ModifierDefinitionRow> = []
+    let is_asked = false
+    for row in rows {
+        let .Some(kept) = oracle.read_of(row.escort_tree) else { continue }
+        let .Some(nodes) = oracle.there(kept) else { continue }
+        if !nodes.is_empty() { record.tables.base.check_tree(nodes.view_of())? }
+        let expected: i64 = 0
+        if row.escort.is_some() {
+            if !is_asked {
+                is_asked = true
+                let found: Option<record.tables.domains.politics.ModifierDefinitionRow> = captured.frame.find_by(game.values.modifier_keys.CONVOY_ESCORT_EFFICIENCY.to_u64())?
+                if found is .Some(own) { definition.push(own) }
+            }
+            if definition.is_empty() { fail oracle.invalid("escort source root modifier metadata unavailable") }
+            expected = record.derive.modifiers.effective(definition[0], mask, row.escort)?
+        }
+        report.check({ => "NavalMissionCountries ${row.country} escort_tree root" }, if nodes.is_empty() { 0 } else { nodes[0].value }, expected)
+    }
+    report.limitation("country modifier source membership and display labels are absent from text saves; requires matched native observation", "NavalMissionCountries.escort_tree source leaves")
+}
+
+/// What could not be compared in the rows of one table.
+@derive(Copy)
+priv struct Unsaved { leaders: u64, negative_convoys: u64 }
+priv fn is_kind(mission: u32) -> bool { KINDS[0] == mission || KINDS[1] == mission || KINDS[2] == mission || KINDS[3] == mission }
+priv fn is_own_kind(mission: i32) -> bool { mission >= 0 && is_kind(mission.to_u32()) }
+
+priv fn compare_task_forces(captured: oracle.Captured, save: content.save.Save, mut report: oracle.Report) fails { record.Invalid } {
+    let rows: Vec<record.tables.domains.naval.NavalMissionTaskForceRow> = captured.frame.complete_in(.NavalMissionTaskForces)?
+    let recorded: std.BTreeSet<u64> = std.BTreeSet.new()
+    for row in rows { let _ = recorded.insert(row.task_force) }
+    let forces: Vec<record.tables.domains.naval.TaskForceRow> = captured.frame.complete()?
+    let ordered: std.BTreeSet<u64> = std.BTreeSet.new()
+    for force in forces { if is_kind(force.mission) { let _ = ordered.insert(force.id) } }
+    report.check_set("NavalMissionTaskForces TaskForces mission census", recorded, ordered)
+    let written: std.BTreeSet<u64> = std.BTreeSet.new()
+    save.naval_missions.task_forces.for_each { id, force => if is_own_kind(force.mission) { let _ = written.insert(id) } }
+    report.check_set("NavalMissionTaskForces saved mission census", recorded, written)
+    let unsaved = Unsaved { leaders: 0, negative_convoys: 0 }
+    for row in rows {
+        let label = "NavalMissionTaskForces ${row.task_force}"
+        let .Some(saved) = save.naval_missions.task_forces.get_view(row.task_force) else {
+            report.difference(label, "present", "absent")
+            continue
+        }
+        if saved.mission == game.values.native.naval_missions.RAIDING.to_i32() { compare_raider(captured, row, save, label, mut report)? }
+        compare_row(row, saved, save.naval_missions, label, mut unsaved, mut report)
+    }
+    compare_convoy_targets(captured, rows, save, mut report)?
+    report.compared("NavalMissionTaskForces", rows.len())
+    if rows.any({ row => row.raiding_targets.is_some() }) {
+        report.limitation("the save serializes target references but not whether each reference resolves in the live registry; target liveness requires the matched native-observation check", "NavalMissionTaskForces.raiding_targets")
+    }
+    if unsaved.negative_convoys != 0 { report.limitation("the game omits every nonpositive convoy count; its exact negative value is not represented by the save", "NavalMissionTaskForces.convoys: ${unsaved.negative_convoys} negative rows") }
+    if unsaved.leaders != 0 {
+        report.limitation(
+            "the fleet save writer writes leader only when its reference differs from the runtime invalid reference, whose value the save does not state; a fleet without a saved leader is not compared",
+            "NavalMissionTaskForces.leader: ${unsaved.leaders} rows"
+        )
+    }
+    report.limitation(
+        "the text save stores no stat-block range or raiding factor, no underway replenishment ratio pair, no task-force modifier accumulator, no headquarters commander character (naval_headquarter lists each entry's own reference), no mission region range; only their counts or presence are compared",
+        "NavalMissionTaskForces range_base, raiding_factor, replenishment, replenishment_limit, local_*, mission_owner (unsaved), headquarters characters, range_fleet, range_begin, range_end"
+    )
+}
+/// What a raider has kept of the convoys it looks for, while it is where it was sent.
+priv fn compare_raider(captured: oracle.Captured, row: record.tables.domains.naval.NavalMissionTaskForceRow, save: content.save.Save, label: str, mut report: oracle.Report) fails { record.Invalid } {
+    let .Some(counter) = save.counter_inputs.task_forces.get_view(row.task_force) else { fail oracle.invalid("raiding grid saved active predicate missing task force") }
+    let own: Option<record.tables.domains.presentation.TaskForceCounterInputRow> = captured.frame.find_by(row.task_force)?
+    let .Some(actual) = own else { fail oracle.invalid("raiding grid recorded active predicate unavailable") }
+    let is_active = actual.is_in_regions != 0
+    report.check({ => "$label.raiding active" }, is_active, counter.is_in_regions ?? false)
+    if !is_active { return }
+    let .Some(grid) = oracle.there(save.naval_missions.raiding_grid) else { fail oracle.invalid(UNBOUND.clone()) }
+    let .Some(fields) = grid.get_view(row.task_force) else { fail oracle.invalid(UNBOUND.clone()) }
+    if row.raiding_spotting is .Some(spotting) { report.check({ => "$label.raiding_spotting" }, spotting, oracle.raw(fields.spotting) ?? 0) } else {
+        report.incomplete("NavalMissionTaskForces", "$label.raiding_spotting: active retained spotting read unavailable")
+    }
+    if row.raiding_region is .Some(area) { report.check({ => "$label.raiding_region" }, area, fields.r#region ?? 0) } else {
+        report.incomplete("NavalMissionTaskForces", "$label.raiding_region: active retained region read unavailable")
+    }
+}
+priv const UNBOUND: str = "retained raiding grid fields were not bound to recorded save keys"
+priv fn compare_row(row: record.tables.domains.naval.NavalMissionTaskForceRow, saved: content.save.naval_missions.TaskForce, pack: content.save.naval_missions.Pack, label: str, mut unsaved: Unsaved, mut report: oracle.Report) {
+    report.check({ => "$label.underway" }, Option.Some(row.underway != 0), saved.underway_replenishment)
+    report.check({ => "$label.fuel" }, row.fuel, oracle.raw(saved.fuel) ?? 0)
+    report.check({ => "$label.fuel_requested" }, row.fuel_requested, oracle.raw(saved.requested) ?? 0)
+    if row.convoys < 0 { unsaved.negative_convoys += 1 }
+    let convoys: Option<i32> = if row.convoys > 0 { .Some(row.convoys) } else { .None }
+    report.check({ => "$label.convoys" }, convoys, saved.convoys)
+    report.check({ => "$label.headquarters entries" }, row.headquarters.len(), saved.headquarters)
+    let leader = pack.fleet_leaders.get_cloned(saved.fleet)
+    if leader is .Some(.Some(own)) { report.check({ => "$label.leader" }, row.leader, own) } else if leader.is_some() { unsaved.leaders += 1 } else { report.difference("$label fleet", "present", "absent") }
+}
+
+/// The kind of convoys that a raider sees is the first one that the target country has any of.
+priv fn compare_convoy_targets(captured: oracle.Captured, rows: [record.tables.domains.naval.NavalMissionTaskForceRow], save: content.save.Save, mut report: oracle.Report) fails { record.Invalid } {
+    if !rows.any({ row => row.raiding_convoy_variant.is_some() }) { return }
+    let countries = captured.countries()?
+    for row in rows {
+        let .Some(variant) = row.raiding_convoy_variant else { continue }
+        let .Some(number) = row.raiding_target_country else { fail oracle.invalid("convoy design has no recorded target country") }
+        let label = "NavalMissionTaskForces ${row.task_force}.raiding_convoy_variant"
+        let tag: Vec<u8> = []
+        if countries.of_number(number) is .Some(country) { tag = country.tag.clone() } else {
+            let reserved: Vec<record.tables.domains.presentation.ReservedCountryNamingRow> = captured.frame.complete()?
+            if reserved.len() != 1 { fail oracle.invalid("convoy target requires one reserved country identity") }
+            tag = reserved[0].tag.clone()
+            if !is_reserved_saved(save, tag) {
+                report.limitation("the target resolves to the reserved country, whose convoy pool has no authenticated country emission in this save; requires matched native observation", label)
+                continue
+            }
+        }
+        let .Some(country) = save.countries.get_view(tag) else { fail oracle.invalid("convoy target country is absent from authenticated save projection") }
+        report.check({ => label.clone() }, variant, first_design(country)?)
+    }
+    report.limitation(
+        "convoy variant stat caches and current task-force stat caches are not serialized; compare these independent raw leaves with a matched native observation",
+        "NavalMissionTaskForces raiding_convoy_surface_detection, raiding_convoy_sub_detection, raiding_convoy_visibility, raiding_convoy_maximum_speed, raiding_source_speed, raiding_source_terrain_class"
+    )
+    report.limitation(
+        "the mission saves target references, while the recorded map operands retain their live resolved selection; saved references cannot certify live registry resolution or the selected target's runtime country/count/invasion operands",
+        "NavalMissionTaskForces raiding_target_country, raiding_target_convoys, raiding_transport_invasion"
+    )
+}
+/// Whether the save has the reserved country under this tag.
+priv fn is_reserved_saved(save: content.save.Save, tag: Vec<u8>) -> bool {
+    let .Some(emissions) = oracle.there(save.country_emissions) else { return false }
+    emissions.any({ emission => emission.identity.actual == .Reserved && emission.identity.tag == tag })
+}
+priv fn first_design(country: content.save.Country) -> u64 fails { record.Invalid } {
+    let .Some(pool) = oracle.there(country.convoy_equipment) else { fail oracle.invalid("convoy target save lacks its equipment pool") }
+    for entry in pool.view_of() { if entry.amount.raw != 0 { return oracle.handle(entry.id_type, entry.id) } }
+    0
+}
+
+/// Every task force of a ledger exists, and the hours of presence add up.
+priv fn compare_ledgers(captured: oracle.Captured, saved: content.save.naval_missions.Pack, mut report: oracle.Report) fails { record.Invalid } {
+    let forces: Vec<record.tables.domains.naval.TaskForceRow> = captured.frame.complete()?
+    // The key is the owner and the region, so no row stands twice.
+    let rows: Vec<record.tables.domains.naval.NavalMissionLedgerRow> = captured.frame.complete()?
+    for row in rows {
+        for id in row.task_forces {
+            report.check({ => "NavalMissionLedgers ${row.owner} region ${row.area} reference ${record.derive.hex(id)}" }, oracle.found(forces.len(), { at => forces[at].id }, id).is_some(), true)
+        }
+    }
+    report.limitation(
+        "the game saves neither ledger membership nor order; the game can register regions outside the accessible list, so TaskForceMissions cannot be used as its oracle",
+        "NavalMissionLedgers.task_forces (reference integrity only)"
+    )
+    let countries: Vec<record.tables.domains.world.CountryRow> = captured.frame.complete()?
+    for row in rows {
+        let own = oracle.found(countries.len(), { at => countries[at].id.to_u64() }, row.owner.to_u64())
+        let .Some(at) = own else { fail oracle.invalid("NavalMissionLedgers owner missing from Countries") }
+        let expected: Option<(i32, i32)> = .None
+        if saved.presence.get_view(countries[at].tag) is .Some(rings) && rings.get_view(row.area) is .Some(ring) { expected = .Some(presence_of(ring.view_of())) }
+        let actual: Option<(i32, i32)> = if row.ring { .Some((row.positive, row.total)) } else { .None }
+        report.check({ => "NavalMissionLedgers ${oracle.text_of(countries[at].tag)} region ${row.area}" }, actual, expected)
+    }
+    report.compared("NavalMissionLedgers", rows.len())
+}
+/// The hours with ships, and all hours that were counted.
+priv fn presence_of(ring: [i32]) -> (i32, i32) {
+    let (present, counted) = (0i32, 0i32)
+    for value in ring[..std.num.min(ring.len(), PRESENCE_HOURS)] {
+        if value > 0 { present += 1 }
+        if value >= 0 { counted += 1 }
+    }
+    (present, counted)
+}
+
+/// The task forces of strike fleets that are no strike force themselves.
+priv fn compare_ranges(captured: oracle.Captured, saved: content.save.naval_missions.Pack, mut report: oracle.Report) fails { record.Invalid } {
+    let rows: Vec<record.tables.domains.naval.NavalMissionTaskForceRow> = captured.frame.complete_in(.NavalDominanceTaskForceRanges)?
+    let forces: Vec<record.tables.domains.naval.TaskForceRow> = captured.frame.complete()?
+    let (fleets, saved_fleets): (std.BTreeSet<u64>, std.BTreeSet<u64>) = (std.BTreeSet.new(), std.BTreeSet.new())
+    for id in registered(captured)?.to_vec_cloned() {
+        let .Some(at) = oracle.found(forces.len(), { at => forces[at].id }, id) else { fail oracle.invalid("dominance range registration lacks an authenticated task force") }
+        if forces[at].mission == KINDS[0] { let _ = fleets.insert(forces[at].fleet) }
+        if saved.task_forces.get_view(id) is .Some(force) { if force.mission == KINDS[0].to_i32() { let _ = saved_fleets.insert(force.fleet) } } else { report.difference("NavalDominanceTaskForceRanges registration $id", "present", "absent") }
+    }
+    let actual: std.BTreeSet<u64> = std.BTreeSet.new()
+    for row in rows { let _ = actual.insert(row.task_force) }
+    let demanded: std.BTreeSet<u64> = std.BTreeSet.new()
+    for force in forces { if fleets.contains(force.fleet) && !is_kind(force.mission) { let _ = demanded.insert(force.id) } }
+    report.check_set("NavalDominanceTaskForceRanges TaskForces demand census", actual, demanded)
+    let written: std.BTreeSet<u64> = std.BTreeSet.new()
+    saved.task_forces.for_each { id, force => if saved_fleets.contains(force.fleet) && !is_own_kind(force.mission) { let _ = written.insert(id) } }
+    report.check_set("NavalDominanceTaskForceRanges saved demand census", actual, written)
+    let unsaved = Unsaved { leaders: 0, negative_convoys: 0 }
+    for row in rows {
+        let label = "NavalDominanceTaskForceRanges ${row.task_force}"
+        if saved.task_forces.get_view(row.task_force) is .Some(force) { compare_row(row, force, saved, label, mut unsaved, mut report) } else { report.difference(label, "present", "absent") }
+    }
+    report.compared("NavalDominanceTaskForceRanges", rows.len())
+    if unsaved.negative_convoys != 0 { report.limitation("the game omits every nonpositive convoy count; its exact negative value is not represented by the save", "NavalDominanceTaskForceRanges.convoys: ${unsaved.negative_convoys} negative rows") }
+    if unsaved.leaders != 0 { report.limitation("the fleet save writer omits its runtime invalid leader reference, whose value the save does not state", "NavalDominanceTaskForceRanges.leader: ${unsaved.leaders} rows") }
+    report.limitation(
+        "the text save omits regional mission registration; demand is checked against the complete recorded ledgers and independently against saved task-force kinds and fleet membership. Registration itself requires matched native observation",
+        "NavalDominanceTaskForceRanges registered strike fleet demand"
+    )
+    report.limitation(
+        "the text save stores no stat-block range or raiding factor, replenishment ratio, local or weather modifier entries, headquarters commander characters, mission owner or mission region range; it stores only the compared headquarters count, fuel pair, underway predicate, positive convoys and fleet leader",
+        "NavalDominanceTaskForceRanges range_base, raiding_factor, replenishment, replenishment_limit, local_*, weather_*, mission_owner, headquarters characters, range_fleet, range_begin, range_end"
+    )
+}
+/// The task forces of all ledgers.
+priv fn registered(captured: oracle.Captured) -> std.BTreeSet<u64> fails { record.Invalid } {
+    let ledgers: Vec<record.tables.domains.naval.NavalMissionLedgerRow> = captured.frame.complete()?
+    let ids: std.BTreeSet<u64> = std.BTreeSet.new()
+    for ledger in ledgers { for id in ledger.task_forces { let _ = ids.insert(id) } }
+    ids
+}
+
+/// What a patrol knows of the ships it has seen.
+priv fn compare_patrols(captured: oracle.Captured, saved: content.save.naval_missions.Pack, mut report: oracle.Report) fails { record.Invalid } {
+    // The key is the task force, so no row stands twice.
+    let rows: Vec<record.tables.domains.naval.NavalPatrolMissionInputRow> = captured.frame.complete()?
+    let demanded = registered(captured)?
+    let actual: std.BTreeSet<u64> = std.BTreeSet.new()
+    for row in rows { let _ = actual.insert(row.task_force) }
+    report.check_set("NavalPatrolMissionInputs distinct actual ledger census", actual, demanded)
+    let forces: Vec<record.tables.domains.naval.TaskForceRow> = captured.frame.complete()?
+    let missions: Vec<record.tables.domains.naval.NavalMissionTaskForceRow> = captured.frame.complete_in(.NavalMissionTaskForces)?
+    for row in rows {
+        let label = "NavalPatrolMissionInputs ${row.task_force}"
+        let .Some(at) = oracle.found(forces.len(), { at => forces[at].id }, row.task_force) else {
+            report.difference("$label TaskForces identity", "present", "absent")
+            continue
+        }
+        let targets: Option<[Option<bool>; 2]> = .None
+        if forces[at].mission == game.values.native.naval_missions.RAIDING && oracle.found(missions.len(), { place => missions[place].task_force }, row.task_force) is .Some(place) { targets = missions[place].raiding_targets }
+        let .Some(fields) = oracle.there(saved.patrol_inputs) else { fail oracle.invalid("patrol mission save fields were not bound to recorded lexical keys") }
+        let .Some(expected) = fields.get_view(row.task_force) else {
+            report.difference("$label saved identity", "present", "absent")
+            continue
+        }
+        let has_convoy = is_after_convoys(targets)
+        let target = compare_target(row, expected, has_convoy, label, mut report)?
+        let is_live = target != 0 && oracle.found(forces.len(), { place => forces[place].id }, target).is_some()
+        report.check({ => "$label.target_live current task-force census" }, row.target_live, Option.Some(if is_live { 1u32 } else { 0u32 }))
+        let _ = read_one(row.surface_detection, label, "surface_detection")?
+        let _ = read_one(row.carrier_detection, label, "carrier_detection")?
+        let _ = read_one(row.submarine_detection, label, "submarine_detection")?
+        let _ = read_one(row.carrier_submarine_detection, label, "carrier_submarine_detection")?
+        if has_convoy { compare_caches(row, saved, label, mut report)? }
+    }
+    report.compared("NavalPatrolMissionInputs", rows.len())
+    report.limitation(
+        "the save has no regional mission registration ledger or its order; the distinct census is checked against recorded actual ledger members, and requires matched native observation for independent membership",
+        "NavalPatrolMissionInputs.task_force census"
+    )
+    report.limitation(
+        "the save retains full target references without registry resolution; liveness is checked against the complete current hourly task-force census, not inferred from save presence",
+        "NavalPatrolMissionInputs.target_live independent saved representation"
+    )
+    report.limitation(
+        "the save stores no current task-force statistic cache; requires matched native observation",
+        "NavalPatrolMissionInputs.surface_detection, carrier_detection, submarine_detection, carrier_submarine_detection, surface_visibility, submarine_visibility, formation_class"
+    )
+    report.limitation(
+        "modifier accumulators, contextual read certificates and source-character joins are not serialized; requires matched native observation",
+        "NavalPatrolMissionInputs.local_detection_known, local_detection, weather_detection_known, weather_detection, leader, headquarters_known, headquarters, mission_owner, targeted_spotting_known, targeted_spotting"
+    )
+}
+/// Whether the first target is alive, or is not and the second one is.
+priv fn is_after_convoys(targets: Option<[Option<bool>; 2]>) -> bool {
+    let .Some(alive) = targets else { return false }
+    alive[0] == .Some(true) || (alive[0] == .Some(false) && alive[1] == .Some(true))
+}
+/// A value that the recorder had to read.
+priv fn read_one<T: std.Clone>(value: Option<T>, label: str, field: str) -> T fails { record.Invalid } {
+    let .Some(read) = value else { fail oracle.invalid("$label.$field: demanded native read unavailable") }
+    read.clone()
+}
+priv fn compare_target(row: record.tables.domains.naval.NavalPatrolMissionInputRow, saved: content.save.naval_missions.patrol_inputs.PatrolMissionFields, has_convoy: bool, label: str, mut report: oracle.Report) -> u64 fails { record.Invalid } {
+    let target = read_one(row.target, label, "target")?
+    report.check({ => "$label.target" }, target, saved.target ?? 0)
+    let live = read_one(row.target_live, label, "target_live")?
+    if target == 0 { report.check({ => "$label.null target liveness" }, live, 0) }
+    if target != 0 || has_convoy {
+        report.check({ => "$label.progress" }, read_one(row.progress, label, "progress")?, oracle.raw(saved.progress) ?? 0)
+        report.check({ => "$label.chance" }, read_one(row.chance, label, "chance")?, oracle.raw(saved.chance) ?? 0)
+    }
+    target
+}
+priv fn compare_caches(row: record.tables.domains.naval.NavalPatrolMissionInputRow, saved: content.save.naval_missions.Pack, label: str, mut report: oracle.Report) fails { record.Invalid } {
+    let _ = read_one(row.surface_visibility, label, "surface_visibility")?
+    let _ = read_one(row.submarine_visibility, label, "submarine_visibility")?
+    let _ = read_one(row.formation_class, label, "formation_class")?
+    let missing = "$label: retained spotting cache save fields unavailable"
+    let .Some(caches) = oracle.there(saved.spotting_caches) else { fail oracle.invalid(missing) }
+    let .Some(cached) = caches.get_view(row.task_force) else { fail oracle.invalid(missing) }
+    compare_cache(row.radar_cache, oracle.raw(cached[0]), label, "radar_cache", mut report)?
+    compare_cache(row.air_cache, oracle.raw(cached[1]), label, "air_cache", mut report)?
+}
+/// The game leaves out what is not above zero.
+priv fn compare_cache(actual: Option<i64>, saved: Option<i64>, label: str, field: str, mut report: oracle.Report) fails { record.Invalid } {
+    let value = read_one(actual, label, field)?
+    let written: Option<i64> = if value > 0 { .Some(value) } else { .None }
+    report.check({ => "$label.$field positive serializer projection" }, written, saved)
+    if value <= 0 { report.limitation("the mission writer omits every nonpositive cached value; exact nonpositive values require matched native observation", "$label.$field") }
+}

@@ -61,6 +61,11 @@ pub fn Asked.read(asked: Asked, recording: record.file.Recording, line: record.h
     fail Failed { why: "run ${at.run} does not answer for hour ${at.hour}" }
 }
 
+pub fn Asked.read_again(asked: Asked, recording: record.file.Recording, line: record.hour.Line, kept: record.hour.Kept, at: record.file.RunHour, mut planes: Vec<record.hour.Planes>) needs { record.file.Reading, std.tasks.Tasks } fails { Failed } {
+    if line.place(at.hour) is .At(found) && found.run == at.run { return record.hour.read_again(recording, kept, asked.columns, at, mut planes) }
+    fail Failed { why: "run ${at.run} does not answer for hour ${at.hour}" }
+}
+
 /// How far a table can be believed, as the Rust side numbers it. Its reader says for a table that it cannot give at all only that.
 priv fn number_of(standing: record.hour.Standing) -> u64 {
     match standing {

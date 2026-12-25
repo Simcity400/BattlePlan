@@ -1,0 +1,248 @@
+/// The books of the past as they stand in the save: which groups have one, their months, and the battles that they refer to.
+namespace oracle.rest.combat_log
+
+/// Two sides of one table, each entry with its name and its value as a text. The report has them in the order of their names, so "ordinal
+/// 10" comes before "ordinal 2".
+priv struct Sides { table: str, actual: std.BTreeMap<str, str>, expected: std.BTreeMap<str, str> }
+priv fn Sides.of(table: str) -> Sides { Sides { table: table.clone(), actual: std.BTreeMap.new(), expected: std.BTreeMap.new() } }
+priv fn put(mut map: std.BTreeMap<str, str>, move key: str, move value: str) fails { record.Invalid } {
+    if map.contains(key) { fail oracle.invalid("duplicate retained combat log identity") }
+    map.insert(key, value)
+}
+priv fn Sides.finish(mut sides: Sides, mut report: oracle.Report) {
+    let count = sides.expected.len()
+    sides.expected.for_each { key, value =>
+        let known = sides.actual.remove(key)
+        if known != .Some(value.clone()) { report.difference("${sides.table}.$key", known, value) }
+    }
+    sides.actual.for_each { key, value => report.difference("${sides.table}.$key", value, "absent") }
+    report.compared(sides.table, count)
+}
+priv fn yes_if(is_set: bool) -> Option<bool> { if is_set { .Some(true) } else { .None } }
+
+/// A group of orders as the names have it.
+priv fn group_name(country: u32, group: u32, countries: oracle.Countries) -> str fails { record.Invalid } { "${oracle.shown(countries.required_tag(country)?)} group $group" }
+fn compare_retained(captured: oracle.Captured, saved: content.save.combat_log.Pack, mut report: oracle.Report) fails { record.Invalid } {
+    let countries = captured.required_countries()?
+    compare_groups(captured, saved, countries, mut report)?
+    let months: Vec<record.tables.domains.economy.CombatLogMonthRow> = captured.frame.complete()?
+    compare_months(months, saved, countries, mut report)?
+    compare_manpower(captured, saved, countries, mut report)?
+    compare_templates(captured, saved, countries, mut report)?
+    compare_references(captured, saved, countries, mut report)?
+    compare_enemy(captured, months, saved, countries, mut report)?
+    compare_battles(captured, saved.battles, mut report)?
+    compare_battle_sides(captured, saved.battles, countries, mut report)?
+}
+
+priv fn compare_groups(captured: oracle.Captured, saved: content.save.combat_log.Pack, countries: oracle.Countries, mut report: oracle.Report) fails { record.Invalid } {
+    let rows: Vec<record.tables.domains.economy.CombatLogGroupRow> = captured.frame.complete()?
+    let owners = Sides.of("CombatLogCountries")
+    for row in rows { owners.actual.insert(oracle.shown(countries.required_tag(row.country)?), "()") }
+    for country in saved.countries { put(mut owners.expected, oracle.text_of(country.tag), "()")? }
+    owners.finish(mut report)
+    let groups = Sides.of("CombatLogGroups")
+    for row in rows { put(mut groups.actual, "${oracle.shown(countries.required_tag(row.country)?)} group ${row.group}", "(${row.ordinal},)")? }
+    for country in saved.countries { for ordinal in 0..country.groups.len() { put(mut groups.expected, "${oracle.text_of(country.tag)} group ${country.groups[ordinal].group}", "($ordinal,)")? } }
+    groups.finish(mut report)
+}
+
+/// The kinds of months: the reasons of losses, what was won back, and what the enemy lost.
+priv const ENEMY: u8 = 5
+priv fn compare_months(rows: [record.tables.domains.economy.CombatLogMonthRow], saved: content.save.combat_log.Pack, countries: oracle.Countries, mut report: oracle.Report) fails { record.Invalid } {
+    let sides = Sides.of("CombatLogMonths")
+    for row in rows { put(mut sides.actual, "${group_name(row.country, row.group, countries)?} kind ${row.kind} ordinal ${row.ordinal}", "(${row.reason}, ${row.date}, Some(${row.allow_zero}))")? }
+    for country in saved.countries {
+        for group in country.groups {
+            let name = "${oracle.text_of(country.tag)} group ${group.group >> 32}"
+            let ordinals: [u32; 6] = [0, 0, 0, 0, 0, 0]
+            for month in group.losses {
+                if month.reason < 0 || month.reason > ENEMY.to_i32() { fail oracle.invalid("saved combat log reason unsupported") }
+                put_month(mut sides.expected, name, month.reason.to_u64(), month, mut ordinals)?
+            }
+            for month in group.recovered { put_month(mut sides.expected, name, RECOVERED.to_u64(), month, mut ordinals)? }
+            for month in group.enemy { put_month(mut sides.expected, name, ENEMY.to_u64(), month, mut ordinals)? }
+        }
+    }
+    sides.finish(mut report)
+}
+priv fn put_month(mut expected: std.BTreeMap<str, str>, name: str, kind: u64, month: content.save.combat_log.Month, mut ordinals: [u32; 6]) fails { record.Invalid } {
+    put(mut expected, "$name kind $kind ordinal ${ordinals[kind]}", "(${month.reason}, ${month.date}, ${oracle.debugged(month.pool.allow_zero_entries)})")?
+    ordinals[kind] += 1
+}
+priv fn compare_manpower(captured: oracle.Captured, saved: content.save.combat_log.Pack, countries: oracle.Countries, mut report: oracle.Report) fails { record.Invalid } {
+    let sides = Sides.of("CombatLogManpower")
+    let rows: Vec<record.tables.domains.economy.CombatLogManpowerRow> = captured.frame.complete()?
+    for row in rows { put(mut sides.actual, "${group_name(row.country, row.group, countries)?} ordinal ${row.ordinal}", "(${row.reason}, ${row.date}, [${row.losses_0}, ${row.losses_1}, ${row.losses_2}])")? }
+    for country in saved.countries {
+        for group in country.groups {
+            for ordinal in 0..group.manpower.len() {
+                let month = group.manpower[ordinal]
+                put(mut sides.expected, "${oracle.text_of(country.tag)} group ${group.group >> 32} ordinal $ordinal", "(${month.reason}, ${month.date}, ${oracle.debugged(month.losses)})")?
+            }
+        }
+    }
+    sides.finish(mut report)
+}
+priv fn compare_templates(captured: oracle.Captured, saved: content.save.combat_log.Pack, countries: oracle.Countries, mut report: oracle.Report) fails { record.Invalid } {
+    let sides = Sides.of("CombatLogTemplates")
+    let rows: Vec<record.tables.domains.economy.CombatLogTemplateRow> = captured.frame.complete()?
+    for row in rows { put(mut sides.actual, "${group_name(row.country, row.group, countries)?} ordinal ${row.ordinal}", "(${row.template}, ${row.date}, ${row.wins}, ${row.total})")? }
+    for country in saved.countries {
+        for group in country.groups {
+            for ordinal in 0..group.templates.len() {
+                let month = group.templates[ordinal]
+                put(mut sides.expected, "${oracle.text_of(country.tag)} group ${group.group >> 32} ordinal $ordinal", "(${month.template}, ${month.date}, ${month.wins}, ${month.total})")?
+            }
+        }
+    }
+    sides.finish(mut report)
+}
+priv fn compare_references(captured: oracle.Captured, saved: content.save.combat_log.Pack, countries: oracle.Countries, mut report: oracle.Report) fails { record.Invalid } {
+    let sides = Sides.of("CombatLogReferences")
+    let rows: Vec<record.tables.domains.economy.CombatLogReferenceRow> = captured.frame.complete()?
+    for row in rows { put(mut sides.actual, "${group_name(row.country, row.group, countries)?} ordinal ${row.ordinal}", "(${row.battle}, ${row.attacker})")? }
+    for country in saved.countries {
+        for group in country.groups {
+            for ordinal in 0..group.battles.len() { put(mut sides.expected, "${oracle.text_of(country.tag)} group ${group.group >> 32} ordinal $ordinal", "(${group.battles[ordinal].id}, ${group.battles[ordinal].attacker})")? }
+        }
+    }
+    sides.finish(mut report)
+}
+
+/// A pool as a text: whether it keeps amounts of nothing, and its amounts.
+priv fn pool_text(allows_zero: Option<bool>, amounts: [(u64, i64)]) -> str { "(${oracle.debugged(allows_zero)}, ${oracle.debugged(amounts)})" }
+priv fn saved_pool(pool: content.save.production.Pool) -> str {
+    let amounts: Vec<(u64, i64)> = [(entry.variant, entry.amount.raw) for entry in pool.equipment]
+    pool_text(pool.allow_zero_entries, amounts)
+}
+/// What each month's enemy lost. The rows of a month stand together, because the table rises by its keys.
+priv fn compare_enemy(captured: oracle.Captured, months: [record.tables.domains.economy.CombatLogMonthRow], saved: content.save.combat_log.Pack, countries: oracle.Countries, mut report: oracle.Report) fails { record.Invalid } {
+    let rows: Vec<record.tables.domains.economy.CombatLogEnemyEquipmentRow> = captured.frame.complete()?
+    let left: std.BTreeMap<(u32, u32, u32), Vec<u64>> = std.BTreeMap.new()
+    for at in 0..rows.len() {
+        let key = (rows[at].country, rows[at].group, rows[at].month)
+        let own = left.remove(key) ?? []
+        own.push(at)
+        left.insert(key, own)
+    }
+    let sides = Sides.of("CombatLogEnemyEquipment")
+    for month in months {
+        if month.kind != ENEMY { continue }
+        let own = left.remove((month.country, month.group, month.ordinal)) ?? []
+        let amounts: Vec<(u64, i64)> = []
+        for ordinal in 0..own.len() {
+            let row = rows[own[ordinal]]
+            if row.ordinal.to_u64() != ordinal { fail oracle.invalid("combat log enemy equipment ordinal gap") }
+            if month.allow_zero || row.amount_raw != 0 { amounts.push((row.variant, row.amount_raw)) }
+        }
+        put(mut sides.actual, "${group_name(month.country, month.group, countries)?} month ${month.ordinal}", pool_text(.Some(month.allow_zero), amounts))?
+    }
+    if left.len() != 0 { fail oracle.invalid("combat log enemy amount lacks month membership") }
+    for country in saved.countries {
+        for group in country.groups { for ordinal in 0..group.enemy.len() { put(mut sides.expected, "${oracle.text_of(country.tag)} group ${group.group >> 32} month $ordinal", saved_pool(group.enemy[ordinal].pool))? } }
+    }
+    sides.finish(mut report)
+}
+
+priv fn compare_battles(captured: oracle.Captured, saved: [content.save.combat_log.Battle], mut report: oracle.Report) fails { record.Invalid } {
+    let sides = Sides.of("CombatLogBattles")
+    let rows: Vec<record.tables.domains.economy.CombatLogBattleRow> = captured.frame.complete()?
+    for row in rows {
+        let province: Option<u32> = if row.province != 0 { .Some(row.province) } else { .None }
+        put(mut sides.actual, "battle ${row.id}", battle_text(row.reference_count, row.date, province, [yes_if(row.flags[0] != 0), yes_if(row.flags[1] != 0), yes_if(row.flags[2] != 0)], row.flags[3] != 0))?
+    }
+    for battle in saved { put(mut sides.expected, "battle ${battle.id}", battle_text(battle.ref_count, battle.date, battle.province, [battle.defensive_victory, battle.snow, battle.overrun], battle.player_is_attacker))? }
+    sides.finish(mut report)
+}
+/// `flags`: a victory of the defender, snow, and whether somebody was overrun.
+priv fn battle_text(references: i32, date: i32, province: Option<u32>, flags: [Option<bool>; 3], is_player_attacker: bool) -> str {
+    "($references, $date, ${oracle.debugged(province)}, ${oracle.debugged(flags[0])}, ${oracle.debugged(flags[1])}, ${oracle.debugged(flags[2])}, $is_player_attacker)"
+}
+priv fn side_of(battle: content.save.combat_log.Battle, side: u64) -> view content.save.combat_log.BattleSide from { battle } { if side == 0 { battle.attacker } else { battle.defender } }
+
+priv fn compare_battle_sides(captured: oracle.Captured, saved: [content.save.combat_log.Battle], countries: oracle.Countries, mut report: oracle.Report) fails { record.Invalid } {
+    let rows: Vec<record.tables.domains.economy.CombatLogBattleSideRow> = captured.frame.complete()?
+    let equipment: Vec<record.tables.domains.economy.CombatLogBattleEquipmentRow> = captured.frame.complete()?
+    let modifiers: Vec<record.tables.domains.economy.CombatLogBattleModifierRow> = captured.frame.complete()?
+    let involved: Vec<record.tables.domains.economy.CombatLogBattleCountryRow> = captured.frame.complete()?
+    let sides = Sides.of("CombatLogBattleSides")
+    for row in rows {
+        if row.side > 1 { fail oracle.invalid("combat log battle side unsupported") }
+        let men: Option<i32> = if row.manpower > 0 { .Some(row.manpower) } else { .None }
+        let factor: Option<i64> = if row.air_factor_raw > 0 { .Some(row.air_factor_raw) } else { .None }
+        let leader: Option<u64> = if row.leader != 0 { .Some(row.leader) } else { .None }
+        put(mut sides.actual, "battle ${row.battle} side ${row.side}", oracle.debugged((men, factor, leader)))?
+    }
+    for battle in saved {
+        for side in 0..2u64 {
+            let own = side_of(battle, side)
+            put(mut sides.expected, "battle ${battle.id} side $side", oracle.debugged((own.manpower, oracle.raw(own.air_factor), own.leader)))?
+        }
+    }
+    sides.finish(mut report)
+    compare_battle_pools(rows, equipment, saved, mut report)?
+    let hours = Sides.of("CombatLogBattleModifiers")
+    for row in modifiers { put(mut hours.actual, "battle ${row.battle} side ${row.side} ordinal ${row.ordinal}", "(${row.modifier}, ${row.hours})")? }
+    let tags = Sides.of("CombatLogBattleCountries")
+    for battle in saved { for side in 0..2u64 { put_lists(mut hours.expected, mut tags.expected, "battle ${battle.id} side $side", side_of(battle, side))? } }
+    hours.finish(mut report)
+    for row in involved { put(mut tags.actual, "battle ${row.battle} side ${row.side} ordinal ${row.ordinal}", oracle.debugged(countries.required_tag(row.country)?.view_of()))? }
+    tags.finish(mut report)
+}
+priv fn put_lists(mut hours: std.BTreeMap<str, str>, mut tags: std.BTreeMap<str, str>, name: str, side: content.save.combat_log.BattleSide) fails { record.Invalid } {
+    for ordinal in 0..side.modifiers.len() { put(mut hours, "$name ordinal $ordinal", oracle.debugged(side.modifiers[ordinal]))? }
+    for ordinal in 0..side.tags.len() { put(mut tags, "$name ordinal $ordinal", oracle.debugged(side.tags[ordinal]))? }
+}
+/// The equipment that a side lost, lost to the enemy and won back: three pools.
+priv fn compare_battle_pools(rows: [record.tables.domains.economy.CombatLogBattleSideRow], equipment: [record.tables.domains.economy.CombatLogBattleEquipmentRow], saved: [content.save.combat_log.Battle], mut report: oracle.Report) fails { record.Invalid } {
+    let sides = Sides.of("CombatLogBattleEquipment")
+    let left: std.BTreeMap<(u32, u8, u8), Vec<u64>> = std.BTreeMap.new()
+    for at in 0..equipment.len() {
+        let key = (equipment[at].battle, equipment[at].side, equipment[at].kind)
+        let own = left.remove(key) ?? []
+        own.push(at)
+        left.insert(key, own)
+    }
+    for row in rows {
+        for kind in 0..3u8 {
+            let (exists, allows_zero) = ((row.pool_flags >> (kind * 2)) & 1 != 0, (row.pool_flags >> (kind * 2 + 1)) & 1 != 0)
+            let own = left.remove((row.battle, row.side, kind)) ?? []
+            if !exists && !own.is_empty() { fail oracle.invalid("omitted battle pool has amount rows") }
+            let amounts: Vec<(u64, i64)> = []
+            for ordinal in 0..own.len() {
+                let entry = equipment[own[ordinal]]
+                if entry.ordinal.to_u64() != ordinal { fail oracle.invalid("battle equipment ordinal gap") }
+                if allows_zero || entry.amount_raw != 0 { amounts.push((entry.variant, entry.amount_raw)) }
+            }
+            put(mut sides.actual, "battle ${row.battle} side ${row.side} pool $kind", if exists { "Some(${pool_text(.Some(allows_zero), amounts)})" } else { "None" })?
+        }
+    }
+    for battle in saved {
+        for side in 0..2u64 {
+            let own = side_of(battle, side)
+            for kind in 0..3u64 {
+                let pool = if kind == 0 { oracle.there(own.equipment) } else if kind == 1 { oracle.there(own.captured_by_enemy) } else { oracle.there(own.recovered) }
+                put(mut sides.expected, "battle ${battle.id} side $side pool $kind", if pool is .Some(known) { "Some(${saved_pool(known)})" } else { "None" })?
+            }
+        }
+    }
+    if left.len() != 0 { fail oracle.invalid("battle equipment has no side or pool") }
+    sides.finish(mut report)
+}
+
+test "entries are held against each other by their names" {
+    let sides = Sides.of("X")
+    put(mut sides.actual, "a", "(1, 2)")?
+    put(mut sides.actual, "c", "(5,)")?
+    put(mut sides.expected, "a", "(1, 3)")?
+    put(mut sides.expected, "b", "()")?
+    assert (try put(mut sides.expected, "b", "()")) is .Err(twice) && twice.why == "duplicate retained combat log identity"
+    let report = oracle.Report.new(.None)
+    sides.finish(mut report)
+    assert report.differences == ["X.a: replay Some(\"(1, 2)\"), save \"(1, 3)\"", "X.b: replay None, save \"()\"", "X.c: replay \"(5,)\", save \"absent\""]
+}
+test "values are written as rust writes them" {
+    assert battle_text(1, 2, .Some(3), [.None, .Some(true), .None], false) == "(1, 2, Some(3), None, Some(true), None, false)"
+    assert pool_text(.Some(false), [(7, -5)]) == "(Some(false), [(7, -5)])"
+}

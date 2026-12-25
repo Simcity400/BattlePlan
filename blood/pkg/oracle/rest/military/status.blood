@@ -1,0 +1,390 @@
+/// How divisions stand: their experience, order and supply, what they wear, and their names.
+namespace oracle.rest.military
+
+/// The bits that `DivisionStatus.move_flags` can have.
+priv const KNOWN_FLAGS: u8 = record.tables.domains.land.DivisionStatusRow.MOVE_EXILED | record.tables.domains.land.DivisionStatusRow.MOVE_CAN_EXFILTRATE_FROM_COAST | record.tables.domains.land.DivisionStatusRow.MOVE_NONCORE_SUPPLY_BYPASS | record.tables.domains.land.DivisionStatusRow.MOVE_NONCORE_AIR | record.tables.domains.land.DivisionStatusRow.MOVE_LOW_ORGANISATION | record.tables.domains.land.DivisionStatusRow.MOVE_ORGANISATION_REFUSED | record.tables.domains.land.DivisionStatusRow.MOVE_NONCORE_AIR_REFUSED
+
+/// What the content says of divisions, or why it doesn't.
+priv struct Rules {
+    /// From which share on a category of camouflage shows.
+    show_at: Result<i64, str>
+    /// How many hours a division lasts without supply.
+    grace: Result<i32, str>
+}
+priv fn Rules.of(defines: Result<content.defines_values.Defines, str>) -> Rules {
+    match defines {
+        .Ok(own) => Rules { show_at: oracle.content_read(try own.fixed5("NGraphics", "ACCLIMATIZATION_CAMO_SHOW_AT")), grace: oracle.content_read(try own.int32("NMilitary", "SUPPLY_GRACE")) }
+        .Err(why) => Rules { show_at: .Err(why.clone()), grace: .Err(why.clone()) }
+    }
+}
+/// The hours of supply, if they are known.
+priv fn Rules.hours(rules: Rules) -> Option<i32> { if rules.grace is .Ok(hours) { .Some(hours) } else { .None } }
+
+fn compare_statuses(captured: oracle.Captured, save: content.save.Save, kept: Kept, defines: Result<content.defines_values.Defines, str>, mut report: oracle.Report) fails { record.Invalid } {
+    let tokens = captured.required_tokens("lexical tokens")?
+    let rows: Vec<record.tables.domains.land.DivisionStatusRow> = captured.frame.complete()?
+    compare_history(captured, save, tokens, mut report)?
+    let members = oracle.rest.combat_details.MemberTemplates.of(rows)
+    let templates = oracle.rest.combat_details.NameTemplates.of(captured, members, report)?
+    let rules = Rules.of(defines)
+    let ordinals: std.BTreeMap<u64, u32> = std.BTreeMap.new()
+    save.counter_inputs.division_orders.for_each { _, units => for at in 0..units.len() { ordinals.insert(units[at], at.to_u32()) } }
+    let is_carried = is_experience_carried(captured.frame.hour, report)
+    let carried: u64 = 0
+    for row in rows {
+        if row.division == 0 { fail oracle.invalid("null or duplicate status division") }
+        let label = "division status ${row.division}"
+        report.scalar_checks += 1
+        // The only bit that no flag has is the highest.
+        if row.move_flags & ~KNOWN_FLAGS != 0 { report.difference("$label.move_flags", "undefined bits 0x80", "only the defined movement flags") }
+        check_combat_movement(row, kept, mut report)
+        let .Some(saved) = save.divisions.get_view(row.division) else {
+            report.difference(label, "present", "absent")
+            continue
+        }
+        compare_past(label, row, saved.presentation, mut report)
+        if compare_experience(label, row, saved.presentation, is_carried, mut report) { carried += 1 }
+        compare_organisation(label, row, saved, kept, mut report)
+        compare_ordinal(label, row, ordinals.get_cloned(row.division), mut report)
+        compare_entrenchment(label, "entrenchment", row.entrenchment, oracle.raw(saved.presentation.dig_in), mut report)
+        compare_entrenchment(label, "entrenchment_cap", row.entrenchment_cap, oracle.raw(saved.presentation.dig_in_cap), mut report)
+        compare_camouflage(label, row, saved.presentation.acclimatization, tokens, rules.show_at, mut report)
+        compare_grace(label, row, saved.presentation, rules, mut report)
+        compare_supply(label, row, saved.presentation, mut report)
+        if oracle.read_of(row.naming) is .Some(read) {
+            if oracle.there(read) is .Some(naming) { oracle.rest.combat_details.compare_naming(label, naming, members.template(row.division), saved, templates, save, mut report) } else {
+                report.limitation("division naming operands unreadable at capture", "DivisionStatus.naming ${row.division}")
+            }
+        } else { let _ = report.recorded(row.naming, "DivisionStatus.naming", { => "$label naming" }) }
+        if row.invalid_orders != 0 && report.recorded_copy(row.invalid_orders_reason, "DivisionStatus.invalid_orders_reason", { => "$label invalid-order reason" }) is .Some(reason) && reason.is_none() {
+            report.limitation("demanded invalid-order reason unreadable at capture", "DivisionStatus.invalid_orders_reason ${row.division}")
+        }
+    }
+    save.divisions.for_each { id, _ => if division_at(rows.len(), { at => rows[at].division }, id).is_none() { report.difference("division status $id", "absent", "present") } }
+    report.compared("DivisionStatus", rows.len())
+    if carried != 0 { report.limitation("may hold a carried value outside the scheduled daily refresh or a full refresh", "DivisionStatus.experience: $carried rows without a fresh save comparison") }
+    note_statuses(rows.len(), mut report)
+}
+/// Whether the experience can be of an earlier hour: it is read once a day. This goes when the recorder follows every change of it (K5).
+priv fn is_experience_carried(hour: i32, report: oracle.Report) -> bool {
+    let daily: record.tables.Cadence = .Daily(record.tables.DIVISION_STATUS_DAILY_HOUR)
+    report.read_hours.is_some() && !report.full_refresh() && !daily.is_refresh(hour)
+}
+priv fn note_statuses(count: u64, mut report: oracle.Report) {
+    report.limitation("The exact movement organisation pair compares its current value with the saved organisation. The effective maximum is an unsaved stat-block result; its rounded value is checked against the separately recorded display maximum", "DivisionStatus.movement_organisation maximum: runtime operand")
+    report.limitation("invalid_orders_reason is the raw signed reason word selected after the counter's first invalid-order gate. Neither the unit writer nor the army writer serializes it; a separate same-width saved field is a different operand. A fresh save cannot certify this tooltip reason; matched counter hovers remain necessary", "DivisionStatus.invalid_orders_reason")
+    report.limitation("border_combat_stats copies defense/soft/hard attack from the army stat cache for the exact active-state army union. The army writer does not save that cache; membership/location and saved HP/organisation checks do not certify these values", "DivisionStatus.border_combat_stats")
+    report.limitation("the supply consumer save writer saves only positive disruption; omission certifies only the nonpositive branch. The asked/received, state/air-drop receipts, demand pairs and origin rows of the supply footer are unsaved runtime caches, stored at the footer's display step. Their displayed amounts and aggregation still require matched native hovers", "DivisionStatus.supply runtime operands")
+    report.limitation("effective maximum HP/organisation, the strength factor, counter supply input, attrition threshold/input/icon, actual exercising and order-membership predicates are derived or unsaved; entrenchment, its cap and camouflage (or an older recording's acclimatization) compare to save fields. Omitted entrenchment values prove nonpositive, not exactly zero. Source code and double reads do not replace live counter reference pairs", "DivisionStatus unverified fields")
+    report.limitation("model_number is the stored army model number, which the army writer does not serialize; active-stat updates rewrite it once a day per division and on template change, deploy and unit creation, so it has no save counterpart and needs a matched-hour screenshot of the drawn model suffix", "DivisionStatus.model_number")
+    report.limitation("camouflage is what the game takes from the division with the live NGraphics.ACCLIMATIZATION_CAMO_SHOW_AT; it compares with the same decision over the saved acclimatization block and the content's define. The army writer omits that block unless an entry weighs above zero, when no category can show, and the game skips zero weights, which never win. The saved block cannot show a null winning category pointer. A division whose camouflage was unreadable that hour is not compared. An older recording's acclimatization compares entry by entry instead: only the omission without a positive weight, nonzero entries in order and the maximum", "DivisionStatus.camouflage")
+    report.limitation("supply_ratio is the raw fixed5 supply operand: the counter ignores it during naval transfer and applies presentation thresholds/visibility/stack selection. has_order is the order-membership predicate, false for ungrouped units", "DivisionStatus consumer contract")
+    report.limitation("DivisionStatus.move_flags combines exile truth with can_exfiltrate_from_coast, the live stat block's AND over the template's subunits, the noncore-supply bypass byte's truth, whether the air-supply word is positive or unreadable (availability is local to reached noncore movement), and the conditional exact organisation branch and its refusal. The army save writer delegates to the unit save writer, which saves exile only as zero/nonzero truth; DivisionMovement.selected compares that current byte's truth. A bit outside the defined flags is a difference. The raw nonzero magnitude, the coast-exfiltration cache, the noncore-supply bypass and the air-supply sign remain unverified", "DivisionStatus.move_flags: $count rows decoded, combined flags not certified")
+    report.limitation("combat_movement is the movement word of the first land or border-war combat in the division's combat list whose attacker side holds it, a runtime combat value the save omits, recorded for a division in combat and not withdrawing; its branch is checked against DivisionMovement's combat count and withdrawal byte. A division in combat whose first matching combat is naval, or with no matching combat side, records none, which the game takes as a zero starting term; whether a combat matches is not certified. Compare the word against paused memory at the sampled hour", "DivisionStatus.combat_movement runtime operand")
+    report.limitation("attack_stats and movement_stats are the live division stat block's attack and movement operands (the terrain adjusters' attack and movement, the night, fort, river and snow attack terms, the fort, river and snow adjusters' movement, the fuel rate and anti-air words), which the active-stat update rewrites and the division writer does not save; weather_factor is the movement-availability calculation over the acclimatization block and the active climate category, which the save omits. Neither has a save counterpart: the attack_witness diagnostic with `battleplan-cli dev derived` compares the derived attack operands with native ones. The selected army's attack inputs the save omits likewise: OrdersGroupCounterInputs.commander_attack and commander_movement (the leader's rebuilt trait adjusters), CountryCounterInputs.attack_modifiers (accumulator entries), Provinces.fort_bunker (the state's country-specific modifier) and WeatherRegions.combat (the region weather modifier's entries)", "DivisionStatus.attack_stats, movement_stats and the attack-list inputs")
+    report.limitation("the commanders' retreat bans are the cached leader modifier block the unit-leader modifier lookup selects (cannot_retreat_while_defending/attacking); the save serializes the leaders' traits, not that block, so the sliced daily DivisionRetreatBans rows are not compared", "DivisionRetreatBans")
+}
+
+/// A word from the combat that the division is in belongs only to one that fights and doesn't withdraw.
+priv fn check_combat_movement(row: record.tables.domains.land.DivisionStatusRow, kept: Kept, mut report: oracle.Report) {
+    let label = "division status ${row.division}.combat_movement"
+    let .Some(read) = report.recorded_copy(row.combat_movement, "DivisionStatus.combat_movement", { => label.clone() }) else { return }
+    let .Some(entry) = read else {
+        report.limitation("the combat movement word was unreadable at capture", "DivisionStatus.combat_movement ${row.division}")
+        return
+    }
+    if entry.is_none() { return }
+    let movements = kept.movements() catch { _ => {
+        report.limitation("DivisionMovement is unavailable, so a recorded combat movement word's combat and withdrawal branch is not checked", label)
+        return
+    } }
+    let place = division_at(movements.len(), { at => movements[at].division }, row.division)
+    let .Some(at) = place else {
+        report.scalar_checks += 1
+        report.difference(label, "a combat movement word", "no DivisionMovement row")
+        return
+    }
+    if movements[at].combat_count == 0 {
+        report.scalar_checks += 1
+        report.difference(label, "a combat movement word", "a division outside combat")
+        return
+    }
+    let withdrawal: Option<u8> = if movements[at].withdrawal is .Value(known) { known } else { .None }
+    let .Some(word) = withdrawal else {
+        report.limitation("the division's withdrawal byte is refused or not recorded, so a recorded combat movement word's withdrawal branch is not checked", label)
+        return
+    }
+    report.scalar_checks += 1
+    if word != 0 { report.difference(label, "a combat movement word", "a withdrawing division (withdrawal $word)") }
+}
+
+/// The experience of its officer, its losses so far, and the template it is changing to.
+priv fn compare_past(label: str, row: record.tables.domains.land.DivisionStatusRow, saved: content.save.units.DivisionPresentation, mut report: oracle.Report) {
+    let officer = row.known_officer_experience()
+    let casualties = row.casualties_taken()
+    let wanted = "available saved value (including omitted nonpositive values)"
+    if officer.is_none() { report.difference("$label.officer_experience", "unavailable", wanted) }
+    if casualties.is_none() { report.difference("$label.casualties_taken (saved killed)", "unavailable", wanted) }
+    if oracle.raw(saved.officer_experience) is .Some(expected) { report.scalar(label, "officer_experience", officer, .Some(expected)) } else if officer is .Some(actual) && actual > 0 {
+        report.difference("$label.officer_experience", actual, "omitted nonpositive saved XP")
+    }
+    if saved.career_counter is .Some(expected) { if casualties != .Some(expected) { report.difference("$label.casualties_taken (saved killed)", oracle.debugged(casualties), expected) } } else if casualties is .Some(actual) && actual > 0 {
+        report.difference("$label.casualties_taken (saved killed)", actual, "omitted nonpositive saved counter")
+    }
+    if report.recorded_copy(row.pending_template, "DivisionStatus.pending_template", { => "$label.pending_template" }) is .Some(read) {
+        if read is .Some(value) {
+            let pending: Option<u64> = if value != 0 { .Some(value) } else { .None }
+            report.equal({ => "$label.pending_template" }, pending, saved.pending_template)
+        } else { report.difference("$label.pending_template", "unavailable captured transition", "complete saved transition") }
+    }
+}
+/// Answers whether the experience was left out because it can be of an earlier hour.
+priv fn compare_experience(label: str, row: record.tables.domains.land.DivisionStatusRow, saved: content.save.units.DivisionPresentation, is_carried: bool, mut report: oracle.Report) -> bool {
+    let .Some(read) = report.recorded_copy(row.experience, "DivisionStatus.experience", { => "$label.experience" }) else { return false }
+    let .Some(value) = read else {
+        report.difference("$label.experience", "unavailable captured experience", "complete saved experience")
+        return false
+    }
+    if is_carried && saved.experience.is_some() { return true }
+    report.scalar(label, "experience", .Some(value), oracle.raw(saved.experience))
+    false
+}
+/// Only a division that is slowed by its lack of order has this pair.
+priv fn compare_organisation(label: str, row: record.tables.domains.land.DivisionStatusRow, saved: content.save.units.Division, kept: Kept, mut report: oracle.Report) {
+    let current = report.recorded_copy(row.organisation_exact, "DivisionStatus.organisation_exact", { => label.clone() })
+    let maximum = report.recorded_copy(row.maximum_organisation_exact, "DivisionStatus.maximum_organisation_exact", { => label.clone() })
+    let .Some(own) = current else { return }
+    let .Some(most) = maximum else { return }
+    let flags = row.move_flags & (record.tables.domains.land.DivisionStatusRow.MOVE_LOW_ORGANISATION | record.tables.domains.land.DivisionStatusRow.MOVE_ORGANISATION_REFUSED)
+    if flags == 0 && own.is_none() && most.is_none() {
+        report.scalar_checks += 1
+        return
+    }
+    if flags == record.tables.domains.land.DivisionStatusRow.MOVE_LOW_ORGANISATION && own is .Some(exact) && most is .Some(limit) {
+        report.scalar(label, "movement_organisation.current", .Some(exact), .Some(saved.organisation.raw))
+        report.scalar_checks += 1
+        let displayed = record.tables.domains.land.DivisionStatusRow.MAXIMUM_STEP.round(limit)
+        let shown = shown_maximum(row.division, kept)
+        if shown != .Some(displayed) { report.difference("$label.movement_organisation.maximum displayed", displayed, oracle.debugged(shown)) }
+        report.compared("DivisionStatus.organisation_exact saved current", 1)
+        return
+    }
+    report.difference("$label.movement_organisation", "flags=$flags, current=${oracle.debugged(own)}, maximum=${oracle.debugged(most)}", "complete exact pair only when the native low-organisation movement factor applies")
+}
+priv fn shown_maximum(division: u64, kept: Kept) -> Option<i64> {
+    let panels = kept.panels() catch { _ => return .None }
+    if division_at(panels.len(), { at => panels[at].division }, division) is .Some(at) { panels[at].maximum_organisation() } else { .None }
+}
+priv fn compare_ordinal(label: str, row: record.tables.domains.land.DivisionStatusRow, expected: Option<u32>, mut report: oracle.Report) {
+    let .Some(read) = report.recorded_copy(row.country_ordinal, "DivisionStatus.country_ordinal", { => "$label.country_ordinal" }) else { return }
+    if read.is_none() { report.limitation("country division roster position unavailable from native capture", "DivisionStatus.country_ordinal ${row.division}") } else { report.equal({ => "$label.country_ordinal" }, read, expected) }
+}
+/// The save leaves out what is not above zero.
+priv fn compare_entrenchment(label: str, name: str, actual: i64, saved: Option<i64>, mut report: oracle.Report) {
+    if saved is .Some(expected) { report.scalar(label, name, .Some(actual), .Some(expected)) } else {
+        report.scalar_checks += 1
+        if actual > 0 { report.difference("$label.$name positive-only save omission", actual, "omitted => nonpositive") }
+    }
+}
+
+/// How long the division still lasts without supply.
+priv fn compare_grace(label: str, row: record.tables.domains.land.DivisionStatusRow, saved: content.save.units.DivisionPresentation, rules: Rules, mut report: oracle.Report) {
+    if report.recorded_copy(row.supply_grace_maximum, "DivisionStatus.supply_grace_maximum", { => "$label.supply_grace_maximum" }) is .Some(value) { report.scalar(label, "supply_grace_maximum", .Some(value), oracle.raw(saved.max_supply)) }
+    if report.recorded_copy(row.supply_grace_remaining, "DivisionStatus.supply_grace_remaining", { => "$label.supply_grace_remaining" }) is .Some(value) {
+        let hours = rules.hours()
+        let displayed = row.displayed_supply_grace(hours)
+        report.scalar_displayed_by(label, "supply_grace_remaining", displayed, oracle.raw(saved.army_current_supply_ratio), "DivisionStatus.supply_grace_remaining", precision_of(rules.grace), { raw =>
+            record.tables.domains.land.DivisionStatusRow.displayed_grace(raw, hours)
+        })
+        let has_exact = row.supply_grace_exact is .Value(exact) && exact.is_some()
+        if has_exact && value != 0 && displayed != .Some(value) { report.difference("$label.supply_grace_remaining", value, "0 or ${oracle.debugged(displayed)}") }
+    }
+    if report.recorded_copy(row.out_of_supply_days, "DivisionStatus.out_of_supply_days", { => "$label.out_of_supply_days" }) is .Some(read) {
+        if read is .Some(days) { report.check({ => "$label.out_of_supply_days" }, days, saved.out_of_supply_days ?? 0) } else { report.difference("$label.out_of_supply_days", "unavailable", "a recorded value") }
+    }
+}
+priv fn precision_of(grace: Result<i32, str>) -> str {
+    match grace {
+        .Ok(hours) => "whole percent of the share over NMilitary.SUPPLY_GRACE ($hours hours), toward zero"
+        .Err(reason) => "0.01 (fixed5, toward zero): $reason"
+    }
+}
+/// The exact amounts of supply come in pairs. A division that doesn't have them has its share of supply in their place.
+priv fn compare_supply(label: str, row: record.tables.domains.land.DivisionStatusRow, saved: content.save.units.DivisionPresentation, mut report: oracle.Report) {
+    let ratio = row.supply_ratio_exact
+    let grace = row.supply_grace_exact
+    if ratio is .NotRecorded && grace is .NotRecorded {
+        let _ = report.recorded(row.supply_ratio_exact, "DivisionStatus.supply_ratio_exact", { => "$label.supply_ratio_exact" })
+        report.scalar_checks += 1
+        if row.supply_ratio.is_none() { report.difference("$label.supply_ratio", "None", "recorded legacy supply_ratio when exact supply columns are not recorded") }
+    } else if ratio is .Value(.Some(_)) && grace is .Value(.Some(exact)) {
+        report.scalar(label, "supply_exact.grace_remaining", .Some(exact), oracle.raw(saved.army_current_supply_ratio))
+        report.scalar_checks += 1
+        if row.supply_ratio.is_some() { report.difference("$label.supply_exact shown", oracle.debugged(row.supply_ratio), "derived from the exact ratio") }
+    } else if ratio is .Value(.None) && grace is .Value(.None) {
+        let days: Option<i32> = if row.out_of_supply_days is .Value(known) { known } else { .None }
+        report.scalar_checks += 1
+        if (days ?? 0) != 0 || row.supply_ratio.is_none() {
+            report.difference("$label.supply_exact", "exact=(None, None), supply_ratio=${oracle.debugged(row.supply_ratio)}, days=${oracle.debugged(days)}", "complete exact pair, or absent with recorded supply_ratio only at zero days out of supply")
+        }
+    } else {
+        report.scalar_checks += 1
+        report.difference("$label.supply_exact", "(${oracle.debugged(ratio)}, ${oracle.debugged(grace)})", "both exact columns recorded together or both omitted before format support")
+    }
+    compare_disruption(label, row, oracle.raw(saved.disrupted_supply), mut report)
+}
+priv fn compare_disruption(label: str, row: record.tables.domains.land.DivisionStatusRow, saved: Option<i64>, mut report: oracle.Report) {
+    let .Some(read) = oracle.read_of(row.supply) else {
+        let _ = report.recorded(row.supply, "DivisionStatus.supply", { => "$label supply" })
+        return
+    }
+    let .Some(supply) = oracle.there(read) else {
+        report.difference("$label.supply.disrupted_supply", "native supply scalar capture unavailable", saved)
+        return
+    }
+    if saved.is_some() {
+        report.scalar_displayed(label, "supply.disrupted_supply", .Some(supply.disruption), saved, "DivisionStatus.supply.disruption", record.tables.base.UnitSupplyInputs.STEP)
+        return
+    }
+    report.scalar_checks += 1
+    if supply.disruption > 0 { report.difference("$label.supply.disrupted_supply positive-only save omission", supply.disruption, "omitted => nonpositive") }
+}
+
+/// What the division wears for the climate that it has grown used to.
+priv fn compare_camouflage(label: str, row: record.tables.domains.land.DivisionStatusRow, saved: Option<content.save.units.Acclimatization>, tokens: oracle.Tokens, show_at: Result<i64, str>, mut report: oracle.Report) {
+    let .Value(read) = row.camouflage else {
+        compare_acclimatization("$label.acclimatization", row, saved, tokens, mut report)
+        return
+    }
+    let own = "$label.camouflage"
+    let .Some(camouflage) = read else {
+        report.limitation("the division's camouflage was unreadable at capture; that field alone is unavailable", own)
+        return
+    }
+    let least: i64 = 0
+    match show_at {
+        .Ok(share) => least = share
+        .Err(why) => {
+            report.limitation("the content's NGraphics.ACCLIMATIZATION_CAMO_SHOW_AT is unavailable; camouflage was not compared", "$own: $why")
+            return
+        }
+    }
+    let captured: Option<view Vec<u8>> = .None
+    if camouflage.category is .Some(token) {
+        captured = tokens.word(token)
+        if captured.is_none() {
+            report.limitation("the camouflage category's token is absent from the captured lexical dictionary; it was not compared", own)
+            return
+        }
+    }
+    let expected: Option<view Vec<u8>> = .None
+    if oracle.there(saved) is .Some(known) {
+        let weights: Vec<(u64, i64)> = [(at, known.entries[at].1.raw) for at in 0..known.entries.len()]
+        if game.land.camouflage(weights, maximum_of(known), least) is .Some(at) { expected = .Some(known.entries[at].0) }
+    }
+    report.scalar_checks += 1
+    if captured != expected { report.difference(own, escaped(captured), escaped(expected)) }
+}
+priv fn maximum_of(saved: content.save.units.Acclimatization) -> i64 { oracle.raw(saved.maximum) ?? content.save.units.Acclimatization.OMITTED_MAXIMUM_RAW }
+priv fn escaped(name: Option<view Vec<u8>>) -> Option<str> { if name is .Some(own) { .Some(content.escape_ascii(own.view_of())) } else { .None } }
+/// The same for a recording that has the weights themselves. The save has them only when one is above zero.
+priv fn compare_acclimatization(label: str, row: record.tables.domains.land.DivisionStatusRow, given: Option<content.save.units.Acclimatization>, tokens: oracle.Tokens, mut report: oracle.Report) {
+    let .Some(maximum) = row.acclimatization_maximum else {
+        report.limitation("the division's acclimatization was unreadable at capture; that field alone is unavailable", label.clone())
+        return
+    }
+    report.scalar_checks += 1
+    let is_written = row.acclimatization.any({ entry => entry.weight > 0 })
+    let .Some(saved) = oracle.there(given) else {
+        if is_written { report.difference(label, "a positive weight, so the block is written", "missing saved acclimatization block") }
+        return
+    }
+    if !is_written {
+        report.difference(label, "no positive weight, so the block is omitted", "saved acclimatization block")
+        return
+    }
+    report.check({ => "$label.maximum" }, maximum, maximum_of(saved))
+    let recorded: Vec<(str, i64)> = []
+    let is_same = true
+    for entry in row.acclimatization {
+        if entry.weight == 0 { continue }
+        let .Some(name) = tokens.word(entry.category) else {
+            report.limitation("acclimatization categories include tokens absent from the captured lexical dictionary; entries were not compared", label.clone())
+            return
+        }
+        let at = recorded.len()
+        if at >= saved.entries.len() || saved.entries[at].0.view_of() != name.view_of() || saved.entries[at].1.raw != entry.weight { is_same = false }
+        recorded.push((content.escape_ascii(name.view_of()), entry.weight))
+    }
+    report.scalar_checks += 1
+    if !is_same || recorded.len() != saved.entries.len() {
+        let expected: Vec<(str, i64)> = [(content.escape_ascii(entry.0.view_of()), entry.1.raw) for entry in saved.entries]
+        report.difference("$label.entries", recorded, expected)
+    }
+}
+
+priv fn blank() -> record.tables.domains.land.DivisionStatusRow { record.rows.Row.blank(uint.U128.ZERO) }
+test "the exact amounts of supply come together" {
+    let row = blank()
+    let saved = content.save.units.DivisionPresentation.default()
+    let report = oracle.Report.new(.None)
+    row.supply = .Value(.None)
+    row.supply_ratio_exact = .Value(.None)
+    row.supply_grace_exact = .Value(.None)
+    row.supply_ratio = .Some(5)
+    compare_supply("x", row, saved, mut report)
+    row.supply_grace_exact = .Value(.Some(7))
+    compare_supply("x", row, saved, mut report)
+    let refused = "x.supply.disrupted_supply: replay \"native supply scalar capture unavailable\", save None"
+    assert report.differences == [refused.clone(), "x.supply_exact: replay \"(Value(None), Value(Some(7)))\", save \"both exact columns recorded together or both omitted before format support\"", refused]
+}
+test "order is recorded in pairs where it slows a division" {
+    let row = blank()
+    row.organisation_exact = .Value(.None)
+    row.maximum_organisation_exact = .Value(.Some(5))
+    let report = oracle.Report.new(.None)
+    let kept = Kept { movements: .Ok([]), panels: .Ok([]) }
+    let saved = content.save.units.Division {
+        id: 5, roster_owner: [], logical_owner: [], expeditionary_owner: .None, province: .None, template: .None, alternate_template: .None, separate_counter: false
+        hit_points: content.save.zero(), organisation: content.save.zero(), country_intel: [], presentation: content.save.units.DivisionPresentation.default()
+    }
+    compare_organisation("x", row, saved, kept, mut report)
+    row.move_flags = record.tables.domains.land.DivisionStatusRow.MOVE_LOW_ORGANISATION
+    row.organisation_exact = .Value(.Some(0))
+    row.maximum_organisation_exact = .Value(.Some(612_345))
+    compare_organisation("x", row, saved, kept, mut report)
+    assert report.differences == [
+        "x.movement_organisation: replay \"flags=0, current=None, maximum=Some(5)\", save \"complete exact pair only when the native low-organisation movement factor applies\""
+        "x.movement_organisation.maximum displayed: replay 610000, save \"None\""
+    ]
+}
+test "a word of the combat belongs to a division that fights" {
+    let row = blank()
+    row.combat_movement = .Value(.Some(.Some(5)))
+    let movement: record.tables.domains.land.DivisionMovementRow = record.rows.Row.blank(uint.U128.ZERO)
+    movement.withdrawal = .Value(.Some(3))
+    let report = oracle.Report.new(.None)
+    check_combat_movement(row, Kept { movements: .Ok([]), panels: .Ok([]) }, mut report)
+    check_combat_movement(row, Kept { movements: .Ok([movement.clone()]), panels: .Ok([]) }, mut report)
+    movement.combat_count = 1
+    check_combat_movement(row, Kept { movements: .Ok([movement]), panels: .Ok([]) }, mut report)
+    let own = "division status 0.combat_movement: replay \"a combat movement word\", save"
+    assert report.differences == ["$own \"no DivisionMovement row\"", "$own \"a division outside combat\"", "$own \"a withdrawing division (withdrawal 3)\""]
+}
+test "camouflage is what the strongest climate gives" {
+    let tokens = oracle.Tokens { rows: [] }
+    let word: record.tables.domains.politics.LexicalTokenRow = record.rows.Row.blank(uint.U128.ZERO)
+    word.token = 5
+    word.literal = b"cold".to_vec()
+    tokens.rows.push(word)
+    let row = blank()
+    row.camouflage = .Value(.Some(record.tables.domains.land.DivisionCamouflage { category: .Some(5) }))
+    let weight = content.save.zero()
+    weight.raw = 200_000
+    let saved: Option<content.save.units.Acclimatization> = .Some(content.save.units.Acclimatization { entries: [(b"cold".to_vec(), weight.clone())], maximum: .Some(weight) })
+    let report = oracle.Report.new(.None)
+    compare_camouflage("x", row, saved, tokens, .Ok(50_000), mut report)
+    assert report.differences.is_empty()
+    compare_camouflage("x", row, .None, tokens, .Ok(50_000), mut report)
+    assert report.differences == ["x.camouflage: replay Some(\"cold\"), save None"]
+}

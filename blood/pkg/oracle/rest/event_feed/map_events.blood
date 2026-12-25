@@ -1,0 +1,126 @@
+/// What the map shows for a moment: whether each hour goes on where the one before ended, and names what the recording knows.
+namespace oracle.rest.event_feed
+
+/// The last row, unless its hour was not there, and how many events all rows had.
+priv struct Intervals { previous: Option<record.tables.domains.events.MapEventsRow>, count: u64 }
+fn compare_map_events(past: oracle.Past, captured: oracle.Captured, mut report: oracle.Report) needs { record.file.Reading, std.tasks.Tasks } fails { record.Invalid } {
+    report.limitation(
+        "recording self-check only: text saves retain no fake division reveals, railway gun overruns, critical shore bombardments, general captures, paradrop landings, resistance activities, building damage notifications or forced scripted map refreshes. Saved state cannot certify which happened, when, or complete capture; matched native observations and world/load, unwind and detach checks are required",
+        "MapEvents"
+    )
+    let intervals = Intervals { previous: .None, count: 0 }
+    past.visit(captured.branch, std.i32.MIN, captured.frame.hour, [], [.MapEvents]) { frame =>
+        intervals.observe(frame, captured.frame.hour, mut report)
+        true
+    }?
+    if oracle.there(intervals.previous) is .Some(row) && row.to_hour == captured.frame.hour { check_names(captured, row, mut report)? }
+    report.compared("MapEvents", intervals.count)
+}
+priv fn Intervals.observe(mut intervals: Intervals, frame: record.derive.Frame, save_hour: i32, mut report: oracle.Report) {
+    let read: Result<Vec<record.tables.domains.events.MapEventsRow>, record.Invalid> = try frame.complete()
+    let .Ok(rows) = read else {
+        if frame.hour == save_hour { report.failed_comparisons.insert("MapEvents", "hour ${frame.hour} unavailable") }
+        intervals.previous = .None
+        return
+    }
+    if rows.len() != 1 {
+        report.difference("MapEvents.interval", "${rows.len()}", "one hourly interval")
+        return
+    }
+    let follows = try check_interval(intervals.previous, rows[0], frame.hour)
+    if follows is .Err(refused) { report.difference("MapEvents hour ${frame.hour}", refused.why, "a valid interval continuing the previous one or starting a new epoch") }
+    note_health(rows[0], frame.hour, save_hour, mut report)
+    intervals.count += rows[0].events.len()
+    intervals.previous = .Some(rows[0].clone())
+}
+priv fn check_interval(before: Option<record.tables.domains.events.MapEventsRow>, row: record.tables.domains.events.MapEventsRow, hour: i32) fails { record.Invalid } {
+    record.rows.Row.check(row)?
+    if row.to_hour != hour { fail oracle.invalid("interval ends at hour ${row.to_hour}") }
+    let .Some(previous) = oracle.there(before) else { return }
+    if row.continues(previous) { return }
+    if row.epoch == previous.epoch { fail oracle.invalid("interval does not continue the previous one (sequences ${row.first_sequence}..${row.next_sequence} after ${previous.first_sequence}..${previous.next_sequence})") }
+    for health in row.health { if health.installed && health.enabled && health.complete { fail oracle.invalid("a new epoch's first interval claims complete coverage") } }
+}
+/// Notes the families of which events may be missing in the hour.
+priv fn note_health(row: record.tables.domains.events.MapEventsRow, hour: i32, save_hour: i32, mut report: oracle.Report) {
+    for at in 0..record.tables.domains.events.MapEventFamily.COUNT {
+        let family: record.tables.domains.events.MapEventFamily = std.arena.Ordinal.of(at)
+        let health = row.health_of(family)
+        if health.complete { continue }
+        let faults = [fault.name() for fault in health.faults.list()]
+        let subject = "MapEvents ${family.name()} hour $hour: ${std.text.join(faults, ", ")}"
+        report.limitation("map event interval coverage is incomplete; the save retains no map events and cannot certify the unobserved interval", subject.clone())
+        if hour == save_hour { report.failed_comparisons.insert("MapEvents ${family.name()}", subject) }
+    }
+}
+
+/// What the recording knows by its number: rising lists of provinces, countries and words.
+priv struct Named { provinces: Vec<u32>, countries: Vec<u32>, words: Vec<u32> }
+priv fn has(list: [u32], number: u32) -> bool { oracle.found(list.len(), { at => list[at].to_u64() }, number.to_u64()).is_some() }
+/// The events of the compared hour name things that its other tables have.
+priv fn check_names(captured: oracle.Captured, row: record.tables.domains.events.MapEventsRow, mut report: oracle.Report) fails { record.Invalid } {
+    let provinces: Vec<record.tables.domains.world.ProvinceRow> = captured.frame.complete()?
+    let links: Vec<record.tables.domains.world.CountryLinkRow> = captured.frame.complete()?
+    let words: Vec<record.tables.domains.politics.LexicalTokenRow> = captured.frame.complete()?
+    let known = Named { provinces: [own.id for own in provinces], countries: [own.id for own in links], words: [own.token for own in words] }
+    for event in row.events { known.check(event, mut report) }
+}
+priv fn Named.check(known: Named, event: record.tables.domains.events.MapEvent, mut report: oracle.Report) {
+    let sequence = event.sequence
+    match event.payload {
+        .FakeDivisionRevealed(unit) | .RailwayGunOverrun(unit) => {
+            known.check_province(sequence, "anchor", unit.anchor_province, mut report)
+            known.check_province(sequence, "visibility province", unit.visibility_province, mut report)
+            known.check_country(sequence, "owner", unit.owner, mut report)
+        }
+        .CriticalShoreBombardment(critical) => known.check_province(sequence, "province", critical.province, mut report)
+        .GeneralCaptured(capture) => {
+            known.check_province(sequence, "province", capture.province, mut report)
+            known.check_country(sequence, "owner", capture.owner, mut report)
+            known.check_country(sequence, "captor", capture.captor, mut report)
+        }
+        .ParadropLanding(paradrop) => {
+            known.check_province(sequence, "province", paradrop.province, mut report)
+            known.check_country(sequence, "country", paradrop.country, mut report)
+        }
+        .ResistanceActivity(activity) => {
+            known.check_province(sequence, "province", activity.province, mut report)
+            known.check_country(sequence, "controller", activity.controller, mut report)
+            known.check_country(sequence, "overlord", activity.overlord, mut report)
+        }
+        .BuildingDamage(building) => {
+            known.check_province(sequence, "province", building.province, mut report)
+            if !has(known.words, building.building_type) { report.difference("MapEvents sequence $sequence building type", "${building.building_type}", "a recorded lexical token") }
+            known.check_country(sequence, "controller", building.controller, mut report)
+        }
+        .ScriptedMapRefresh(_) => {}
+    }
+}
+priv fn Named.check_province(known: Named, sequence: u64, field: str, id: u32, mut report: oracle.Report) { if !has(known.provinces, id) { report.difference("MapEvents sequence $sequence $field", "$id", "a recorded province") } }
+priv fn Named.check_country(known: Named, sequence: u64, field: str, number: u32, mut report: oracle.Report) { if number != 0 && !has(known.countries, number) { report.difference("MapEvents sequence $sequence $field", "$number", "a recorded country reference") } }
+
+priv fn interval(epoch: u64, from: i32, first: u64) -> record.tables.domains.events.MapEventsRow {
+    let row: record.tables.domains.events.MapEventsRow = record.rows.Row.blank(uint.U128.ZERO)
+    row.epoch = epoch
+    row.from_hour = from
+    row.to_hour = from + 1
+    row.first_sequence = first
+    row.next_sequence = first + 5
+    row
+}
+test "an hour goes on where the one before ended, or begins anew" {
+    let before: Option<record.tables.domains.events.MapEventsRow> = .Some(interval(3, 7, 10))
+    check_interval(before, interval(3, 8, 15), 9)?
+    check_interval(before, interval(4, 8, 1), 9)?
+    check_interval(.None, interval(3, 8, 99), 9)?
+    assert (try check_interval(before, interval(3, 8, 16), 9)) is .Err(gap) && gap.why == "interval does not continue the previous one (sequences 16..21 after 10..15)"
+    assert (try check_interval(before, interval(3, 8, 15), 10)) is .Err(late) && late.why == "interval ends at hour 9"
+}
+test "events name what the recording knows" {
+    let known = Named { provinces: [5, 9], countries: [2], words: [40] }
+    let report = oracle.Report.new(.None)
+    known.check(record.tables.domains.events.MapEvent { sequence: 1, hour: 7, payload: .GeneralCaptured(record.tables.domains.events.MapEventGeneralCapture { owner: 2, captor: 0, province: 5 }) }, mut report)
+    assert report.differences.is_empty()
+    known.check(record.tables.domains.events.MapEvent { sequence: 2, hour: 7, payload: .BuildingDamage(record.tables.domains.events.MapEventBuildingDamage { building_type: 41, province: 6, controller: 3, reason: .Bombed }) }, mut report)
+    assert report.differences == ["MapEvents sequence 2 province: replay \"6\", save \"a recorded province\"", "MapEvents sequence 2 building type: replay \"41\", save \"a recorded lexical token\"", "MapEvents sequence 2 controller: replay \"3\", save \"a recorded country reference\""]
+}

@@ -1,0 +1,141 @@
+/// The sum of modifiers that a load gives a province, worked out from the save and the game's files.
+namespace oracle.state.weather
+
+/// Amounts by the number of their modifier, rising.
+struct Sums { rows: Vec<(u32, i64)> }
+fn Sums.get(sums: Sums, key: u32) -> Option<i64> {
+    let at = sums.rows.view_of().partition_point({ row => row.0 < key })
+    if at < sums.rows.len() && sums.rows[at].0 == key { .Some(sums.rows[at].1) } else { .None }
+}
+fn Sums.put(mut sums: Sums, key: u32, value: i64) {
+    let at = sums.rows.view_of().partition_point({ row => row.0 < key })
+    if at < sums.rows.len() && sums.rows[at].0 == key { sums.rows[at].1 = value } else {
+        sums.rows.push((key, value))
+        sums.rows.sort_by { a, b => a.0.cmp(b.0) }
+    }
+}
+/// The game multiplies each amount by one before it adds it, in 64 bits that wrap.
+fn Sums.add(mut sums: Sums, values: [(u32, i64)]) {
+    for (key, value) in values {
+        let before = sums.get(key) ?? 0
+        sums.put(key, before.wrapping_add(value.wrapping_mul(100_000) / 100_000))
+    }
+}
+
+/// How many different states of the weather explain a recorded sum (none, one or several), and the sum that a load would give.
+struct Verdict { states: u64, rebuilt: Sums }
+
+/// Everything but the provinces: made once for a comparison.
+struct Rebuild {
+    rules: content.weather.ProvinceModifierRules
+    /// What each static modifier adds, by its name.
+    statics: std.BTreeMap<str, Result<Vec<(u32, i64)>, str>>
+    /// The names of the modifiers' numbers, for the report.
+    names: std.BTreeMap<u32, str>
+    /// How many states fit, by the saved list and the recorded sum. Most provinces share both, and each answer takes some thirty sums; the
+    /// Rust app works it out for every province.
+    known: std.BTreeMap<(Vec<str>, Vec<(u32, i64)>), Result<u64, str>>
+}
+
+/// Nothing when no province has a recorded sum, or when content or the recorded definitions are missing, which the report then says.
+fn Rebuild.prepare(captured: oracle.Captured, rows: [record.tables.domains.weather.WeatherProvinceRow], given: Result<ProvinceModifierContent, str>, mut report: oracle.Report) -> Option<Rebuild> {
+    let recorded: u64 = 0
+    for row in rows { if row.modifiers is .Value(.Some(_)) { recorded += 1 } }
+    if recorded == 0 { return .None }
+    let read = try record.derive.modifiers.Registry.read(captured.frame)
+    let refused: Option<str> = if given is .Err(why) { .Some(why.clone()) } else if read is .Err(record.Invalid { why }) { .Some("modifier definitions: $why") } else { .None }
+    if refused is .Some(why) { report.failed_comparisons.insert("WeatherProvinces.modifiers", "WeatherProvinces.modifiers refused: $why; $recorded recorded accumulators not compared") }
+    let .Ok(own) = given else { return .None }
+    let .Ok(registry) = read else { return .None }
+    let rebuild = Rebuild { rules: own.rules.clone(), statics: std.BTreeMap.new(), names: std.BTreeMap.new(), known: std.BTreeMap.new() }
+    own.statics.for_each { name, block =>
+        let values: Result<Vec<(u32, i64)>, str> = match block {
+            .Ok(modifiers) => oracle.reasoned(try added(registry, name, modifiers, mut rebuild.names))
+            .Err(why) => .Err(why.clone())
+        }
+        rebuild.statics.insert(name.clone(), values)
+    }
+    for note in own.notes { report.limitation("static modifier reading notes; values follow the game's reading", "WeatherProvinces.modifiers: $note") }
+    report.limitation("the save does not hold permanent snow; a load recomputes it from content, so the ground snow rebuild uses the recorded value", "WeatherProvinces.modifiers: ground snow from saved snow and recorded permanent_snow")
+    .Some(rebuild)
+}
+/// What a static modifier adds. One that has no value the session's packs know, no text and nothing inside adds nothing.
+priv fn added(registry: record.derive.modifiers.Registry, name: str, block: content.script.modifiers.Modifiers, mut names: std.BTreeMap<u32, str>) -> Vec<(u32, i64)> fails { record.Invalid } {
+    let entries: Vec<(u32, i64)> = []
+    let is_eligible = false
+    for value in block.values {
+        let found = try registry.named(value.name)
+        let .Ok(definition) = found else { continue }
+        if registry.eligible(definition) catch { record.Invalid { why } => fail oracle.invalid("static modifier $name: $why") } { is_eligible = true }
+        names.insert(definition.index, value.name.clone())
+        if definition.category_mask != 0 { entries.push((definition.index, value.value)) }
+    }
+    if !is_eligible && block.tooltip_table().is_empty() && block.children.is_empty() { [] } else { entries }
+}
+
+/// The sum for a state of the weather with the saved list between, in the order in which the game adds them.
+priv fn Rebuild.sum(rebuild: Rebuild, custom: [str], mud: bool, thermal: Option<str>, snow: Option<str>) -> Sums fails { record.Invalid } {
+    let applied: Vec<str> = []
+    if mud { applied.push(content.weather.MUD_MODIFIER.clone()) }
+    if thermal is .Some(name) { applied.push(name.clone()) }
+    for name in custom { applied.push(name.clone()) }
+    if snow is .Some(name) { applied.push(name.clone()) }
+    let sums = Sums { rows: [] }
+    for name in applied {
+        let .Some(values) = rebuild.statics.get_view(name) else { fail oracle.invalid("static modifier $name was not read") }
+        if values is .Err(why) { fail oracle.invalid(why.clone()) }
+        if values is .Ok(own) { sums.add(own) }
+    }
+    sums
+}
+/// How many states that the content can bring about give exactly the recorded sum. States that add the same count once.
+priv fn Rebuild.fitting(rebuild: Rebuild, custom: [str], recorded: Sums) -> u64 fails { record.Invalid } {
+    let found: Vec<Vec<(u32, i64)>> = []
+    let thermals = rebuild.rules.reachable_temperature_modifiers()
+    let snows = rebuild.rules.reachable_ground_snow_modifiers()
+    for mud in [false, true] {
+        for thermal in thermals {
+            for snow in snows {
+                if rebuild.sum(custom, mud, thermal, snow)?.rows != recorded.rows { continue }
+                let state = rebuild.sum([], mud, thermal, snow)?.rows
+                if !found.contains(state) { found.push(state) }
+            }
+        }
+    }
+    found.len()
+}
+/// Judges a province. Refuses when the save has no temperature or a modifier was not read.
+fn judge(mut held: Option<Rebuild>, saved: content.save.weather.Province, permanent_snow: i64, recorded: Sums) -> Verdict fails { record.Invalid } {
+    let custom: Vec<str> = []
+    if saved.custom_modifiers is .Some(own) { for (name, _) in own { custom.push(name.clone()) } }
+    let .Some(rebuild) = std.mem.replace(mut held, .None) else { fail oracle.invalid("") }
+    let answer = try rebuild.judged(custom, saved, permanent_snow, recorded)
+    held = .Some(rebuild)
+    match move answer {
+        .Ok(verdict) => verdict
+        .Err(refused) => fail refused
+    }
+}
+priv fn Rebuild.judged(mut rebuild: Rebuild, custom: Vec<str>, saved: content.save.weather.Province, permanent_snow: i64, recorded: Sums) -> Verdict fails { record.Invalid } {
+    let .Some(degrees) = oracle.raw(saved.temperature) else { fail oracle.invalid("the saved province has no temperature") }
+    let thermal = rebuild.rules.temperature_modifier(degrees)
+    let snow = rebuild.rules.ground_snow_modifier(oracle.raw(saved.snow) ?? 0, permanent_snow)
+    let rebuilt = rebuild.sum(custom, saved.mud ?? false, thermal, snow)?
+    let key = (custom.clone(), recorded.rows.clone())
+    if !rebuild.known.contains(key) {
+        let states = oracle.reasoned(try rebuild.fitting(custom, recorded))
+        rebuild.known.insert(key.clone(), states)
+    }
+    let .Some(states) = rebuild.known.get_view(key) else { fail oracle.invalid("") }
+    if states is .Err(why) { fail oracle.invalid(why.clone()) }
+    let .Ok(count) = states else { fail oracle.invalid("") }
+    Verdict { states: count, rebuilt }
+}
+
+test "sums rise by their numbers and add up" {
+    let sums = Sums { rows: [] }
+    sums.add([(7, 5), (3, 1), (7, 2)])
+    assert sums.rows == [(3, 1), (7, 7)] && sums.get(4) is .None
+    sums.put(3, 0 - 4)
+    assert sums.get(3) == .Some(0 - 4)
+}

@@ -83,7 +83,7 @@ pub struct TableAt {
     priv read: Option<Numbers>
     /// None for a log.
     priv rows: Option<RunRows>
-    /// How many rows the table has had in this run. Not all of them are there at the hour.
+    /// How many rows the table has in this part of the recording. Not all of them are there at the hour.
     pub count: u64
     /// How many rows the recorder left out.
     pub missing: u32
@@ -117,7 +117,7 @@ pub fn Hour.table_of(hour: Hour, id: record.file.TableId) -> TableAt from { hour
     let alive = hour.numbers_of(held.from)
     let read: Option<Numbers> = if held.standing != .Complete && held.truncatable { .Some(hour.numbers_of(held.from + 1)) } else { .None }
     let .Some(moment) = hour.columns.moment() else { fail withheld("no hour is shown") }
-    let rows: Option<RunRows> = if held.is_log { .None } else if held.is_own { held.own_rows.in_run(moment.at.run)? } else { hour.history.rows.in_run(id, moment.at.run)? }
+    let rows: Option<RunRows> = if held.is_log { .None } else if held.is_own { held.own_rows.in_run(moment.at.run)? } else if hour.history.chapter_at(moment.at) is .Some(chapter) { hour.history.rows.in_chapter(id, chapter, moment.at.run)? } else { .None }
     // Nobody has read which rows this run has: that is no empty table.
     if rows is .None && !held.is_log { fail Withheld { why: "${name_of(id)} of session ${moment.at.run} is not read yet" } }
     let count = if rows is .Some(in_run) { in_run.len() } else { held.log_keys.len() }
@@ -146,6 +146,9 @@ priv fn Hour.seen_at(hour: Hour, place: u64) -> Seen {
 pub struct LastChange {
     pub run: u32
     pub hour: i32
+    /// Where the rows have the numbers that they have there. In another chapter of the run they have others. 0 when no row was numbered by the
+    /// history: a log and a view count their own the same way over the whole run.
+    pub chapter: u64 = 0
     /// Whether the view had to look up the rows of one of the tables for itself. Then they have other numbers in the campaign
     /// (`RunRows.numbers`) than the history gives them later.
     pub is_own: bool = false
@@ -156,20 +159,23 @@ pub struct LastChange {
 pub fn Hour.last_change(hour: Hour, chosen: Chosen) -> Option<LastChange> {
     let .Some(moment) = hour.columns.moment() else { return .None }
     if !hour.columns.is_of(hour.history) { return .None }
-    let (last, is_own) = (std.i32.MIN, false)
+    let (last, chapter, is_own) = (std.i32.MIN, 0u64, false)
     for at in chosen.tables {
         let held: view TableHour = hour.columns.tables[at]
         if !held.is_read || held.standing is .Unreadable(_) { return .None }
         if !held.is_log && !held.has_rows && held.standing.has_values() { return .None }
         last = std.num.max(last, held.stands_from)
-        if held.is_own { is_own = true }
+        if held.is_own { is_own = true } else if held.has_rows { chapter = hour.chapter_id() }
     }
     for at in chosen.columns {
         if !hour.columns.columns[at].is_read { return .None }
         last = std.num.max(last, hour.columns.columns[at].since)
     }
-    .Some(LastChange { run: moment.at.run, hour: last, is_own })
+    .Some(LastChange { run: moment.at.run, hour: last, chapter, is_own })
 }
+
+/// What tells the chapter of the shown hour from all others.
+priv fn Hour.chapter_id(hour: Hour) -> u64 { if hour.columns.moment() is .Some(moment) && hour.history.chapter_at(moment.at) is .Some(chapter) { hour.history.chapters[chapter].id } else { 0 } }
 
 /// The same of one table and some of its columns, for a layer that keeps parts of its result: how the table stands, which rows are there and
 /// what these cells hold. Whoever keeps something with it must also know `Hour.recording`.
@@ -180,7 +186,7 @@ fn TableAt.last_change(table: TableAt, columns: [record.file.Column]) -> Option<
     let last = std.num.max(own.stands_from, held.columns[own.from].since)
     if table.read is .Some(_) { last = std.num.max(last, held.columns[own.from + 1].since) }
     for column in columns { last = std.num.max(last, held.columns[table.place_of(column)?].since) }
-    .Some(LastChange { run: moment.at.run, hour: last, is_own: own.is_own })
+    .Some(LastChange { run: moment.at.run, hour: last, chapter: if own.has_rows && !own.is_own { table.hour.chapter_id() } else { 0 }, is_own: own.is_own })
 }
 
 /// When a table was last read as of the hour, and which owners' rows were read when: some tables are read once a day, some a slice of
@@ -364,6 +370,7 @@ fn TableAt.place_of(table: TableAt, column: record.file.Column) -> u64 fails { W
 }
 
 fn field_name(table: record.file.TableId, field: u16) -> str {
+    if record.looks.Look.of(record.file.Column { table, field: .Value(field) }) is .Some(look) { return look.name() }
     if table is .Recorded(id) && record.tables.Table.of(id) is .Some(known) {
         let columns = known.columns()
         if field.to_u64() < columns.len() { return columns[field.to_u64()].name.clone() }
@@ -393,19 +400,20 @@ priv enum CellForm {
 }
 
 /// The short codes of a column and what they stand for. Whoever works out something for every row can work it out once for each
-/// code instead. Two hours can only be compared by codes when both have the same `run` and `era`.
+/// code instead. Two hours can only be compared by codes when both have the same `chapter` and `era`.
 @derive(Copy)
 pub struct Coded {
     pub codes: [u16]
-    pub book: view Book
-    pub run: u32
+    pub book: view record.held.Book
+    /// The place of the chapter in the history.
+    pub chapter: u32
     pub era: u32
 }
 
 /// An era that is held row by row, at an hour.
 @derive(Copy)
 struct EraAt {
-    era: view Era
+    era: view record.held.Era
     hour: i32
 }
 
@@ -413,11 +421,11 @@ struct EraAt {
 @derive(Copy)
 priv enum Found {
     Nowhere
-    Code(view Book, u64)
+    Code(view record.held.Book, u64)
     Row(view record.file.Plane)
 }
 
-fn Era.lend_book(era: Era) -> view Book from { era } { era.book }
+fn lend_book(era: record.held.Era) -> view record.held.Book from { era } { era.book }
 
 fn HourColumns.plane(columns: HourColumns, at: u64) -> view record.file.Plane from { columns } { columns.columns[at].plane }
 
@@ -428,12 +436,12 @@ fn Hour.numbers_of(hour: Hour, at: u64) -> Numbers from { hour } {
     let none: view NoBook = columns.no_book
     match columns.columns[at].form {
         .Undeclared => Numbers { codes: none.codes, states: none.states, small: none.small, large: none.large, form: .Undeclared }
-        .Codes { run, lane, era } => {
-            let (codes, book) = (columns.codes(at), history.era(run, lane, era).lend_book())
+        .Codes { chapter, lane, era } => {
+            let (codes, book) = (columns.codes(at), lend_book(history.era(chapter, lane, era)))
             let (small, large) = book.numbers()
-            Numbers { codes, states: book.states, small, large, form: .Coded(Coded { codes, book, run, era }) }
+            Numbers { codes, states: book.states, small, large, form: .Coded(Coded { codes, book, chapter, era }) }
         }
-        .Rows { run, lane, era, hour: now } => Numbers { codes: none.codes, states: none.states, small: none.small, large: none.large, form: .Rows(EraAt { era: history.era(run, lane, era), hour: now }) }
+        .Rows { chapter, lane, era, hour: now } => Numbers { codes: none.codes, states: none.states, small: none.small, large: none.large, form: .Rows(EraAt { era: history.era(chapter, lane, era), hour: now }) }
         .Plane => Numbers { codes: none.codes, states: none.states, small: none.small, large: none.large, form: .Plane(columns.plane(at)) }
     }
 }
@@ -447,7 +455,7 @@ priv fn Numbers.found(numbers: Numbers, row: u64) -> Found from { numbers } {
     match numbers.form {
         .Undeclared => .Nowhere
         .Coded(coded) => .Code(coded.book, if row < coded.codes.len() { coded.codes[row].to_u64() } else { 0 })
-        .Rows(at) => .Code(at.era.lend_book(), at.era.code_at(row, at.hour))
+        .Rows(at) => .Code(lend_book(at.era), at.era.code_at(row, at.hour))
         .Plane(plane) => .Row(plane)
     }
 }

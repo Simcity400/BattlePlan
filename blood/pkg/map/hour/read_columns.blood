@@ -1,8 +1,10 @@
 /// The map's columns at an hour straight from the file: what the history does not hold, and what it does not know of their rows.
 namespace map.hour
 
-/// Reads the columns with these numbers for the begun hour. Whatever cannot be read refuses its table, by name.
-pub fn read_columns(on: record.file.Recording, kept: record.hour.Kept, columns: [u64], mut out: HourColumns) needs { record.file.Reading, std.tasks.Tasks } { read_pieces(on, kept, columns, [], mut out) }
+/// Reads the columns with these numbers for the begun hour. Whatever cannot be read refuses its table, by name. Rows get the numbers that they
+/// have in `history` at this hour, or those of the run where that does not know them. The looks of the map are not in the file by hour: one
+/// that the history does not hold yet is left unread, and whoever asks for it is refused.
+pub fn read_columns(on: record.file.Recording, kept: record.hour.Kept, history: History, columns: [u64], mut out: HourColumns) needs { record.file.Reading, std.tasks.Tasks } { read_pieces(on, kept, history, columns, [], mut out) }
 
 /// What is read for an hour, one piece beside the others.
 @derive(Copy)
@@ -32,10 +34,11 @@ priv struct TableAsked {
 }
 
 /// The same, and beside it what else is lacking.
-fn read_pieces(on: record.file.Recording, kept: record.hour.Kept, columns: [u64], lacks: [Piece], mut out: HourColumns) needs { record.file.Reading, std.tasks.Tasks } {
+fn read_pieces(on: record.file.Recording, kept: record.hour.Kept, history: History, columns: [u64], lacks: [Piece], mut out: HourColumns) needs { record.file.Reading, std.tasks.Tasks } {
     let .At(moment) = out.shown else { return }
     let asked: Vec<TableAsked> = []
     for at in columns {
+        if record.looks.Look.of(out.columns[at].column) is .Some(_) { continue }
         let table = out.columns[at].table
         let place = asked.find_index({ one => one.table == table }) ?? asked.len()
         if place == asked.len() { asked.push(TableAsked { table, fields: [], places: [] }) }
@@ -45,7 +48,8 @@ fn read_pieces(on: record.file.Recording, kept: record.hour.Kept, columns: [u64]
     }
     let (logs, states): (Vec<u64>, Vec<u64>) = ([], [])
     for i in 0..asked.len() { if is_log(on, moment, out.tables[asked[i].table].table) { logs.push(i) } else { states.push(i) } }
-    let wishes: Vec<record.hour.Wish> = [record.hour.Wish { table: out.tables[asked[i].table].table, fields: asked[i].fields.clone(), rows: .All } for i in states]
+    let chapter = history.chapter_at(moment.at)
+    let wishes: Vec<record.hour.Wish> = [record.hour.Wish { table: out.tables[asked[i].table].table, fields: asked[i].fields.clone(), rows: rows_at(history, chapter, moment.at.run, out.tables[asked[i].table].table) } for i in states]
     let log_tables: Vec<record.file.TableId> = [out.tables[asked[i].table].table for i in logs]
     let pieces = lacks.to_vec()
     if !wishes.is_empty() { pieces.push(.States) }
@@ -59,6 +63,7 @@ fn read_pieces(on: record.file.Recording, kept: record.hour.Kept, columns: [u64]
                 for table in move planes {
                     let i = states[next]
                     next += 1
+                    if chapter is .Some(at) && history.rows.listed_in(out.tables[asked[i].table].table, at, moment.at.run) is .Some(rows) { put_in_order(mut table, rows) }
                     out.take_planes(on, asked[i].table, asked[i].places, moment, move table)
                 }
             }
@@ -67,7 +72,7 @@ fn read_pieces(on: record.file.Recording, kept: record.hour.Kept, columns: [u64]
                 let (none, unheld): (History, Vec<Unheld>) = (History.nothing(), [])
                 out.own = none.begin_run(on, on.runs[at], on.container.runs[at].clone(), notes, mut unheld)
             }
-            .Keys(table, rows) => out.tables[table].own_rows.take(rows)
+            .Keys(table, rows) => out.tables[table].own_rows.take(rows, [])
         }
     }
 }
@@ -107,9 +112,9 @@ fn HourColumns.look_up_rows(mut out: HourColumns, history: History, table: u64) 
     let .At(moment) = out.shown else { return }
     if out.tables[table].has_rows || out.tables[table].is_log { return }
     let id = out.tables[table].table
-    let is_own = history.run_reaching(moment.at) is .None || !history.rows.has(id)
-    let rows = if is_own { try out.tables[table].own_rows.in_run(moment.at.run) } else { try history.rows.in_run(id, moment.at.run) }
-    let has_rows = rows is .Ok(.Some(_))
+    let (is_own, has_rows) = if history.chapter_at(moment.at) is .Some(chapter) && history.rows.has(id) {
+        (false, (try history.rows.in_chapter(id, chapter, moment.at.run)) is .Ok(.Some(_)))
+    } else { (true, (try out.tables[table].own_rows.in_run(moment.at.run)) is .Ok(.Some(_))) }
     out.tables[table].is_own = is_own
     out.tables[table].has_rows = has_rows
 }
@@ -122,6 +127,37 @@ fn HourColumns.learn(mut out: HourColumns, other: HourColumns, run: u32) {
         if rows.runs.is_empty() || rows.runs[0].run != run || rows.table != out.tables[at].table { continue }
         if out.tables[at].own_rows.turn_to(run, rows.runs[0].blocks) { out.tables[at].own_rows = other.tables[at].own_rows.clone() }
     }
+}
+
+/// Of a table whose rows the history knows only those are read that its chapter has.
+priv fn rows_at(history: History, chapter: Option<u64>, run: u32, table: record.file.TableId) -> record.hour.Which {
+    let .Some(at) = chapter else { return .All }
+    let .Some(rows) = history.rows.listed_in(table, at, run) else { return .All }
+    rows.sort()
+    .Rows(rows)
+}
+
+/// Planes that were read for rows in ascending order, with the rows in the order that a chapter has.
+fn put_in_order(mut planes: record.hour.Planes, rows: [u32]) {
+    let is_rising = true
+    for at in 1..std.num.max(rows.len(), 1) { if rows[at] < rows[at - 1] { is_rising = false } }
+    if is_rising || !planes.standing.has_values() { return }
+    let order: Vec<u32> = Vec.from_fn(rows.len()) { at => at.to_u32() }
+    order.sort_by { a, b => rows[a.to_u64()].cmp(rows[b.to_u64()]) }
+    let places: Vec<u32> = Vec.filled(rows.len(), 0u32)
+    for at in 0..order.len() { places[order[at].to_u64()] = at.to_u32() }
+    planes.alive = picked(planes.alive, places)
+    if planes.read is .Some(marks) { planes.read = .Some(picked(marks, places)) }
+    for at in 0..planes.columns.len() { planes.columns[at] = picked(planes.columns[at], places) }
+}
+
+/// The cells at these places, in this order. A text that does not fit any more would take 4 GiB, and all of them came out of one plane.
+priv fn picked(plane: record.file.Plane, places: [u32]) -> record.file.Plane {
+    let out = record.file.Plane.with_capacity(plane.kind, places.len())
+    for place in places { let _ = try out.push_cell(plane, place.to_u64()) }
+    out.since = plane.since
+    out.until = plane.until
+    out
 }
 
 priv fn is_log(on: record.file.Recording, moment: Moment, table: record.file.TableId) -> bool {

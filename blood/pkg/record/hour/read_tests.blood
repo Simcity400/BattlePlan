@@ -249,6 +249,15 @@ test "a fact pack is read whole or in part, and a row knows its birth" {
             let .Some(part) = on.container.fact_part("made up", from, count, mut unpacker)? else { assert false; return }
             assert part.format == 3 && std.text.from_utf8_lossy(part.bytes) == wanted
         }
+        // A later revision that names the pack elsewhere has given its old place up, although this one still ends where it did.
+        let later = record.write.Writer.resume(std.sys.Fs.open("r", .ReadWrite)?, on.container, record.write.LIVE_RULES)?
+        defer later.close()
+        later.put_named("beside it", [1])?
+        later.commit()?
+        assert on.container.fact_part("made up", 0, 5, mut unpacker)? is .Some(_)
+        later.put_facts("made up", 3, b"facts that nobody needs")?
+        later.commit()?
+        assert on.container.still_holds() && (try on.container.fact_part("made up", 0, 5, mut unpacker)) is .Err(record.file.Refused.Superseded { .. })
         // The stock with key 5 is there from hour 1,485 on.
         let .Some(run) = on.run(1) else { assert false; return }
         let .Some(table) = run.directory.table(.Recorded(200)) else { assert false; return }
@@ -355,6 +364,33 @@ priv fn put_over(bytes: [u8]) needs { std.sys.Fs } fails { std.sys.IoError } {
     let again = std.sys.Fs.open("r", .Truncate)?
     defer std.sys.Fs.close_quiet(move again)
     std.sys.Fs.write_all(again, bytes)?
+}
+
+test "planes that are brought to another hour are those of a read there" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/following.recording")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
+        std.sys.Fs.write("r", file)?
+        let on = opened()?
+        defer on.close()
+        let kept = Kept.nothing()
+        kept.keep(on, [record.file.Column { table: .Recorded(200), field: .Value(0) }])
+        let wishes = [stock(.All), stock(.Rows([2, 5, 21])), Wish { table: .Recorded(201), fields: [.Value(1)], rows: .All }]
+        // Truncated tables, other epochs, years and runs lie between these, and hours in which nothing is another.
+        let hours: Vec<(u32, i32)> = [(1, 1_490), (1, 1_491), (1, 4_050), (1, 4_051), (1, 3_990), (1, 9_900), (2, 8_700), (2, 8_701), (1, 1_490), (1, 6_002), (1, 6_003), (1, 6_002)]
+        for held in [kept, Kept.nothing()] {
+            let planes: Vec<Planes> = []
+            for (run, hour) in hours {
+                let at = record.file.RunHour { run, hour }
+                read_again(on, held, wishes, at, mut planes)
+                let fresh = read(on, Kept.nothing(), wishes, [at])
+                for i in 0..wishes.len() { assert same_cells(planes[i], fresh[i]) && planes[i].at == at && planes[i].held.holds(hour) }
+            }
+            // Planes of another question are read anew.
+            read_again(on, held, [stock(.Rows([3])), stock(.All)], record.file.RunHour { run: 1, hour: 1_500 }, mut planes)
+            let fresh = read(on, Kept.nothing(), [stock(.Rows([3])), stock(.All)], [record.file.RunHour { run: 1, hour: 1_500 }])
+            assert planes.len() == 2 && same_cells(planes[0], fresh[0]) && same_cells(planes[1], fresh[1])
+        }
+    }
 }
 
 test "what is kept is not read from the file again" {

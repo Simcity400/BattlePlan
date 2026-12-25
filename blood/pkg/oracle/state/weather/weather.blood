@@ -1,0 +1,241 @@
+/// The weather of the provinces and regions.
+namespace oracle.state.weather
+
+/// What the game's files say about the modifiers that weather gives a province.
+pub struct ProvinceModifierContent {
+    pub rules: content.weather.ProvinceModifierRules
+    /// By name: those of the weather and those that some province of the save carries. A block that can't be read says why.
+    pub statics: std.BTreeMap<str, Result<content.script.modifiers.Modifiers, str>>
+    pub notes: Vec<str>
+}
+/// Reads the modifiers' files once for all names.
+pub fn ProvinceModifierContent.read(layers: content.layers.Layers, names: content.script.key_names.KeyNames, save: content.save.Save) -> ProvinceModifierContent needs { content.Reading } fails { content.Failure } {
+    let rules = content.weather.province_modifier_rules(layers)?
+    let wanted: std.BTreeSet<str> = std.BTreeSet.new()
+    for name in content.weather.TEMPERATURE_MODIFIERS { let _ = wanted.insert(name.clone()) }
+    for name in content.weather.GROUND_SNOW_MODIFIERS { let _ = wanted.insert(name.clone()) }
+    let _ = wanted.insert(content.weather.MUD_MODIFIER.clone())
+    if oracle.there(save.weather.provinces) is .Some(provinces) {
+        for province in provinces.view_of() { if province.custom_modifiers is .Some(own) { for (name, _) in own { let _ = wanted.insert(name.clone()) } } }
+    }
+    let ordered = wanted.to_vec_cloned()
+    let content.politics.static_modifiers.Blocks { blocks, notes } = content.politics.static_modifiers.read_blocks(layers, names, ordered)?
+    let statics: std.BTreeMap<str, Result<content.script.modifiers.Modifiers, str>> = std.BTreeMap.new()
+    let next: u64 = 0
+    for block in move blocks {
+        let read: Result<content.script.modifiers.Modifiers, str> = match move block {
+            .Ok(modifiers) => .Ok(modifiers)
+            .Err(refusal) => .Err("${refusal.modifier} in ${refusal.file}: ${refusal.reason}")
+        }
+        statics.insert(ordered[next].clone(), read)
+        next += 1
+    }
+    ProvinceModifierContent { rules, statics, notes }
+}
+
+/// Group "weather" with WeatherProvinces and WeatherRegions inside. `temperature` is what `content.weather.temperature.read_with` gives.
+pub fn compare(captured: oracle.Captured, save: content.save.Save, temperature: Result<game.weather.temperature.Content, str>, province_modifiers: Result<ProvinceModifierContent, str>, mut report: oracle.Report) {
+    let _ = report.attempt("weather") { mut report => try compare_all(captured, save, temperature, province_modifiers, mut report) }
+}
+priv fn compare_all(captured: oracle.Captured, save: content.save.Save, temperature: Result<game.weather.temperature.Content, str>, province_modifiers: Result<ProvinceModifierContent, str>, mut report: oracle.Report) fails { record.Invalid } {
+    let provinces = report.attempt("WeatherProvinces") { mut report => try compare_provinces(captured, save, temperature, province_modifiers, mut report) }
+    let areas = report.attempt("WeatherRegions") { mut report => try compare_areas(captured, save, mut report) }
+    report.limitation("the save holds neither the snow ceiling nor permanent snow; a load recomputes both from content", "WeatherRegions.max_snow, WeatherProvinces.permanent_snow: census only")
+    report.limitation("the save does not retain held day/night direction or feather words; completed-update direction derives from date and content, while suspended/startup operands require matched native observation", "WeatherProvinces.daylight: runtime only")
+    report.limitation(
+        "the save does not retain the live regional weather modifier accumulator or its known-read gate; matched native observation must verify its independent raw map terms",
+        "WeatherRegions.map_modifiers_known, naval_detection, air_attack, air_defence: runtime only"
+    )
+    report.limitation(
+        "the weather boolean writer preserves zero/nonzero truth only; nonzero native byte values are indistinguishable in text saves",
+        "WeatherRegions.light_rain, heavy_rain, snow, blizzard, sandstorm, arctic_water; WeatherProvinces.raw_mud"
+    )
+    if !provinces || !areas { fail oracle.invalid("weather comparison incomplete; see per-table errors") }
+}
+
+/// Refuses a list whose places are not 0, 1, 2 and so on.
+priv fn check_dense(place: u64, slot: u32, what: str) fails { record.Invalid } {
+    if slot.to_u64() != place { fail oracle.invalid("$what must retain every dense slot in order from zero: position $place, slot $slot") }
+}
+priv fn compare_truth(mut report: oracle.Report, label: () -> str, captured: u8, saved: Option<bool>) {
+    let expected = saved ?? false
+    if (captured != 0) != expected { report.difference(label(), captured, expected) }
+}
+
+/// The temperature of every province, worked out as the game goes on from its last whole reading, or why that is not possible.
+priv fn temperatures_of(captured: oracle.Captured, rows: Vec<record.tables.domains.weather.WeatherProvinceRow>, read: Result<game.weather.temperature.Content, str>) -> Result<Vec<i64>, str> {
+    let plan: Result<record.tables.domains.weather.temperature.Plan, str> = match read {
+        .Ok(own) => .Ok(record.tables.domains.weather.temperature.Plan.new(own))
+        .Err(why) => .Err(why.clone())
+    }
+    let memo = record.tables.domains.weather.temperature.Memo.new()
+    let states = memo.states(captured.branch, captured.frame.hour, rows, plan, .None) catch { game.Refused { why } => return .Err(why.clone()) }
+    .Ok([state.temperature for state in states])
+}
+
+priv fn compare_provinces(captured: oracle.Captured, save: content.save.Save, temperature: Result<game.weather.temperature.Content, str>, province_modifiers: Result<ProvinceModifierContent, str>, mut report: oracle.Report) fails { record.Invalid } {
+    let rows: Vec<record.tables.domains.weather.WeatherProvinceRow> = captured.frame.complete()?
+    let rebuild = Rebuild.prepare(captured, rows, province_modifiers, mut report)
+    let is_unrecorded = rows.all({ row => (try row.temperature().known()) is .Ok(.NotRecorded) })
+    let temperatures: Result<Vec<i64>, str> = if is_unrecorded { .Ok([]) } else { temperatures_of(captured, rows, temperature) }
+    if temperatures is .Err(why) { report.failed_comparisons.insert("WeatherProvinces.temperature", "WeatherProvinces.temperature refused: $why; no province's temperature compared") }
+    let nothing: record.rows.Recorded<u8> = .NotRecorded
+    for at in 0..rows.len() {
+        if at > 0 && rows[at - 1].id == rows[at].id { fail oracle.invalid("duplicate native weather province id") }
+        if (try rows[at].clock().state(rows[at].id)) is .Ok(.NotRecorded) { let _ = report.recorded(nothing, "WeatherProvinces.clock", { => "weather province ${rows[at].id}.clock" }) }
+        if rows[at].id == 0 && report.recorded(rows[at].display, "WeatherProvinces.display", { => "weather display boundary" }) is .Some(display) && display.is_none() {
+            report.limitation("WeatherProvinces.display unavailable", "1 live snow/mud boundary acquisition refused")
+        }
+    }
+    for at in 0..rows.len() { check_dense(at, rows[at].id, "captured weather provinces")? }
+    let counts = Counts { provinces: 0, modifiers: 0, statics: 0 }
+    if oracle.there(save.weather.provinces) is .Some(saved) {
+        for at in 0..saved.len() {
+            check_dense(at, saved[at].slot, "saved weather provinces")?
+            if at >= rows.len() {
+                report.difference("weather province $at", "absent", "present")
+                continue
+            }
+            counts.provinces += 1
+            compare_province(rows[at], saved[at], is_unrecorded, temperatures, mut report)?
+            compare_modifiers(rows[at], saved[at], mut rebuild, mut counts, mut report)
+            compare_statics(rows[at], saved[at], mut counts, mut report)
+        }
+        for at in saved.len()..rows.len() { report.difference("weather province $at", "present", "absent") }
+    } else { report.difference("weather.provinces", "${rows.len()} decoded native rows", "missing serialized dense roster") }
+    report.compared("WeatherProvinces", counts.provinces)
+    report.compared("WeatherProvinces modifiers", counts.modifiers)
+    report.compared("WeatherProvinces static modifiers", counts.statics)
+    if counts.modifiers != 0 {
+        report.limitation(
+            "the weather manager writer saves no province modifier accumulator; a load rebuilds it from the saved mud, temperature, snow and list, while the live one keeps the mud, thermal and ground snow modifiers of its last rebuild (the hourly window rebuilds only on a change against the record's previous hour, and temperatures and mud also change outside that test). The list's static modifiers and their arithmetic are compared exactly",
+            "WeatherProvinces.modifiers mud, thermal and ground snow part: runtime-only; no text-save equality claim"
+        )
+    }
+    report.limitation("the weather manager writer omits the display byte arrays; a load rebuilds them from the passes", "WeatherProvinces.display_snow, display_mud: census only")
+    report.limitation(
+        "the weather manager writer omits the stored day/night array; held clocks require a matched native read witness, and updated clocks are the hour's derivation from content (`battleplan-cli dev derived` compares it with recorded clocks)",
+        "WeatherProvinces.clock: census only"
+    )
+    report.limitation(
+        "the manager serializer omits the graphics grid, refresh interval and refresh identity; retained boundary and local fade require matched native graphics witnesses",
+        "WeatherProvinces.display: runtime-only; no text-save equality claim"
+    )
+}
+priv struct Counts { provinces: u64, modifiers: u64, statics: u64 }
+
+priv fn compare_province(actual: record.tables.domains.weather.WeatherProvinceRow, saved: content.save.weather.Province, is_unrecorded: bool, temperatures: Result<Vec<i64>, str>, mut report: oracle.Report) fails { record.Invalid } {
+    let slot = saved.slot
+    if saved.province != .Some(actual.id) { report.difference("weather province $slot.province", Option.Some(actual.id), saved.province) }
+    // The game leaves out snow that is not there.
+    let snow = oracle.raw(saved.snow) ?? 0
+    report.scalar_checks += 1
+    if actual.snow != snow { report.difference("weather province $slot.snow", actual.snow, snow) }
+    if temperatures is .Ok(known) {
+        if !is_unrecorded && actual.id.to_u64() >= known.len() { fail oracle.invalid("derived temperatures do not cover every recorded province") }
+        let own: record.rows.Recorded<i64> = if is_unrecorded { .NotRecorded } else { .Value(known[actual.id.to_u64()]) }
+        if report.recorded(own, "WeatherProvinces.temperature", { => "weather province $slot.temperature" }) is .Some(degrees) {
+            let known_degrees: Option<i64> = .Some(degrees.to_owned())
+            report.check({ => "weather province $slot.temperature" }, known_degrees, oracle.raw(saved.temperature))
+        }
+    }
+    // The lent value ends before the report is written again.
+    let mud: Option<u8> = if report.recorded(actual.raw_mud, "WeatherProvinces.raw_mud", { => "weather province $slot.mud" }) is .Some(kept) { .Some(kept.to_owned()) } else { .None }
+    if mud is .Some(raw) { compare_truth(mut report, { => "weather province $slot.mud" }, raw, saved.mud) }
+}
+
+/// The names and days of the modifiers that something else than the weather gave a province.
+priv fn compare_statics(actual: record.tables.domains.weather.WeatherProvinceRow, saved: content.save.weather.Province, mut counts: Counts, mut report: oracle.Report) {
+    let field = "weather province ${saved.slot}.static_modifiers"
+    let .Some(kept) = report.recorded(actual.static_modifiers, "WeatherProvinces.static_modifiers", { => field.clone() }) else { return }
+    let .Some(recorded) = oracle.there(kept) else {
+        report.failed_comparisons.insert(field.clone(), "$field: read refused, not compared")
+        return
+    }
+    counts.statics += 1
+    report.scalar_checks += 1
+    let expected: Vec<(str, i64)> = if saved.custom_modifiers is .Some(own) { own.clone() } else { [] }
+    let is_same = recorded.entries.len() == expected.len()
+    for at in 0..std.num.min(recorded.entries.len(), expected.len()) {
+        let name = (try std.text.from_utf8_slice(recorded.entries[at].name)).ok()
+        if !(name is .Some(own) && own == expected[at].0) || recorded.entries[at].days.to_i64() != expected[at].1 { is_same = false }
+    }
+    if !is_same { report.difference(field, [(std.text.from_utf8_lossy(entry.name), entry.days.to_i64()) for entry in recorded.entries], expected) }
+}
+
+/// Holds a province's sum of modifiers against what the saved list and some state of the weather give.
+priv fn compare_modifiers(actual: record.tables.domains.weather.WeatherProvinceRow, saved: content.save.weather.Province, mut rebuild: Option<Rebuild>, mut counts: Counts, mut report: oracle.Report) {
+    let field = "weather province ${saved.slot}.modifiers"
+    let .Some(kept) = report.recorded(actual.modifiers, "WeatherProvinces.modifiers", { => field.clone() }) else { return }
+    let .Some(recorded) = oracle.there(kept) else {
+        report.failed_comparisons.insert(field.clone(), "$field: read refused, not compared")
+        return
+    }
+    if rebuild is .None { return }
+    let sums = Sums { rows: [] }
+    for entry in recorded.entries { sums.put(entry.key, entry.value) }
+    let judged = try judge(mut rebuild, saved, actual.permanent_snow, sums)
+    match judged {
+        .Err(refused) => report.failed_comparisons.insert(field.clone(), "$field not rebuilt: ${refused.why}")
+        .Ok(verdict) => {
+            if verdict.states > 1 {
+                report.failed_comparisons.insert(field.clone(), "$field save-backed part ambiguous: ${verdict.states} distinct mud, thermal and ground snow states the content can select fit")
+                return
+            }
+            counts.modifiers += 1
+            if verdict.states == 0 { tell_sums(field, sums, verdict.rebuilt, rebuild, mut report) }
+        }
+    }
+}
+/// Names each modifier whose sum differs, by its number.
+priv fn tell_sums(field: str, recorded: Sums, rebuilt: Sums, rebuild: Option<Rebuild>, mut report: oracle.Report) {
+    let keys: std.BTreeSet<u32> = std.BTreeSet.new()
+    for row in recorded.rows { let _ = keys.insert(row.0) }
+    for row in rebuilt.rows { let _ = keys.insert(row.0) }
+    keys.for_each { key =>
+        let (own, expected) = (recorded.get(key), rebuilt.get(key))
+        if own != expected {
+            let name: Option<str> = if rebuild is .Some(known) { known.names.get_cloned(key) } else { .None }
+            let label = if name is .Some(word) { "$field.$word (definition $key)" } else { "$field.definition $key" }
+            if own is .Some(value) {
+                if expected is .Some(other) { report.difference(label, value, other) } else { report.difference(label, value, "absent") }
+            } else if expected is .Some(other) { report.difference(label, "absent", other) }
+        }
+    }
+}
+
+priv fn compare_areas(captured: oracle.Captured, save: content.save.Save, mut report: oracle.Report) fails { record.Invalid } {
+    let rows: Vec<record.tables.domains.weather.WeatherRegionRow> = captured.frame.complete()?
+    for at in 1..rows.len() { if rows[at - 1].id == rows[at].id { fail oracle.invalid("duplicate native weather region id") } }
+    for at in 0..rows.len() { check_dense(at, rows[at].id, "captured weather regions")? }
+    let compared: u64 = 0
+    if oracle.there(save.weather.regions) is .Some(saved) {
+        for at in 0..saved.len() {
+            check_dense(at, saved[at].slot, "saved weather regions")?
+            if at >= rows.len() {
+                report.difference("weather region $at", "absent", "present")
+                continue
+            }
+            compared += 1
+            compare_area(rows[at], saved[at], mut report)
+        }
+        for at in saved.len()..rows.len() { report.difference("weather region $at", "present", "absent") }
+    } else { report.difference("weather.regions", "${rows.len()} decoded native rows", "missing serialized dense roster") }
+    report.compared("WeatherRegions", compared)
+}
+priv fn compare_area(actual: record.tables.domains.weather.WeatherRegionRow, saved: content.save.weather.Region, mut report: oracle.Report) {
+    let label = "weather region ${saved.slot}"
+    if saved.r#region != .Some(actual.id) { report.difference("$label.region", Option.Some(actual.id), saved.r#region) }
+    compare_truth(mut report, { => "$label.rain_light" }, actual.light_rain, saved.rain_light)
+    compare_truth(mut report, { => "$label.rain_heavy" }, actual.heavy_rain, saved.rain_heavy)
+    compare_truth(mut report, { => "$label.snow" }, actual.snow, saved.snow)
+    compare_truth(mut report, { => "$label.blizzard" }, actual.blizzard, saved.blizzard)
+    compare_truth(mut report, { => "$label.sandstorm" }, actual.sandstorm, saved.sandstorm)
+    compare_truth(mut report, { => "$label.arctic_water" }, actual.arctic_water, saved.arctic_water)
+    let expected: Vec<i64> = if saved.active_modifiers is .Some(own) { own.clone() } else { [] }
+    match actual.custom_sea {
+        .Value(.Some(values)) => if [value.to_i64() for value in values] != expected { report.difference("$label.active_modifiers", values, expected) }
+        .Value(.None) => report.difference("$label.active_modifiers", "refused", expected)
+        .NotRecorded => report.limitation("WeatherRegions.custom_sea not recorded", "$label.active_modifiers")
+    }
+}

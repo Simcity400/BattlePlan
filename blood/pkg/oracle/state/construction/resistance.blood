@@ -1,0 +1,206 @@
+/// Resistance and compliance in the states: the amounts, what the map draws of them, and what their hover tells.
+namespace oracle.state.construction
+
+fn compare_resistance(save: content.save.Save, kept: Kept, mut report: oracle.Report) fails { record.Invalid } {
+    let rows = record.derive.kept(kept.resistance)?
+    let tags = kept.occupation_tags()?
+    let saved: view std.BTreeMap<u32, content.save.construction.StateResistance> = save.construction.state_resistance
+    let seen: std.BTreeSet<u32> = std.BTreeSet.new()
+    let matched: u64 = 0
+    let first: Option<str> = .None
+    for row in rows.view_of() {
+        if !seen.insert(row.state) { fail oracle.invalid("duplicate captured state resistance") }
+        let subject = "resistance.${row.state}"
+        let .Some(expected) = saved.get_view(row.state) else {
+            report.difference(subject, "present", "missing row")
+            continue
+        }
+        matched += 1
+        report.check({ => "$subject.level" }, row.level, expected.level.raw)
+        report.check({ => "$subject.speed" }, row.speed, expected.speed.raw)
+        report.check({ => "$subject.compliance" }, row.compliance, expected.compliance.raw)
+        report.check({ => "$subject.compliance_speed" }, row.compliance_speed, expected.compliance_speed.raw)
+        report.equal({ => "$subject.active" }, row.active != 0, expected.active)
+        if row.country.to_i32() > 0 {
+            let read = try tags_behind([row.country], tags, "$subject.country", mut report)
+            if read is .Err(refused) { note_unkeyed("$subject.country", refused.why, mut first, mut report) }
+            if read is .Ok(known) {
+                let country: Option<Vec<u8>> = .Some(known[0].clone())
+                report.equal({ => "$subject.country" }, country, expected.country)
+            }
+        } else if expected.country.is_some() { report.difference("$subject.country", "omitted: signed-nonpositive", expected.country) } else {
+            report.limitation("resistance serializer omits signed-nonpositive country links; the exact omitted raw link is not compared", "$subject.country")
+        }
+        if row.active > 1 { report.limitation("resistance serializer records active as a boolean; nonzero byte magnitude is not serialized", subject) }
+    }
+    saved.for_each { state, _ => if !seen.contains(state) { report.difference("resistance.$state", "missing row", "present") } }
+    report.compared("StateResistance", matched)
+    tell_first(first)?
+}
+
+/// A tag for the map, or the refusal that these groups have.
+priv fn map_tag(id: u32, tags: std.BTreeMap<u32, Vec<u8>>, subject: str, mut report: oracle.Report) -> Vec<u8> fails { record.Invalid } {
+    let .Some(tag) = tags.get_view(id) else { fail oracle.invalid("occupation map country tag $id was not acquired") }
+    report.saved_text({ => subject.clone() }, tag.view_of()).to_vec()
+}
+fn compare_resistance_map(captured: oracle.Captured, save: content.save.Save, kept: Kept, mut report: oracle.Report) fails { record.Invalid } {
+    let rows = record.derive.kept(kept.resistance)?
+    let states = record.derive.kept(kept.states)?
+    let countries = captured.required_countries()?
+    let tags = kept.occupation_tags()?
+    for at in 1..states.len() { if states[at - 1].id == states[at].id { fail oracle.invalid("duplicate captured state for occupation map") } }
+    let matched: u64 = 0
+    for at in 0..rows.len() {
+        let row: view record.tables.domains.politics.StateResistanceRow = rows[at]
+        if at > 0 && rows[at - 1].state == row.state { fail oracle.invalid("duplicate captured state occupation map") }
+        let subject = "resistance.${row.state}.map"
+        let .Some(cell) = oracle.read_of(row.map) else { fail oracle.invalid("$subject: occupation map witness was not acquired") }
+        matched += 1
+        if row.country.to_i32() <= 0 {
+            report.equal({ => "$subject.present" }, cell.is_some(), false)
+            continue
+        }
+        let .Some(map) = oracle.there(cell) else { fail oracle.invalid("$subject: occupation map capture failed") }
+        compare_markers(row, map, subject, save, states.view_of(), countries, tags, mut report)?
+    }
+    report.compared("StateResistance map", matched)
+}
+priv fn compare_markers(row: record.tables.domains.politics.StateResistanceRow, map: game.values.occupation.Markers, subject: str, save: content.save.Save, states: [record.tables.domains.world.StateRow], countries: oracle.Countries, tags: std.BTreeMap<u32, Vec<u8>>, mut report: oracle.Report) fails { record.Invalid } {
+    let .Some(state) = save.states.get_view(row.state) else { fail oracle.invalid("$subject: saved state is absent") }
+    let place = states.partition_point({ own => own.id < row.state })
+    if place == states.len() || states[place].id != row.state { fail oracle.invalid("$subject: captured state controller is absent") }
+    let .Some(saved) = save.construction.state_resistance.get_view(row.state) else { fail oracle.invalid("$subject: saved resistance is absent") }
+    let .Some(occupied) = oracle.there(saved.country) else { fail oracle.invalid("$subject: saved occupied country is absent") }
+    let recorded = map_tag(row.country, tags, "$subject.occupied", mut report)?
+    report.equal({ => "$subject.occupied" }, recorded.view_of(), occupied.view_of())
+    let controller = controller_of(state, states[place].controller, subject, countries, mut report)?
+    let .Some(settings) = save.construction.occupation_settings.get_view(controller) else { fail oracle.invalid("$subject: saved controller occupation status is absent") }
+    let core: Option<view content.save.construction.ActiveOccupationDefinitions> = .None
+    if map.core_country is .Some(country) {
+        let key = map_tag(country, tags, "$subject.core_country", mut report)?
+        if !settings.occupied.contains(key) { fail oracle.invalid("$subject: saved occupation group for retained country is absent") }
+        let .Some(definitions) = save.construction.occupation_definitions.get_view((controller.clone(), key)) else { fail oracle.invalid("$subject: saved occupation definition group is absent") }
+        core = .Some(definitions)
+    } else {
+        report.limitation("the occupation group's embedded lookup link is not serialized; native group absence cannot be independently joined to a saved group key", "$subject.core_group")
+    }
+    let resistance = saved.definitions.resistance.clone()
+    let compliance = saved.definitions.compliance.clone()
+    if core is .Some(definitions) {
+        resistance.append_cloned(definitions.resistance)
+        compliance.append_cloned(definitions.compliance)
+    }
+    compare_marks(map.resistance, resistance, "$subject.resistance", mut report)
+    compare_marks(map.compliance, compliance, "$subject.compliance", mut report)
+    if core.is_some() {
+        report.limitation("the occupation group's embedded lookup link is not serialized; its saved key certifies the retained country but not the native group lookup", "$subject.core_group")
+    }
+    // The recorder reads the target only where the map shows it.
+    let is_shown = row.level == 0 && row.compliance <= 0
+    report.equal({ => "$subject.stored_target_present" }, map.stored_target.is_some(), is_shown)
+    if is_shown { report.scalar(subject, "stored_target", map.stored_target, .Some(saved.target.raw)) } else {
+        report.limitation(
+            "the occupation map captures its stored suppression target only for zero resistance and nonpositive compliance; other saved targets are outside this acquisition",
+            "$subject.stored_target"
+        )
+    }
+}
+/// Who controls the state. The save leaves the controller out when it is the owner, and both when nobody owns the state.
+priv fn controller_of(state: content.save.State, captured: u32, subject: str, countries: oracle.Countries, mut report: oracle.Report) -> Vec<u8> fails { record.Invalid } {
+    if oracle.there(state.owner) is .Some(owner) {
+        if oracle.there(state.controller) is .Some(controller) { return controller.to_owned() }
+        return owner.to_owned()
+    }
+    if state.controller.is_some() { fail oracle.invalid("saved occupation map state has controller without owner") }
+    report.limitation("the state serializer omits controller with a nonpositive owner; the occupation map core join uses the captured state controller", "$subject.controller")
+    let .Some(country) = countries.of_number(captured) else { fail oracle.invalid("$subject: captured controller link was not resolved") }
+    report.saved_text({ => "$subject.controller" }, country.tag).to_vec()
+}
+/// The names of what is active in a state: the state's own first, then those of the occupied country.
+priv fn compare_marks(actual: [Vec<u8>], expected: Vec<Vec<u8>>, field: str, mut report: oracle.Report) {
+    let recorded: Vec<Vec<u8>> = Vec.with_capacity(actual.len())
+    for index in 0..actual.len() { recorded.push(report.saved_text({ => "$field.$index" }, actual[index]).to_vec()) }
+    report.equal({ => field.clone() }, recorded, expected)
+}
+
+/// The tag behind a number of the game that is nobody unless it is above 0.
+priv fn selected(raw: i32, countries: oracle.Countries) -> Option<Vec<u8>> fails { record.Invalid } { if raw > 0 { .Some(countries.required_tag(raw.to_u32())?.to_owned()) } else { .None } }
+fn compare_resistance_hover(captured: oracle.Captured, save: content.save.Save, kept: Kept, mut report: oracle.Report) fails { record.Invalid } {
+    let rows = record.derive.kept(kept.resistance)?
+    let countries = captured.required_countries()?
+    let matched: u64 = 0
+    for row in rows.view_of() {
+        if row.active == 0 { continue }
+        let subject = "resistance.${row.state}.hover"
+        let .Some(cell) = oracle.read_of(row.hover) else { fail oracle.invalid("active state occupation hover was not acquired") }
+        let .Some(hover) = oracle.there(cell) else { fail oracle.invalid("active state occupation hover was not acquired") }
+        let .Some(saved) = save.construction.state_resistance.get_view(row.state) else { fail oracle.invalid("active state resistance save is absent") }
+        report.equal({ => "$subject.added.count" }, hover.added.len(), saved.added.len())
+        for index in 0..std.num.min(hover.added.len(), saved.added.len()) { compare_added(hover.added[index], saved.added[index], "$subject.added.$index", countries, mut report)? }
+        let tag = countries.required_tag(row.country)?
+        let diplomacy: Option<view content.save.intel.Diplomacy> = if save.intel.countries.get_view(tag) is .Some(country) { oracle.there(country.diplomacy) } else { .None }
+        let .Some(own) = diplomacy else { fail oracle.invalid("occupied country diplomacy save is absent") }
+        report.equal({ => "$subject.exile_host" }, selected(hover.exile_host, countries)?, own.exile_host)
+        report.equal({ => "$subject.legitimacy" }, hover.legitimacy, oracle.raw(own.legitimacy) ?? 0)
+        let .Some(sources) = oracle.read_of(row.modifier_sources) else { fail oracle.invalid("occupation modifier sources were not acquired") }
+        check_sources(sources.view_of(), subject, mut report)?
+        check_effects(hover.resistance_effects)?
+        check_effects(hover.compliance_effects)?
+        matched += 1
+    }
+    report.compared("StateResistance hover", matched)
+    report.limitation(
+        "resistance spread caches, compliance gain ratio, local effect accumulators and modifier source trees are runtime-only; their display needs a matched native hover",
+        "StateResistance hover"
+    )
+}
+priv fn compare_added(actual: record.tables.base.OccupationAddedTarget, saved: content.save.construction.AddedResistanceTarget, subject: str, countries: oracle.Countries, mut report: oracle.Report) fails { record.Invalid } {
+    report.check({ => "$subject.amount" }, actual.value, saved.amount.raw)
+    report.equal({ => "$subject.controller" }, selected(actual.controller, countries)?, saved.controller)
+    report.equal({ => "$subject.occupied" }, selected(actual.occupied, countries)?, saved.occupied)
+    let tooltip: Option<Vec<u8>> = if actual.localisation.is_empty() { .None } else { .Some(content.parser.c_string(actual.localisation).to_vec()) }
+    report.equal({ => "$subject.tooltip" }, tooltip, saved.tooltip)
+}
+/// The hover shows six sections with up to four sources each, 22 in all. A tree must add up to the total that the game gave.
+priv const SECTIONS: u8 = 6
+priv const SOURCES: u8 = 4
+priv const ALL_SOURCES: u64 = 22
+/// The section whose sources have no tree.
+priv const TREELESS: u8 = 5
+priv fn check_sources(sources: [record.tables.base.OccupationModifierSource], subject: str, mut report: oracle.Report) fails { record.Invalid } {
+    let keys: std.BTreeSet<(u8, u8)> = std.BTreeSet.new()
+    for source in sources {
+        if !keys.insert((source.section, source.source)) || source.section >= SECTIONS || source.source >= SOURCES { fail oracle.invalid("occupation modifier source identity invalid") }
+        if !source.failure.is_empty() { fail oracle.invalid("occupation modifier source read failed") }
+        let .Some(total) = source.total else { fail oracle.invalid("occupation modifier root total unavailable") }
+        if total == 0 || source.section == TREELESS { continue }
+        record.tables.base.check_tree(source.nodes)?
+        let root: i64 = if source.nodes.is_empty() { 0 } else { source.nodes[0].value }
+        report.equal({ => "$subject.source.${source.section}.${source.source}.total" }, total, root)
+    }
+    if sources.len() != ALL_SOURCES { fail oracle.invalid("occupation modifier sources are incomplete") }
+}
+priv fn check_effects(effects: [record.tables.base.OccupationEffect]) fails { record.Invalid } {
+    for at in 1..effects.len() { if effects[at - 1].key >= effects[at].key { fail oracle.invalid("occupation effect keys are not strictly ordered") } }
+}
+
+priv fn source_of(section: u8, source: u8, total: Option<i64>) -> record.tables.base.OccupationModifierSource { record.tables.base.OccupationModifierSource { section, source, key: 0, total, nodes: [], failure: [] } }
+test "sources of the hover are refused when one is missing, strange or repeated" {
+    let report = oracle.Report.new(.None)
+    let all: Vec<record.tables.base.OccupationModifierSource> = []
+    for section in 0..6u8 { for source in 0..4u8 { if all.len() < 22 { all.push(source_of(section, source, .Some(0))) } } }
+    check_sources(all, "hover", mut report)?
+    let few = [source_of(0, 0, .Some(0))]
+    assert (try check_sources(few, "hover", mut report)) is .Err(short) && short.why == "occupation modifier sources are incomplete"
+    let twice = [source_of(0, 0, .Some(0)), source_of(0, 0, .Some(0))]
+    assert (try check_sources(twice, "hover", mut report)) is .Err(repeated) && repeated.why == "occupation modifier source identity invalid"
+    let unread = [source_of(0, 0, .None)]
+    assert (try check_sources(unread, "hover", mut report)) is .Err(missing) && missing.why == "occupation modifier root total unavailable"
+}
+test "marks of a state come before those of its country" {
+    let report = oracle.Report.new(.None)
+    compare_marks([b"a".to_vec(), b"b\x00c".to_vec()], [b"a".to_vec(), b"b".to_vec()], "marks", mut report)
+    assert report.differences.is_empty() && report.limitations.len() == 1
+    compare_marks([b"a".to_vec()], [], "marks", mut report)
+    assert report.differences == ["marks: replay [[97]], save []"]
+}

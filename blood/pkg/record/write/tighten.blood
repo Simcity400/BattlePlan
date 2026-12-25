@@ -361,7 +361,7 @@ priv fn press_on(press: Press, base: Option<record.file.Extent>, whole: [u8], ra
 }
 
 priv fn unpacked(is_based: bool, whole: [u8], packed: [u8], raw: u32, mut unpacker: record.file.Unpacker) -> Vec<u8> needs { codec.zstd.Library } fails { record.file.Refused } {
-    if is_based { unpacker.unpack_on(whole, packed, raw)? } else { unpacker.unpack(.Zstd, packed.to_vec(), raw)? }
+    if is_based { unpacker.unpack_on(whole, packed, raw)? } else { unpacker.unpack(.Zstd, packed, raw)? }
 }
 
 /// Notes which recording this one was packed from, and that nothing in it is to be laid out anew.

@@ -149,6 +149,8 @@ pub struct Limits {
     pub names: f32
     /// The top of the highest volume in which the colours are graded by the snow around the eye.
     pub snow_grade: f32
+    /// No height: the settings that the looks of the map are for (`Basis.look_rules`). Without them nobody can tell the looks.
+    pub looks: Option<record.looks.Rules> = .None
 }
 
 /// The height of the water, which the game takes from the eye's before it compares.

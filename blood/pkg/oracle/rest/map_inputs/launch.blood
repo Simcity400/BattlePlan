@@ -1,0 +1,113 @@
+/// The harbours and states of the reserved country, from which ships could sail.
+namespace oracle.rest.map_inputs
+
+priv const LAUNCH: str = "ReservedCountryNaming.launch_sources"
+
+impl oracle.Debug for content.save.naval_launch.NavalBaseOccurrence { fn debug(value: Self, mut out: str) { out.push("NavalBaseOccurrence { province: ${value.province}, countries: ${oracle.debugged(value.countries)} }") } }
+
+fn compare_launch(captured: oracle.Captured, save: content.save.Save, mut report: oracle.Report) fails { record.Invalid } {
+    let row = reserved_row(captured, "reserved launch comparison requires one reserved row")?
+    let .Some(kept) = report.recorded(row.launch_sources, LAUNCH, { => LAUNCH.clone() }) else { return }
+    let .Some(packet) = oracle.there(kept) else {
+        report.difference(LAUNCH, "unavailable", "required current-hour launch packet")
+        return
+    }
+    if !report.packet_fresh({ => LAUNCH.clone() }, packet.sample_hour, captured.frame.hour) { return }
+    match packet.naval_bases {
+        .Bases(bases) => {
+            let provinces: Option<Vec<i32>> = .Some([base.base_province.to_i32() for base in bases])
+            let _ = report.attempt("reserved launch saved naval bases") { mut report => try compare_bases(captured, row, provinces, save, mut report) }
+            report.limitation(
+                "the naval base save writer does not serialize the holder's raw country word; exact holder bits and object membership require matched native/write/consumer witnesses",
+                "$LAUNCH.naval_bases: ${bases.len()} recorded occurrences"
+            )
+        }
+        .NativeNull => {
+            let _ = report.attempt("reserved launch saved naval bases") { mut report => try compare_bases(captured, row, .None, save, mut report) }
+            report.limitation(
+                "native-null launch provider: the save absence check cannot certify the runtime pointer or the consuming calculations",
+                "$LAUNCH.naval_bases: native null; saved actual0 base-absence comparison required"
+            )
+        }
+        .Unavailable => report.difference("$LAUNCH.naval_bases", "unavailable", "required actual0 ordered naval list")
+    }
+    if oracle.there(packet.owned_states) is .Some(states) {
+        let count: Option<i32> = if row.owned_state_count is .Value(known) { known } else { .None }
+        if count is .Some(own) {
+            if own >= 0 { report.check({ => "$LAUNCH.owned_states.count" }, states.len(), own.to_u64()) } else { report.difference("$LAUNCH.owned_states.count", states.len(), "refused negative native count $own") }
+        } else { report.difference("$LAUNCH.owned_states.count", "unavailable", "required same-read native count") }
+        report.limitation(
+            "the country save writer does not serialize the owned-state array; saved State owners cannot certify its exact IDs, count, order or repeats",
+            "$LAUNCH.owned_states: ${states.len()} occurrences require matched native/write/consumer witnesses"
+        )
+    } else { report.difference("$LAUNCH.owned_states", "unavailable", "required actual0 ordered state list") }
+    report.compared(LAUNCH, 1)
+}
+
+/// `provinces` are those of the harbours, or nothing where the game had no list of them.
+priv fn compare_bases(captured: oracle.Captured, row: record.tables.domains.presentation.ReservedCountryNamingRow, provinces: Option<Vec<i32>>, save: content.save.Save, mut report: oracle.Report) fails { record.Invalid } {
+    let unproven = "reserved launch save join requires the authenticated physical country array"
+    let .Some(array) = oracle.read_of(row.country_array) else { fail oracle.invalid(unproven) }
+    let .Some(physical) = oracle.there(array) else { fail oracle.invalid(unproven) }
+    if physical.is_empty() || physical[0] != 0 { fail oracle.invalid(unproven) }
+    let saved = save.country_naval_launch.view_of()
+    for at in 0..saved.len() { if saved[at].ordinal != at { fail oracle.invalid("saved country launch occurrence ordinals are not contiguous") } }
+    // The save begins with the second place of the game's table.
+    let places = physical.view_of()[1..]
+    report.check({ => "reserved launch physical country emission count" }, places.len(), saved.len())
+    let (expected, written) = (0u64, 0u64)
+    for raw in places { if raw == 0 { expected += 1 } }
+    for country in saved { if country.tag == row.tag { written += 1 } }
+    report.check({ => "reserved launch actual0 country emission count" }, expected, written)
+    for at in 0..std.num.min(places.len(), saved.len()) {
+        if places[at] == 0 { compare_emission(at, row.tag, provinces, saved[at], mut report) } else if saved[at].tag == row.tag {
+            report.difference("reserved launch country emission $at", "positive own-ID occurrence", "reserved tag occurrence")
+        }
+    }
+    let _ = report.attempt("reserved launch positive country emission joins") { mut report => try compare_positive(captured, places, saved, row.tag, mut report) }
+    if provinces.is_none() { report.compared("reserved launch native-null saved absence", 1) } else if expected == 0 {
+        report.limitation(
+            "the game state save writer starts at physical slot one; an authenticated census with no positive physical actual0 occurrence provides no saved reserved-navy payload",
+            "$LAUNCH.naval_bases: matched native/write/consumer witness required"
+        )
+    }
+    if expected > 1 && save.country_emissions.is_none() {
+        report.limitation(
+            "this ordered projection checks each repeated physical occurrence but does not relax Save::parse duplicate-country/handle refusals; repeated-alias full-save acceptance remains failed until separately supported",
+            "$LAUNCH: $expected physical actual0 emissions"
+        )
+    }
+    report.compared("reserved launch saved naval bases", expected)
+}
+/// One place where the save writes the reserved country.
+priv fn compare_emission(ordinal: u64, tag: Vec<u8>, provinces: Option<Vec<i32>>, saved: content.save.naval_launch.CountryNavalLaunchOccurrence, mut report: oracle.Report) {
+    let label = "reserved launch country emission $ordinal"
+    report.check({ => "$label.tag" }, tag, saved.tag)
+    let known = oracle.there(saved.naval_bases)
+    if oracle.there(provinces) is .Some(own) {
+        if known is .Some(bases) {
+            let written: Vec<i32> = [base.province for base in bases.view_of()]
+            report.check({ => "$label.naval_base" }, own.view_of(), written.view_of())
+        } else { report.difference("$label.strategic_navy", "observed navy list", "absent serialized navy") }
+    } else if known is .Some(bases) && !bases.is_empty() { report.difference("$label.naval_base", "native-null provider", bases.view_of()) }
+}
+/// Whether every other place has the country that the recording knows by the number there.
+priv fn compare_positive(captured: oracle.Captured, places: [u32], saved: [content.save.naval_launch.CountryNavalLaunchOccurrence], reserved: Vec<u8>, mut report: oracle.Report) fails { record.Invalid } {
+    if places.all({ raw => raw == 0 }) { return }
+    let countries = captured.countries()?
+    for ordinal in 0..places.len() {
+        if places[ordinal] == 0 { continue }
+        let tag = countries.required_tag(places[ordinal])?
+        if tag == reserved { fail oracle.invalid("positive country tag collides with the recorded reserved tag") }
+        if ordinal < saved.len() { report.check({ => "reserved launch country emission $ordinal.tag" }, tag.view_of(), saved[ordinal].tag.view_of()) }
+    }
+}
+
+test "the harbours of the reserved country are held against each place it stands at" {
+    let report = oracle.Report.new(.None)
+    let saved = content.save.naval_launch.CountryNavalLaunchOccurrence { ordinal: 0, tag: b"D01".to_vec(), naval_bases: .Some([content.save.naval_launch.NavalBaseOccurrence { province: 7, countries: [b"GER".to_vec()] }]) }
+    compare_emission(0, b"D01".to_vec(), .Some([7]), saved, mut report)
+    assert report.differences.is_empty() && report.scalar_checks == 2
+    compare_emission(0, b"D01".to_vec(), .None, saved, mut report)
+    assert report.differences == ["reserved launch country emission 0.naval_base: replay \"native-null provider\", save [NavalBaseOccurrence { province: 7, countries: [[71, 69, 82]] }]"]
+}

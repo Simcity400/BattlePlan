@@ -1,0 +1,146 @@
+/// The lists that each country keeps of its states and commanders.
+namespace oracle.rest.country_rosters
+
+/// Holds the lists of `CountryCounterInputs` against the save. It makes no group of its own. `countries` are the rows of Countries, in the
+/// order of the table. Who: `oracle.rest.pass_inputs`, in the group "CountryCounterInputs".
+pub fn compare_lists(rows: [record.tables.domains.presentation.CountryCounterInputRow], save: content.save.Save, countries: [record.tables.domains.world.CountryRow], mut report: oracle.Report) fails { record.Invalid } {
+    let states = held_states(save)
+    let leaders = leaders_by_character(save.characters.manager)?
+    for row in rows {
+        let .Some(at) = oracle.found(countries.len(), { place => countries[place].id.to_u64() }, row.country.to_u64()) else { fail oracle.invalid("country roster has no recorded country") }
+        let label = "CountryCounterInputs ${oracle.text_of(countries[at].tag)}"
+        note_runtime_only(row, label, mut report)
+        let .Some(country) = save.countries.get_view(countries[at].tag) else {
+            report.difference("$label country", "recorded", "absent from save")
+            continue
+        }
+        compare_states(row, countries[at].tag, states, country, label, mut report)
+        compare_leaders(row, save.characters, countries[at].tag, leaders, label, mut report)
+    }
+    report.limitation(
+        "owned and controlled states and military leader rosters compare as sets; their order, duplicate multiplicity and null slots are outside this comparison, and controlled states assume nonzero province membership as the existing count comparison does; cores compare in saved native order",
+        "CountryCounterInputs owned/controlled states and leader rosters"
+    )
+}
+
+/// What the save has nothing beside.
+priv fn note_runtime_only(row: record.tables.domains.presentation.CountryCounterInputRow, label: str, mut report: oracle.Report) {
+    if report.recorded(row.co_belligerents, "CountryCounterInputs.co_belligerents", { => label.clone() }) is .Some(cache) {
+        report.limitation(
+            if cache.is_some() { "the directed alliance cache truth is runtime-only; saved wars and factions cannot certify rebuild timing" } else { "directed co-belligerent cache was unavailable at capture" },
+            "$label.co_belligerents"
+        )
+    }
+    if report.recorded(row.zero_war, "CountryCounterInputs.zero_war", { => label.clone() }) is .Some(war) {
+        report.limitation(
+            if war.is_some() { "slot-zero relation war-pointer presence and raw retired byte are runtime-only; zero is outside the saved country census" } else { "slot-zero war operands were unavailable at capture" },
+            "$label.zero_war"
+        )
+    }
+    if report.recorded(row.zero_subject, "CountryCounterInputs.zero_subject", { => label.clone() }) is .Some(subject) {
+        report.limitation(
+            if subject.is_some() { "slot-zero subject pointer/type/raw parties are runtime-only: the saved relation matrix omits slot0; native VM witnesses are required" } else { "slot-zero subject operands were unavailable at capture" },
+            "$label.zero_subject"
+        )
+    }
+}
+
+/// Which states each country owns and controls, by the save.
+priv struct HeldStates { owned: std.BTreeMap<Vec<u8>, std.BTreeSet<u64>>, controlled: std.BTreeMap<Vec<u8>, std.BTreeSet<u64>> }
+priv fn held_states(save: content.save.Save) -> HeldStates {
+    let states = HeldStates { owned: std.BTreeMap.new(), controlled: std.BTreeMap.new() }
+    save.states.for_each { id, state =>
+        if state.owner is .Some(owner) { add_state(mut states.owned, owner, id) }
+        if state.controller is .Some(controller) { add_state(mut states.controlled, controller, id) } else if state.owner is .Some(owner) { add_state(mut states.controlled, owner, id) }
+    }
+    states
+}
+priv fn add_state(mut held: std.BTreeMap<Vec<u8>, std.BTreeSet<u64>>, tag: Vec<u8>, id: u32) {
+    let own = held.remove(tag) ?? std.BTreeSet.new()
+    let _ = own.insert(id.to_u64())
+    held.insert(tag.clone(), own)
+}
+/// Owned and controlled states as sets, cores in the order of the save.
+priv fn compare_states(row: record.tables.domains.presentation.CountryCounterInputRow, tag: Vec<u8>, states: HeldStates, country: content.save.Country, label: str, mut report: oracle.Report) {
+    if report.recorded(row.owned_states, "CountryCounterInputs.owned_states", { => label.clone() }) is .Some(kept) { compare_roster(wide(oracle.there(kept)), states.owned.get_cloned(tag) ?? std.BTreeSet.new(), "$label.owned_states", mut report) }
+    if report.recorded(row.controlled_states, "CountryCounterInputs.controlled_states", { => label.clone() }) is .Some(kept) {
+        compare_roster(wide(oracle.there(kept)), states.controlled.get_cloned(tag) ?? std.BTreeSet.new(), "$label.controlled_states", mut report)
+    }
+    let .Some(cores) = report.recorded(row.core_states, "CountryCounterInputs.core_states", { => label.clone() }) else { return }
+    let .Some(ids) = oracle.there(cores) else {
+        report.limitation(UNAVAILABLE, "$label.core_states")
+        return
+    }
+    if ids.contains(0) { report.limitation("saved cores dereference state pointers and cannot certify null roster slots recorded as zero", "$label.core_states") }
+    report.check({ => "$label.core_states" }, [id for id in ids.view_of() if id != 0], country.cores)
+}
+priv const UNAVAILABLE: str = "country roster operand was unavailable at capture"
+priv fn wide(ids: Option<view Vec<u32>>) -> Option<Vec<u64>> { if ids is .Some(list) { .Some([id.to_u64() for id in list.view_of()]) } else { .None } }
+/// Compares as sets; an empty place of the list is only noted.
+priv fn compare_roster(recorded: Option<Vec<u64>>, expected: std.BTreeSet<u64>, label: str, mut report: oracle.Report) {
+    let .Some(ids) = oracle.there(recorded) else {
+        report.limitation(UNAVAILABLE, label.clone())
+        return
+    }
+    if ids.contains(0) { report.limitation("saved state ownership and active character roles cannot certify null country roster slots recorded as zero", label.clone()) }
+    let actual = oracle.numbers_of(ids.len(), { at => ids[at] })
+    let _ = actual.remove(0)
+    report.check_set(label, actual, expected)
+}
+
+/// The commanders of the save by their character: handle and category.
+priv fn leaders_by_character(manager: Option<content.save.characters.Manager>) -> std.BTreeMap<u64, (u64, i32)> fails { record.Invalid } {
+    let leaders: std.BTreeMap<u64, (u64, i32)> = std.BTreeMap.new()
+    let twice: Option<u64> = .None
+    if oracle.there(manager) is .Some(own) {
+        own.unit_leaders.for_each { _, leader =>
+            if leaders.contains(leader.character) { if twice.is_none() { twice = .Some(leader.character) } } else { leaders.insert(leader.character, (leader.id, leader.category)) }
+        }
+    }
+    if twice is .Some(character) { fail oracle.invalid("duplicate saved military leader roles for character $character") }
+    leaders
+}
+priv fn compare_leaders(row: record.tables.domains.presentation.CountryCounterInputRow, saved: content.save.characters.Pack, tag: Vec<u8>, leaders: std.BTreeMap<u64, (u64, i32)>, label: str, mut report: oracle.Report) {
+    let armies = report.recorded(row.army_leaders, "CountryCounterInputs.army_leaders", { => label.clone() })
+    let navies = report.recorded(row.navy_leaders, "CountryCounterInputs.navy_leaders", { => label.clone() })
+    let .Some(manager) = oracle.there(saved.manager) else {
+        report.limitation("save lacks character_manager; army/navy roster sets cannot be joined to saved roles", "$label.army_leaders/navy_leaders")
+        return
+    }
+    let statuses: Vec<content.save.characters.CharacterStatus> = []
+    let is_known = false
+    if saved.character_status.get_view(tag) is .Some(own) {
+        is_known = own.all({ status => status.unit_leader.is_some() })
+        statuses = own.to_owned()
+    }
+    if !is_known {
+        report.limitation("save lacks complete active unit_leader status bytes; army/navy roster membership cannot be reconstructed", "$label.army_leaders/navy_leaders")
+        return
+    }
+    let (army, navy): (std.BTreeSet<u64>, std.BTreeSet<u64>) = (std.BTreeSet.new(), std.BTreeSet.new())
+    let is_whole = true
+    for status in statuses {
+        if status.unit_leader != .Some(true) { continue }
+        let role = leaders.get_cloned(status.character)
+        if role is .Some((id, category)) && category < 2 { let _ = army.insert(id) } else if role is .Some((id, category)) && category == 2 { let _ = navy.insert(id) } else {
+            let is_operative = manager.characters.get_view(status.character) is .Some(character) && character.operative.is_some()
+            if !is_operative {
+                is_whole = false
+                report.limitation("active saved unit_leader status has no serialized military role or operative reference", "$label character ${status.character}")
+            }
+        }
+    }
+    if !is_whole { return }
+    if armies is .Some(kept) { compare_roster(kept.to_owned(), army, "$label.army_leaders", mut report) }
+    if navies is .Some(kept) { compare_roster(kept.to_owned(), navy, "$label.navy_leaders", mut report) }
+}
+
+test "a roster is compared as a set without its empty places" {
+    let report = oracle.Report.new(.None)
+    compare_roster(.Some([7, 0, 5, 7]), oracle.numbers_of(2, { at => 5 + 2 * at }), "x.owned_states", mut report)
+    assert report.differences.is_empty() && report.limitations.len() == 1 && report.scalar_checks == 1
+    compare_roster(.Some([7]), oracle.numbers_of(2, { at => 5 + 2 * at }), "x.owned_states", mut report)
+    assert report.differences == ["x.owned_states: replay {7}, save {5, 7}"]
+    compare_roster(.None, std.BTreeSet.new(), "x.owned_states", mut report)
+    assert report.scalar_checks == 2 && report.limitations.len() == 2
+}

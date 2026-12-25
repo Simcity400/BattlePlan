@@ -1,0 +1,241 @@
+/// Leaders of countries, advisors, and the traits of these roles.
+namespace oracle.state.characters
+
+priv const COUNTRY_LEADER: u8 = record.tables.domains.intelligence.CharacterRoleTraitRow.COUNTRY_LEADER
+priv const ADVISOR: u8 = record.tables.domains.intelligence.CharacterRoleTraitRow.ADVISOR
+priv const SCIENTIST: u8 = record.tables.domains.intelligence.CharacterRoleTraitRow.SCIENTIST
+
+/// The ideologies under which each character leads a country, rising, by the character's whole number.
+pub fn leader_role_keys(captured: oracle.Captured) -> std.BTreeMap<u64, Vec<i32>> fails { record.Invalid } {
+    let rows: Vec<record.tables.domains.intelligence.CountryLeaderRoleRow> = captured.frame.complete()?
+    let keys: std.BTreeMap<u64, Vec<i32>> = std.BTreeMap.new()
+    role_places(rows).for_each { character, places => keys.insert(character, [rows[at].ideology for at in places]) }
+    keys
+}
+/// Where the roles of each character stand, rising by ideology with its sign. That is the order in which the save has them; the table has
+/// the negative ones last.
+priv fn role_places(rows: [record.tables.domains.intelligence.CountryLeaderRoleRow]) -> std.BTreeMap<u64, Vec<u64>> {
+    let order: Vec<u64> = [at for at in 0..rows.len()]
+    order.sort_by { a, b => rows[a].ideology.cmp(rows[b].ideology) }
+    let places: std.BTreeMap<u64, Vec<u64>> = std.BTreeMap.new()
+    for at in order {
+        let character = character_handle(rows[at].character)
+        let own = places.remove(character) ?? []
+        own.push(at)
+        places.insert(character, own)
+    }
+    places
+}
+
+fn compare_country_leader_roles(read: Result<Vec<record.tables.domains.intelligence.CountryLeaderRoleRow>, record.Invalid>, manager: content.save.characters.Manager, countries: oracle.Countries, tokens: oracle.Tokens, mut report: oracle.Report) fails { record.Invalid } {
+    let rows = record.derive.kept(read)?.view_of()
+    let seen: std.BTreeSet<(u32, i32)> = std.BTreeSet.new()
+    for row in rows {
+        if !seen.insert((row.character, row.ideology)) { fail oracle.invalid("duplicate country leader role key") }
+        let character = character_handle(row.character)
+        if manager.characters.get_view(character) is .Some(expected) {
+            report.equal({ => "country leader $character/${row.ideology}.country" }, country_of(row.country, countries)?, oracle.lent(expected.country))
+        } else { membership(mut report, "country leader character", character, true) }
+    }
+    let places = role_places(rows)
+    let count: u64 = 0
+    manager.characters.for_each { id, character =>
+        let own = places.remove(id) ?? []
+        let expected = character.country_leaders.len()
+        report.equal({ => "country leader character $id role count" }, own.len(), expected)
+        count += std.num.min(own.len(), expected)
+        if own.len() != expected { report.limitation("current leader ideologies cannot be joined while the signed role-map census differs", "CountryLeaderRoles character $id") } else {
+            for i in 0..own.len() {
+                let row = rows[own[i]]
+                compare_ideology(row, character.country_leaders[i].ideology, "country leader $id/${row.ideology}.current_ideology", tokens, mut report)
+            }
+        }
+    }
+    report.compared("CountryLeaderRoles (per-character census)", count)
+    report.limitation(
+        "country leader serializer does not write numeric role-map keys; the oracle compares the per-character census and joins trait and party-leader rows by signed map order",
+        "CountryLeaderRoles.ideology, PartyLeaders.role"
+    )
+    report.limitation("persistent country leader and advisor roles do not assert ruling status or cabinet appointment; those require same-hour political membership", "CountryLeaderRoles, AdvisorRoles")
+}
+priv fn compare_ideology(row: record.tables.domains.intelligence.CountryLeaderRoleRow, expected: Vec<u8>, label: str, tokens: oracle.Tokens, mut report: oracle.Report) {
+    let .Some(kept) = report.recorded(row.current_ideology, "CountryLeaderRoles.current_ideology", { => label.clone() }) else { return }
+    let .Some(read) = kept else {
+        report.limitation("current country-leader ideology unavailable from native capture", label.clone())
+        return
+    }
+    let .Some(token) = read else {
+        report.difference(label, "native null ideology", expected)
+        return
+    }
+    compare_word(mut report, { => label.clone() }, tokens, token.to_i32(), expected)
+}
+
+fn compare_advisors(captured: oracle.Captured, traits: Result<Vec<record.tables.domains.intelligence.CharacterRoleTraitRow>, record.Invalid>, manager: content.save.characters.Manager, countries: oracle.Countries, tokens: oracle.Tokens, definitions: Result<content.military.leader_traits.LeaderTraits, str>, mut report: oracle.Report) fails { record.Invalid } {
+    let rows: Vec<record.tables.domains.intelligence.AdvisorRoleRow> = captured.frame.complete()?
+    let seen: std.BTreeSet<(u64, u32)> = std.BTreeSet.new()
+    let count: u64 = 0
+    for row in rows {
+        let id = character_handle(row.character)
+        if !seen.insert((id, row.ordinal)) { fail oracle.invalid("duplicate advisor role position") }
+        let label = "advisor ${oracle.debugged((id, row.ordinal))}"
+        note_advisor_columns(row, label, traits, tokens, definitions, mut report)
+        let .Some(character) = manager.characters.get_view(id) else {
+            membership(mut report, "advisor character", id, true)
+            continue
+        }
+        if row.ordinal.to_u64() >= character.advisors.len() {
+            membership(mut report, "advisor role", (id, row.ordinal), true)
+            continue
+        }
+        let expected: view content.save.characters.Advisor = character.advisors[row.ordinal]
+        count += 1
+        report.equal({ => "$label.country" }, country_of(row.country, countries)?, oracle.lent(character.country))
+        compare_optional_text(mut report, { => "$label.slot" }, row.slot, expected.slot)
+        compare_optional_text(mut report, { => "$label.idea_token" }, row.idea, expected.idea)
+    }
+    manager.characters.for_each { id, character =>
+        for ordinal in 0..character.advisors.len() {
+            let key = (id, ordinal.to_u32())
+            if !seen.contains(key) { membership(mut report, "advisor role", key, false) }
+        }
+    }
+    report.compared("AdvisorRoles", count)
+    report.limitation("advisor serializer emits slot and idea_token from the role object, not the native map key; ordered role values are compared but map-key bytes are not", "AdvisorRoles.key")
+}
+/// The two columns that no save has: the keys of the tooltip, which can at least be held against the content, and the modifiers.
+priv fn note_advisor_columns(row: record.tables.domains.intelligence.AdvisorRoleRow, label: str, traits: Result<Vec<record.tables.domains.intelligence.CharacterRoleTraitRow>, record.Invalid>, tokens: oracle.Tokens, definitions: Result<content.military.leader_traits.LeaderTraits, str>, mut report: oracle.Report) {
+    if report.recorded(row.tooltip_keys, "AdvisorRoles.tooltip_keys", { => "$label.tooltip_keys" }) is .Some(kept) {
+        if oracle.there(kept) is .Some(keys) {
+            report.limitation("the advisor save writer omits the tooltip string table; the structural content check cannot certify its occupied-slot order or refresh history", "$label.tooltip_keys")
+            check_tooltip_keys(row, keys.view_of(), traits, tokens, definitions, mut report)
+        } else { report.limitation("AdvisorRoles.tooltip_keys is explicitly unavailable", "$label.tooltip_keys") }
+    }
+    if report.recorded(row.modifier_cache, "AdvisorRoles.modifier_cache", { => "$label.modifier_cache" }) is .Some(cache) {
+        if cache.is_some() { report.limitation("the advisor save writer saves traits and the own modifier block, not the independently rebuilt modifier cache", "$label.modifier_cache.entries") } else {
+            report.limitation("AdvisorRoles.modifier_cache is explicitly unavailable", "$label.modifier_cache")
+        }
+    }
+}
+/// Whether every key of an advisor's tooltip stands in the content of one of the traits it is recorded with.
+priv fn check_tooltip_keys(row: record.tables.domains.intelligence.AdvisorRoleRow, keys: [Vec<u8>], traits: Result<Vec<record.tables.domains.intelligence.CharacterRoleTraitRow>, record.Invalid>, tokens: oracle.Tokens, definitions: Result<content.military.leader_traits.LeaderTraits, str>, mut report: oracle.Report) {
+    let label = "advisor ${row.character}/${row.ordinal}.tooltip_keys"
+    let .Ok(known) = definitions else {
+        report.limitation("advisor tooltip structural check lacks the recorded content's trait definitions", label)
+        return
+    }
+    if traits is .Err(refused) {
+        report.limitation("advisor tooltip structural check lacks CharacterRoleTraits: ${refused.why}", label)
+        return
+    }
+    let .Ok(rows) = traits else { return }
+    let authored: std.BTreeSet<Vec<u8>> = std.BTreeSet.new()
+    let at = rows.view_of().partition_point({ one => (one.character, one.kind, one.role) < (row.character, ADVISOR, row.ordinal) })
+    if at < rows.len() && rows[at].character == row.character && rows[at].kind == ADVISOR && rows[at].role == row.ordinal {
+        let named = try advisor_trait_names(rows[at], tokens, definitions)
+        if named.is_err() {
+            report.limitation("advisor tooltip structural check cannot identify every recorded trait", label)
+            return
+        }
+        for ordinal in rows[at].definitions { if known.by_ordinal(ordinal) is .Some(definition) { for text in definition.modifiers.tooltips() { let _ = authored.insert(std.bytes.of_str(text)) } } }
+    }
+    for ordinal in 0..keys.len() { if !authored.contains(keys[ordinal]) { report.difference("$label[$ordinal]", keys[ordinal], "key in a recorded trait's content") } }
+    report.compared("AdvisorRoles.tooltip_keys (content membership)", keys.len())
+}
+
+/// Why the traits of a role have no names to compare: nobody knows one, or the number and the content name different ones.
+priv enum Unnamed { Unknown { why: str }, Another { ordinal: u32, token: str, key: str } }
+/// The names of an advisor's traits as the content spells them, since the game saves them so.
+priv fn advisor_trait_names(row: record.tables.domains.intelligence.CharacterRoleTraitRow, tokens: oracle.Tokens, definitions: Result<content.military.leader_traits.LeaderTraits, str>) -> Vec<Vec<u8>> fails { Unnamed } {
+    if definitions is .Err(why) { fail Unnamed.Unknown { why: "(content's country-leader traits unavailable: $why)" } }
+    let .Ok(known) = definitions else { fail Unnamed.Unknown { why: "" } }
+    if row.definitions.len() != row.tokens.len() { fail Unnamed.Unknown { why: "(${row.definitions.len()} definitions for ${row.tokens.len()} tokens)" } }
+    let names: Vec<Vec<u8>> = Vec.with_capacity(row.tokens.len())
+    for at in 0..row.tokens.len() {
+        let (token, ordinal) = (row.tokens[at], row.definitions[at])
+        let .Some(definition) = known.by_ordinal(ordinal) else { fail Unnamed.Unknown { why: "definition $ordinal (not determined by the content)" } }
+        let key = std.bytes.of_str(definition.token)
+        // The game gives no number to such a name.
+        let is_refused = key.is_empty() || key[0] == '-' || (key[0] >= '0' && key[0] <= '9')
+        let word = tokens.word(token)
+        if !is_refused && word.is_none() { fail Unnamed.Unknown { why: "token $token" } }
+        let literal: Vec<u8> = if word is .Some(own) { content.parser.c_string(own.view_of()).to_vec() } else { [] }
+        let is_same = if is_refused { token == 0 } else { record.derive.small_letters(literal) == record.derive.small_letters(key) }
+        if !is_same {
+            let shown = if word.is_some() { "$token ${std.text.from_utf8_lossy(literal)}" } else { "$token" }
+            fail Unnamed.Another { ordinal, token: shown, key: definition.token.clone() }
+        }
+        names.push(key)
+    }
+    names
+}
+/// The names of the traits of any other role, by the recorded words.
+priv fn trait_words(row: record.tables.domains.intelligence.CharacterRoleTraitRow, tokens: oracle.Tokens) -> Vec<Vec<u8>> fails { Unnamed } {
+    let names: Vec<Vec<u8>> = Vec.with_capacity(row.tokens.len())
+    for token in row.tokens {
+        let .Some(word) = tokens.word(token) else { fail Unnamed.Unknown { why: "token $token" } }
+        names.push(content.parser.c_string(word.view_of()).to_vec())
+    }
+    names
+}
+
+fn compare_role_traits(read: Result<Vec<record.tables.domains.intelligence.CharacterRoleTraitRow>, record.Invalid>, roles: Result<Vec<record.tables.domains.intelligence.CountryLeaderRoleRow>, record.Invalid>, manager: content.save.characters.Manager, tokens: oracle.Tokens, definitions: Result<content.military.leader_traits.LeaderTraits, str>, mut report: oracle.Report) fails { record.Invalid } {
+    let rows = record.derive.kept(read)?.view_of()
+    let leaders = record.derive.kept(roles)?.view_of()
+    let places = role_places(leaders)
+    let unnamed: Vec<str> = []
+    let compared: u64 = 0
+    manager.characters.for_each { id, character =>
+        let own = places.remove(id) ?? []
+        let keys: Vec<i32> = [leaders[at].ideology for at in own]
+        let expected = saved_traits(id, character, keys, mut report)
+        let from = rows.partition_point({ row => character_handle(row.character) < id })
+        let to = rows.partition_point({ row => character_handle(row.character) <= id })
+        for at in from..to {
+            let row: view record.tables.domains.intelligence.CharacterRoleTraitRow = rows[at]
+            let label = "CharacterRoleTraits $id/${row.kind}/${row.role}"
+            let .Some(saved) = expected.remove((row.kind, row.role)) else {
+                membership(mut report, "CharacterRoleTraits", (id, (row.kind, row.role)), true)
+                continue
+            }
+            let named = if row.kind == ADVISOR { try advisor_trait_names(row, tokens, definitions) } else { try trait_words(row, tokens) }
+            match named {
+                .Err(.Unknown { why }) => unnamed.push("$label $why")
+                .Err(.Another { ordinal, token, key }) => report.difference("$label definition $ordinal: recorded token, content key", token, key)
+                .Ok(names) => {
+                    compared += 1
+                    report.scalar_checks += 1
+                    if names != saved { report.difference(label, texts(names), texts(saved)) }
+                }
+            }
+        }
+        expected.for_each { key, _ => membership(mut report, "CharacterRoleTraits", (id, key), false) }
+    }
+    for row in rows {
+        let id = character_handle(row.character)
+        if !manager.characters.contains(id) { membership(mut report, "CharacterRoleTraits character", (id, row.kind, row.role), true) }
+    }
+    if !unnamed.is_empty() { report.limitation("role traits the recorded lexical dictionary, or for an advisor the content's country-leader traits, cannot name are not compared", std.text.join(unnamed, ", ")) }
+    report.compared("CharacterRoleTraits", compared)
+    report.limitation(
+        "the country-leader role writer saves traits by token rather than database ordinal, so the recorded country-leader definitions are not compared; an advisor row's definitions select the keys used for its saved trait names",
+        "CharacterRoleTraits.definitions"
+    )
+}
+priv fn texts(names: [Vec<u8>]) -> Vec<str> { [std.text.from_utf8_lossy(name) for name in names] }
+/// The traits of each role of a saved character, by the kind of the role and its number. Those of a leader are found by the ideologies in
+/// `keys`, which are of no use when there are more or fewer of them than saved roles.
+priv fn saved_traits(id: u64, character: content.save.characters.Character, keys: [i32], mut report: oracle.Report) -> std.BTreeMap<(u8, u32), Vec<Vec<u8>>> {
+    let traits: std.BTreeMap<(u8, u32), Vec<Vec<u8>>> = std.BTreeMap.new()
+    let is_joined = keys.len() == character.country_leaders.len()
+    for at in 0..character.country_leaders.len() {
+        let role: view content.save.characters.CountryLeader = character.country_leaders[at]
+        if role.traits.is_empty() { continue }
+        if is_joined { traits.insert((COUNTRY_LEADER, keys[at].to_u32()), role.traits.clone()) } else {
+            report.difference("CharacterRoleTraits $id country leader ${std.text.from_utf8_lossy(role.ideology)}", "${keys.len()} recorded roles", "${character.country_leaders.len()} saved roles")
+        }
+    }
+    for ordinal in 0..character.advisors.len() { if !character.advisors[ordinal].traits.is_empty() { traits.insert((ADVISOR, ordinal.to_u32()), character.advisors[ordinal].traits.clone()) } }
+    if oracle.there(character.scientist) is .Some(scientist) && oracle.there(scientist.traits) is .Some(own) { traits.insert((SCIENTIST, 0), own.to_owned()) }
+    traits
+}
