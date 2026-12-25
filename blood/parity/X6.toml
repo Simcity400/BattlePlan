@@ -46,4 +46,4 @@ case = "lua"
 line = "'756e636f6c6c6563746564' = "
 lines = 2
 reason = "What collectgarbage(\"count\") says before Lua has collected for the first time: about 1 KB less than in the Rust app, where the library mlua has made garbage by then. After a collection both say the same. So the two collect at other moments. A script can see that in one more way: a text key that it takes out of a table and sets again may come to stand in another place of the order if Lua has collected in between. The defines of the game and of the mod are equal."
-approved = false
+approved = true
