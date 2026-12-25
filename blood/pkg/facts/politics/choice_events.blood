@@ -80,11 +80,16 @@ impl facts.sweep.Lasting for ChoiceEvents {
     fn is_sound(found: ChoiceEvents, first: i32, through: i32) -> bool {
         let (texts, scopes) = (found.texts.len(), found.scopes.len())
         let hours: Vec<i32> = [event.at for event in found.events]
-        facts.sweep.in_hours(hours, first, through) && found.events.all({ event => (event.text is .None || is_text(event.text ?? 0, texts)) && (event.scopes is .None || is_text(event.scopes ?? 0, scopes)) })
+        facts.sweep.in_hours(hours, first, through) && found.events.all({ event => event.is_sound(texts, scopes) })
             && found.scopes.all({ own => are_scopes(own, texts) })
             && facts.sweep.is_sound_dark(found.dark, texts, first, through) && facts.sweep.is_sound_dark(found.unplaced, texts, first, through)
     }
     fn memory(found: ChoiceEvents) -> u64 { facts.sweep.list_bytes(found.events) + scopes_bytes(found.scopes) + facts.sweep.list_bytes(found.dark) + facts.sweep.list_bytes(found.unplaced) + facts.sweep.texts_bytes(found.texts) }
+}
+/// Of a window `number` is the place of the event's word, and both of its texts are looked up.
+priv fn ChoiceEvent.is_sound(event: ChoiceEvent, texts: u64, scopes: u64) -> bool {
+    let is_told = if event.what == .Shown { event.text is .Some(_) && event.number is .Some(place) && place >= 0 && place < texts.to_i64() } else { event.what != .Listed || event.text is .Some(_) }
+    is_told && is_place(event.text, texts) && is_place(event.scopes, scopes)
 }
 fn scopes_bytes(scopes: Vec<FoundScopes>) -> u64 {
     let bytes = facts.sweep.list_bytes(scopes)

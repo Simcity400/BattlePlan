@@ -23,8 +23,8 @@ priv struct Other { hour: i32, table: u32, plane: u32, row: u32, state: record.f
 @derive(Copy)
 priv struct OtherStand { hour: i32, table: u64, stand: facts.kit.Stand }
 /// How the tables stand for one of those who look: where a column is damaged that only another one reads, his table is whole. The list
-/// is that of `Past.others`, for standings.
-priv struct Viewer { now: Vec<facts.kit.Stand>, stood: Vec<bool>, others: Vec<OtherStand>, done: u64 }
+/// is that of `Past.others`, for standings. `damaged`: whether something damaged hides the table in the hour that the sweeps are called with.
+priv struct Viewer { now: Vec<facts.kit.Stand>, damaged: Vec<bool>, stood: Vec<bool>, others: Vec<OtherStand>, done: u64 }
 priv const ALIVE: u32 = std.u32.MAX
 /// Which rows the recorder read in an hour in which the table is there only in part.
 priv const MARKS: u32 = std.u32.MAX - 1
@@ -44,11 +44,13 @@ pub struct Past {
     viewers: Vec<Viewer>
     /// Whose standings the tables show.
     viewer: u64
+    /// What nobody looks at after the first hour of the run: a table and one of its columns, or `ALIVE` for all of it.
+    over: Vec<(u64, u32)> = []
 }
 
 fn Past.new(move tables: Vec<facts.kit.TableAt>) -> Past {
     let moves: Vec<Moves> = [Moves { touched: [], died: [], stood: false } for _ in tables]
-    let first = Viewer { now: [table.stand for table in tables], stood: [false for _ in tables], others: [], done: 0 }
+    let first = Viewer { now: [table.stand for table in tables], damaged: [false for _ in tables], stood: [false for _ in tables], others: [], done: 0 }
     Past { hour: 0, whole: true, tables: facts.kit.Tables { hour: 0, held: move tables }, moves, others: [], done: 0, viewers: [first], viewer: 0, logs: [] }
 }
 /// So many look at the tables. Nothing has moved yet.
@@ -71,6 +73,9 @@ priv fn Past.place_of(past: Past, table: facts.kit.Table) -> u64 {
     assert place < past.moves.len()
     place
 }
+/// Whether a table cannot be told in the hour that the sweep is called with because something in the file is damaged. False when it was the
+/// recorder that could not tell it.
+pub fn Past.is_damaged(past: Past, table: facts.kit.Table) -> bool { past.viewers[past.viewer].damaged[past.place_of(table)] }
 /// Whether a row of a table came, went or changed in this hour, or everything is new.
 pub fn Past.moved(past: Past, table: facts.kit.Table) -> bool {
     let moves: view Moves = past.moves[past.place_of(table)]
@@ -160,6 +165,7 @@ priv fn put(mut plane: record.file.Plane, row: u64, state: record.file.State, nu
 /// Goes to `hour` of a run that began at `first`, in which nothing has moved yet.
 fn Past.begin(mut past: Past, hour: i32, first: i32) {
     assert past.done == past.others.len()
+    if hour != first { for (table, plane) in std.mem.replace(mut past.over, []) { past.close(table, plane) } }
     past.hour = hour
     past.tables.hour = hour
     past.whole = hour == first
@@ -170,8 +176,22 @@ fn Past.begin(mut past: Past, hour: i32, first: i32) {
     }
     for viewer in mut past.viewers { for stood in mut viewer.stood { stood = false } }
 }
-/// From this hour on a table stands so for one of those who look. `turn_to` shows it.
-fn Past.stand_for(mut past: Past, viewer: u64, table: u64, stand: facts.kit.Stand) {
+/// Something damaged hides a table from everybody who looks, or no longer does.
+fn Past.hide(mut past: Past, table: u64, is_damaged: bool) { for viewer in mut past.viewers { viewer.damaged[table] = is_damaged } }
+/// Lets go of a column that nobody looks at any more. Asking for it, or for a table of which nothing is left, stops the program.
+priv fn Past.close(mut past: Past, table: u64, plane: u32) {
+    if plane == ALIVE { past.tables.held[table].is_current = false; return }
+    let field = past.tables.held[table].fields[plane.to_u64()]
+    past.tables.held[table].places[field.column.to_u64()] = facts.kit.NOWHERE
+    past.tables.held[table].planes[plane.to_u64()] = record.file.Plane.unrecorded(field.kind(), 0)
+}
+/// Whether nobody looks at a column any more, or at the whole table.
+fn Past.is_closed(past: Past, table: u64, plane: u32) -> bool {
+    !past.tables.held[table].is_current || (plane != ALIVE && past.tables.held[table].places[past.tables.held[table].fields[plane.to_u64()].column.to_u64()] == facts.kit.NOWHERE)
+}
+/// From this hour on a table stands so for one of those who look. `turn_to` shows it. `is_damaged`: it stands so because of damage.
+fn Past.stand_for(mut past: Past, viewer: u64, table: u64, stand: facts.kit.Stand, is_damaged: bool) {
+    past.viewers[viewer].damaged[table] = is_damaged
     let was = past.viewers[viewer].now[table]
     if was == stand { return }
     past.viewers[viewer].others.push(OtherStand { hour: past.hour, table, stand: was })
@@ -181,7 +201,7 @@ fn Past.stand_for(mut past: Past, viewer: u64, table: u64, stand: facts.kit.Stan
 }
 /// The same where only one looks.
 fn Past.stand(mut past: Past, table: u64, stand: facts.kit.Stand) {
-    past.stand_for(0, table, stand)
+    past.stand_for(0, table, stand, false)
     past.turn_to(0)
 }
 fn Past.change(mut past: Past, table: u64, plane: u32, change: Change, bytes: [u8]) {

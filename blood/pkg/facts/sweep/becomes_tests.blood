@@ -8,8 +8,10 @@ fn Past.becomes(mut past: Past, hour: i32, first: i32, tables: [facts.kit.TableA
         let next: view facts.kit.TableAt = tables[table]
         past.stand(table, next.stand)
         for row in 0..next.keys.len() {
+            if past.is_closed(table, ALIVE) { continue }
             if (hour == first && next.alive.state(row) == .Value) || !next.alive.same_cell(row, past.tables.held[table].alive, row) { past.change(table, ALIVE, cell_change(next.alive, row, hour), []) }
             for plane in 0..next.planes.len() {
+                if past.is_closed(table, plane.to_u32()) { continue }
                 if !next.planes[plane].same_cell(row, past.tables.held[table].planes[plane], row) {
                     let bytes: Vec<u8> = if next.planes[plane].kind == .Bytes { next.planes[plane].bytes(row).to_vec() } else { [] }
                     past.change(table, plane.to_u32(), cell_change(next.planes[plane], row, hour), bytes)
@@ -20,10 +22,12 @@ fn Past.becomes(mut past: Past, hour: i32, first: i32, tables: [facts.kit.TableA
     past.settle()
 }
 fn Past.starting(tables: [facts.kit.TableAt]) -> Past { Past.new(tables.to_vec()) }
-/// The same for one sweep: as in a recording, a row that it did not name stops the test.
+/// The same for one sweep: as in a recording, a row that it did not name stops the test, and so does after the first hour a column that it said
+/// to look at only then.
 fn Past.starting_for<S: Sweep>(sweep: S, tables: [facts.kit.TableAt]) -> Past {
     let past = Past.starting(tables)
     past.look_only_at(sweep.only())
+    past.over = over_after_first(sweep.reads(), sweep.reads_first(), past.tables.held)
     past
 }
 priv fn cell_change(plane: record.file.Plane, row: u64, hour: i32) -> Change {
