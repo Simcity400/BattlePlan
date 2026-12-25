@@ -80,7 +80,7 @@ priv fn asked(own: campaign.open.Campaign, line: u64, hour: i32, dataset: facts.
         let names = own.names(line, mut out, place, rows) catch { why => fail failed(why.text()) }
         said.push(", ${names.texts.len()} names of ${rows.len()}")
         let keys = own.keys(line, mut out, place, rows) catch { why => fail failed(why.text()) }
-        if !keys.words.is_empty() { said.push(", the first ${keys.words[0]}") }
+        if !keys.spelled.is_empty() { said.push(", the first ${keys.spelled[0]}") }
     }
     for place in 0..out.pages.len() {
         let rows: Vec<u32> = [row.to_u32() for row in 0..out.pages[place].page.rows.len()]
@@ -102,7 +102,7 @@ priv fn drawn(own: campaign.open.Campaign, line: u64, hour: i32, tag: str) needs
     let on = views.shared.Ground { recording: own.recording, kept: own.held_columns(), found: own.held_findings(), world, tenures: own.of_line(line).tenures, at, began: own.began(line), own_hours: record.hour.Held.at(hour) }
     for view in views.all.every_view() {
         let sheet = view.sheet()
-        for country in ["", shown] {
+        for country in ["", shown.clone()] {
             let given: std.BTreeMap<str, settings.widgets.OptionValue> = std.BTreeMap.new()
             if !country.is_empty() { for offer in sheet.offers { if offer.kind is .Country { given.insert(offer.name.clone(), .Country(.Some(country.clone()))) } else if offer.kind is .Countries { given.insert(offer.name.clone(), .Countries([country.clone()])) } } }
             if !country.is_empty() && given.is_empty() { continue }
