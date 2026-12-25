@@ -1,0 +1,71 @@
+namespace ui.controls
+
+/// What a bar stands for: how much is seen of something longer, and how far that is moved.
+@derive(Copy, Eq)
+pub struct Way { pub seen: draw.marks.Rect, pub whole: f32, pub offset: f32, pub across: bool }
+priv fn Way.start(w: Way) -> f32 { if w.across { w.seen.x0 } else { w.seen.y0 } }
+priv fn Way.room(w: Way) -> f32 { if w.across { w.seen.width() } else { w.seen.height() } }
+pub fn Way.most(w: Way) -> f32 { (w.whole - w.room()).max(0.0) }
+/// Whether there is more than is seen.
+pub fn Way.is_long(w: Way) -> bool { w.room().ceil() < w.whole }
+/// The room for a bar as wide as `width` at the lower or the right edge, but in sight.
+priv fn Way.bar(w: Way, width: f32, clip: draw.marks.Rect) -> draw.marks.Rect {
+    if w.across { draw.marks.Rect { y0: w.seen.y1.min(clip.y1) - width, y1: w.seen.y1.min(clip.y1), ..w.seen } } else { draw.marks.Rect { x0: w.seen.x1.min(clip.x1) - width, x1: w.seen.x1.min(clip.x1), ..w.seen } }
+}
+/// Where the handle begins and how long it is.
+priv fn Way.handle(w: Way) -> (f32, f32) {
+    let (start, room) = (w.start(), w.room())
+    let end = start + room
+    let length = (between(w.offset + room, w.whole, start, end) - between(w.offset, w.whole, start, end)).max(LEAST_HANDLE)
+    (between(w.offset, w.whole - room, start, end - length), length)
+}
+/// Goes from `low` to `high` while `x` goes from 0 to `most`.
+priv fn between(x: f32, most: f32, low: f32, high: f32) -> f32 {
+    if x <= 0.0 { return low }
+    if most <= x { return high }
+    let t = x / most
+    (1.0 - t) * low + t * high
+}
+priv const LEAST_HANDLE: f32 = 12.0f32
+priv const THIN: f32 = 2.0f32
+
+/// The bar over the edge of what scrolls. It shows while the pointer is there, and is wide while the pointer is on the bar.
+@derive(Copy, Eq)
+pub struct Bar { over: f32 = 0.0f32, near: f32 = 0.0f32, is_over: bool = false, is_near: bool = false, is_held: bool = false, grip: Option<f32> = .None }
+
+/// Lists it as a place to drag, above what it lies on.
+pub fn Way.put_bar(w: Way, look: Look, clip: draw.marks.Rect, key: draw.marks.Key, mut places: Vec<ui.route.Place>) { if w.is_long() { places.push(ui.route.Place { key, rect: w.bar(look.c.scroll_bar_width, clip), sense: ui.route.Sense.HANDLE }) } }
+/// `is_over`: the pointer is somewhere over what scrolls. Answers how far that is moved now if the bar is held. A press beside the handle
+/// brings its middle there.
+pub fn Bar.turn(mut b: Bar, w: Way, key: draw.marks.Key, router: ui.route.Router, is_over: bool, dt: f32, look: Look) -> Option<f32> {
+    b.is_over = is_over
+    b.is_held = router.is_held(key)
+    b.is_near = b.is_held || router.is_hovered(key)
+    let by = if look.reduced { 1.0 } else { dt / look.tokens.motion.hover.seconds().max(std.f32.EPSILON) }
+    b.over = (b.over + (if b.is_over { by } else { -by })).clamp(0.0, 1.0)
+    b.near = (b.near + (if b.is_near { by } else { -by })).clamp(0.0, 1.0)
+    let held: Option<draw.marks.Point> = if b.is_held { router.pointer() } else { .None }
+    let .Some(p) = held else {
+        b.grip = .None
+        return .None
+    }
+    let at = if w.across { p.x } else { p.y }
+    let (from, length) = w.handle()
+    let last = w.start() + w.room() - length
+    let grip = b.grip ?? at - (if from <= at && at <= from + length { from } else { (at - length / 2.0).clamp(w.start(), last) })
+    b.grip = .Some(grip)
+    if last <= w.start() { return .Some(0.0) }
+    .Some(((at - grip - w.start()) / (last - w.start()) * w.most()).clamp(0.0, w.most()))
+}
+pub fn Bar.is_moving(b: Bar) -> bool { b.over != (if b.is_over { 1.0f32 } else { 0.0f32 }) || b.near != (if b.is_near { 1.0f32 } else { 0.0f32 }) }
+/// How far something is that came with `t`, quickly at first; it goes in the same way.
+priv fn eased(t: f32, comes: bool) -> f32 { if comes { 1.0 + (t - 1.0) * (t - 1.0) * (t - 1.0) } else { t * t * t } }
+pub fn Bar.draw(b: Bar, mut s: Sketch, look: Look, w: Way) {
+    if !w.is_long() { return }
+    let c = look.c
+    let room = w.bar(THIN + (c.scroll_bar_width - THIN) * eased(b.near, b.is_near), s.clip)
+    let (from, length) = w.handle()
+    let corners = look.corners(c.chip_radius)
+    s.box(room, corners, look.ink(c.button_band).faded(if b.is_near { 0.7 } else { if b.is_over { 0.4 } else { 0.0 } }))
+    s.box(if w.across { room.with_x(from, from + length) } else { room.with_y(from, from + length) }, corners, look.ink(c.button_ink).faded(if b.is_near { c.scroll_bar_held_opacity } else { c.scroll_bar_opacity * eased(b.over, b.is_over) }))
+}

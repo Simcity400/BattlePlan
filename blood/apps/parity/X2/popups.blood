@@ -1,0 +1,263 @@
+/// One page with a menu, a panel with a field and a menu of its own, and a dialog, used by somebody with a pointer and a keyboard.
+/// The Rust side says where everything lies and what was done; what opens, closes, has the keyboard and shows a tip is worked out here.
+namespace parity.x2
+
+/// One of the menus in the panel or the dialog, with the field and the button beside it.
+priv struct Chooser { text: draw.marks.Key, button: draw.marks.Key, menu: draw.marks.Key, trigger: draw.marks.Key, options: Vec<draw.marks.Key>, chosen: u64, holder: draw.marks.Key }
+priv struct Test_page {
+    c: draw.style.ChromeStyle
+    motions: draw.style.Motions
+    reduced: bool
+    window: draw.marks.Rect
+    sides: [ui.popup.Align; 2]
+    triggers: Vec<draw.marks.Key>
+    ids: Vec<draw.marks.Key>
+    tips: Vec<draw.marks.Key>
+    /// The ground of the dialog, as a layer and as the place in it.
+    ground: Vec<draw.marks.Key>
+    rows: Vec<draw.marks.Key>
+    dead: u64
+    expands: bool
+    choosers: Vec<Chooser>
+}
+priv fn next_key(mut w: Words) -> draw.marks.Key { draw.marks.Key { bits: w.hex() } }
+priv fn some_keys(mut w: Words, count: u64) -> Vec<draw.marks.Key> {
+    let out: Vec<draw.marks.Key> = []
+    for _ in 0..count { out.push(next_key(mut w)) }
+    out
+}
+priv fn side(at: u64) -> ui.popup.Align { match at { 0 => .Start, 1 => .Middle, _ => .End } }
+priv fn read_page(first: str, mut lines: Lines, design: draw.style.Design) -> Test_page needs { sys.maths.C64 } {
+    let w = Words.of(first)
+    let mode: draw.style.Mode = if w.number() == 0 { .Dark } else { .Light }
+    let tokens = draw.style.Tokens.resolved(design, design.theme(mode), draw.style.Scale.from_factor(w.float()) ?? draw.style.Scale.ONE)
+    let reduced = w.number() == 1
+    let width = w.float()
+    let window = draw.marks.Rect.from_size(0.0, 0.0, width, w.float())
+    let first_side = side(w.number())
+    let sides = [first_side, side(w.number())]
+    let a = Words.of(lines.next() ?? "")
+    let triggers = some_keys(mut a, 3)
+    let ids = some_keys(mut a, 3)
+    let b = Words.of(lines.next() ?? "")
+    let tips = some_keys(mut b, 3)
+    let ground = some_keys(mut b, 2)
+    let list = lines.next() ?? ""
+    let count: u64 = 0
+    for i in 0..list.len() { if list.byte(i) == ' ' { count += 1 } }
+    let c = Words.of(list)
+    let rows = some_keys(mut c, count - 3)
+    let _ = c.number()
+    let dead = c.number()
+    let expands = c.number() == 1
+    let choosers: Vec<Chooser> = []
+    for at in 0u64..2 {
+        let d = Words.of(lines.next() ?? "")
+        let text = next_key(mut d)
+        let button = next_key(mut d)
+        let menu = next_key(mut d)
+        let trigger = next_key(mut d)
+        choosers.push(Chooser { text, button, menu, trigger, options: some_keys(mut d, 4), chosen: at, holder: ids[at + 1] })
+    }
+    Test_page { c: tokens.styles(design).chrome.clone(), motions: tokens.motion, reduced, window, sides, triggers, ids, tips, ground, rows, dead, expands, choosers }
+}
+priv fn Test_page.is_menu(p: Test_page, key: draw.marks.Key) -> bool { key == p.ids[0] || key == p.ids[1] || key == p.choosers[0].menu || key == p.choosers[1].menu }
+/// Says of the layers what the Rust side only knows in its code.
+priv fn Test_page.mark(p: Test_page, mut layers: Vec<ui.route.Layer>, fresh: Vec<draw.marks.Key>, has_touch: bool) {
+    for l in 0..layers.len() {
+        layers[l].walk.clear()
+        // egui makes room for 600 by 400 points before it knows how large a menu is, and the app for 360 by 240 in the turn
+        // after it opened.
+        let places: Vec<ui.route.Place> = []
+        for place in layers[l].places { if !is_guess(place.rect, 600.0, 400.0) && !(is_guess(place.rect, 360.0, 240.0) && fresh.contains(layers[l].key)) { places.push(place) } }
+        layers[l].places = places
+        let key = layers[l].key
+        if p.is_menu(key) {
+            layers[l].holds_tab = true
+            layers[l].is_popup = true
+        }
+        if key == p.ground[0] { layers[l].is_modal = true }
+        if key == p.ids[0] { for i in 0..p.rows.len() { if i != p.dead { layers[l].walk.push(p.rows[i]) } } }
+        for own in p.choosers { if key == own.menu { for row in own.options { layers[l].walk.push(row) } } }
+        for i in 0..layers[l].places.len() {
+            let place = layers[l].places[i]
+            for own in p.choosers { if place.key == own.text { place.sense = if has_touch && place.sense.clicks && !place.sense.drags { ui.route.Sense.TAPPED_FIELD } else { ui.route.Sense.FIELD } } }
+            // Everything of a menu is off on the Rust side in the turn that opens it, because its size is not known yet.
+            let is_row = p.rows.contains(place.key) && place.key != p.rows[std.num.min(p.dead, p.rows.len() - 1)] || p.choosers.any { own => own.options.contains(place.key) || own.trigger == place.key || own.button == place.key }
+            if is_row || place.key == ui.popup.ground(p.ids[2]) || place.key == p.ground[1] { place.sense = ui.route.Sense { clicks: true, stops: is_row } }
+            if place.key == p.ground[1] { place.key = ui.popup.ground(p.ids[2]) }
+            layers[l].places[i] = place
+        }
+    }
+}
+priv fn is_guess(rect: draw.marks.Rect, width: f32, height: f32) -> bool { (rect.width() - width).abs() <= 0.01 && (rect.height() - height).abs() <= 0.01 }
+priv fn rect_at(layers: [ui.route.Layer], key: draw.marks.Key) -> Option<draw.marks.Rect> {
+    for layer in layers { for place in layer.places { if place.key == key { return .Some(place.rect) } } }
+    .None
+}
+priv fn rect_of(layers: [ui.route.Layer], key: draw.marks.Key) -> draw.marks.Rect { rect_at(layers, key) ?? draw.marks.Rect {} }
+priv fn is_there(layers: [ui.route.Layer], key: draw.marks.Key) -> bool { rect_at(layers, key) is .Some(_) }
+priv fn has(layers: [ui.route.Layer], key: draw.marks.Key) -> Option<u64> { layers.find_index { layer => layer.key == key } }
+priv fn name(p: Test_page, key: draw.marks.Key) -> str {
+    for i in 0u64..3 { if p.ids[i] == key { return ["A", "B", "D"][i].clone() } }
+    for i in 0u64..3 { if p.tips[i] == key { return "tip$i" } }
+    for i in 0u64..2 { if p.choosers[i].menu == key { return ["B menu", "D menu"][i].clone() } }
+    "?"
+}
+@derive(Copy)
+priv struct Stood { key: draw.marks.Key, x: f32, y: f32 }
+
+pub fn popups(tape: str) -> str needs { sys.maths.C, sys.maths.C64 } {
+    let out = ""
+    let design = draw.style.Design.built_in()
+    let lines = Lines { text: tape.clone(), at: 0 }
+    while lines.next() is .Some(line) { if line.len() > 1 && line.byte(0) == 'P' && line.byte(1) == ' ' { page_again(read_page(line, mut lines, design), mut lines, mut out) } }
+    out
+}
+priv fn page_again(move p: Test_page, mut lines: Lines, mut out: str) needs { sys.maths.C64 } {
+    let router = ui.route.Router.new()
+    let popups = ui.popup.Popups.new()
+    let tips = ui.popup.Tips.new()
+    let layers: Vec<ui.route.Layer> = []
+    let fresh: Vec<draw.marks.Key> = []
+    let stood: Vec<Stood> = []
+    let kept: Option<ui.popup.Kept> = .None
+    let dt: f32 = 0.0
+    let choosers = p.choosers.clone()
+    while !lines.is_at('P') {
+        let .Some(line) = lines.next() else { return }
+        if line.len() < 2 || line.byte(1) != ' ' { continue }
+        let w = Words.of(line)
+        if line.byte(0) == 'D' { dt = w.float() }
+        if line.byte(0) != 'f' { continue }
+        let now = std.f64.from_bits(w.hex())
+        if lines.is_at('=') { let _ = lines.next() } else {
+            layers = read_layers(mut lines, true)
+            p.mark(mut layers, fresh, router.has_touch)
+        }
+        // What has closed is still on the Rust side's list for a turn.
+        layers.retain { layer => !p.is_menu(layer.key) && layer.key != p.ids[2] && layer.key != p.ground[0] || popups.is_open(if layer.key == p.ground[0] { p.ids[2] } else { layer.key }) }
+        let events: Vec<window.input.Event> = []
+        while lines.is_at('e') { if read_event(lines.next() ?? "") is .Some(event) { events.push(event) } }
+        while lines.is_at('r') || lines.is_at('o') { let _ = lines.next() }
+        let told: Vec<ui.route.Told> = []
+        // What opened in the turn before has places now.
+        for key in fresh {
+            let .Some(at) = has(layers, key) else { continue }
+            let wanted: Option<draw.marks.Key> = if key == p.ids[0] { .Some(p.rows[if p.dead == 0 { 1u64 } else { 0u64 }]) } else { .None }
+            for own in choosers { if own.menu == key { wanted = .Some(own.options[own.chosen]) } }
+            ui.popup.first_focus(layers, at, wanted, mut router, mut told)
+        }
+        fresh.clear()
+        let before = router.focused
+        if before is .Some(key) { if !is_there(layers, key) { before = .None } }
+        out.push("F ${if before is .Some(key) { std.text.fmt_hex_u64(key.bits, 16) } else { "-" }}\n")
+        told.clear()
+        router.turn(layers, events, now, mut told)
+        let has_moved = false
+        for event in events { if event is .Moved(_) { has_moved = true } }
+        tips.turn(router, has_moved, told, now)
+        let more: Vec<ui.route.Told> = []
+        let was_open: Vec<draw.marks.Key> = []
+        for key in p.ids { if popups.is_open(key) { was_open.push(key) } }
+        let heard: Vec<draw.marks.Key> = []
+        for closes in popups.hear(told) {
+            heard.push(closes.0)
+            out.push("C ${name(p, closes.0)} ${match closes.1 { .Escape => "Escape", .Outside => "OutsideClick", .Asked | .Toggled => "Programmatic", .TabbedAway => "TabbedAway" }}\n")
+            popups.close(closes.0, closes.1, mut router, layers, mut more)
+        }
+        for one in told {
+            let .Clicked { key, .. } = one else { continue }
+            if key == p.triggers[0] {
+                if popups.is_open(p.ids[0]) { popups.close(p.ids[0], .Asked, mut router, layers, mut more) } else {
+                    popups.open_menu(p.ids[0], .Some(key), .None, p.motions, p.reduced)
+                    fresh.push(p.ids[0])
+                }
+            }
+            if key == p.triggers[1] && !popups.is_open(p.ids[1]) {
+                popups.open_menu(p.ids[1], .Some(key), .None, p.motions, p.reduced)
+                fresh.push(p.ids[1])
+                kept = .None
+            }
+            if key == p.triggers[2] && !popups.is_open(p.ids[2]) {
+                popups.open_dialog(p.ids[2], router.focused, p.motions, p.reduced)
+                fresh.push(p.ids[2])
+            }
+            if p.rows.contains(key) { popups.close(p.ids[0], .Asked, mut router, layers, mut more) }
+            for i in 0..choosers.len() {
+                let menu = choosers[i].menu
+                if key == choosers[i].trigger {
+                    if popups.is_open(menu) { popups.close(menu, .Toggled, mut router, layers, mut more) } else {
+                        popups.open_menu(menu, .Some(key), .Some(choosers[i].holder), p.motions, p.reduced)
+                        fresh.push(menu)
+                    }
+                }
+                let at = choosers[i].options.find_index { row => row == key }
+                if at is .Some(new) {
+                    choosers[i].chosen = new
+                    popups.close(menu, .Asked, mut router, layers, mut more)
+                }
+                if i == 1 && key == choosers[i].button { popups.close(p.ids[2], .Asked, mut router, layers, mut more) }
+            }
+        }
+        for key in [p.ids[0], p.ids[2]] { if was_open.contains(key) && !popups.is_open(key) && !heard.contains(key) { out.push("C ${name(p, key)} Programmatic\n") } }
+        let _ = popups.step(dt, p.motions, p.reduced)
+        // Where the Rust side shows something, and how much of it.
+        let is_shown = [false, false, false]
+        while lines.is_at('S') {
+            let s = Words.of(lines.next() ?? "")
+            let key = next_key(mut s)
+            let x = s.float()
+            let y = s.float()
+            let width = s.float()
+            let laid = ui.popup.Extent { width, height: s.float() }
+            let used_width = s.float()
+            let used = ui.popup.Extent { width: used_width, height: s.float() }
+            // What opens stands where its own size lets it, and not that of what still fades out.
+            if fresh.contains(key) { used = laid }
+            let at = draw.marks.Point {}
+            let (opacity, left): (f32, f32) = popups.fade(key)
+            for i in 0u64..3 { if p.tips[i] == key {
+                is_shown[i] = true
+                let since = tips.since(p.triggers[i], popups)
+                opacity = if since is .Some(start) { ui.motion.eased(draw.style.Motion { duration_ms: p.c.text_tooltip_fade_ms, easing: p.motions.overlay_in.easing }, now - start, p.reduced) } else { -1.0 }
+                at = ui.popup.tip_at(p.c, rect_of(layers, p.triggers[i]), .None, used, p.window)
+            } }
+            let anchor = draw.marks.Rect {}
+            let align: ui.popup.Align = .End
+            if key == p.ids[0] {
+                anchor = rect_of(layers, p.triggers[0])
+                align = p.sides[0]
+            }
+            if key == p.ids[1] {
+                anchor = rect_of(layers, p.triggers[1])
+                align = p.sides[1]
+            }
+            for own in choosers { if key == own.menu { anchor = rect_of(layers, own.trigger) } }
+            if p.is_menu(key) {
+                at = ui.popup.menu_at(p.c, ui.popup.Anchor { rect: anchor }, used, p.window, align)
+                if key == p.ids[1] && p.expands {
+                    if kept is .Some(own) { at.y = own.top(p.c, draw.marks.Point { x: anchor.x0, y: anchor.y0 }, p.window, align).0 } else {
+                        // Its size as it is measured where it stands.
+                        let measured = draw.marks.Rect.from_size(x, y, laid.width, laid.height)
+                        kept = .Some(ui.popup.Kept.new(anchor, ui.popup.Extent { width: measured.width(), height: measured.height() }, draw.marks.Point { x: anchor.x0, y: anchor.y0 }))
+                    }
+                }
+            }
+            if key == p.ids[2] {
+                at = ui.popup.dialog_at(ui.popup.Extent { width: 260.0, height: used.height }, p.window)
+            }
+            let is_live = popups.is_open(key) || p.tips.contains(key)
+            let place = stood.find_index { own => own.key == key }
+            if place is .Some(i) { if is_live { stood[i] = Stood { key, x: at.x, y: at.y } } else { at = draw.marks.Point { x: stood[i].x, y: stood[i].y } } } else { stood.push(Stood { key, x: at.x, y: at.y }) }
+            at.y = at.y + (if key == p.ids[2] { p.c.modal_in_offset } else { -p.c.popover_in_offset }) * left
+            out.push("S ${name(p, key)} ${hex(at.x)} ${hex(at.y)} ${hex(opacity)}\n")
+            let rect = draw.marks.Rect.from_size(x, y, laid.width, laid.height)
+            popups.lies(key, rect, anchor)
+        }
+        for i in 0u64..3 { if !is_shown[i] && tips.since(p.triggers[i], popups) is .Some(_) { out.push("S tip$i 00000000 00000000 00000000\n") } }
+        let shown = ""
+        popups.shown({ key => if popups.is_open(key) { shown.push(" ${name(p, key)}") } })
+        out.push("O$shown\n.\n")
+    }
+}

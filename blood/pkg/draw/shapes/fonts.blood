@@ -45,10 +45,14 @@ pub fn OwnFonts.of(text: glyph.Text, families: glyph.Families) -> OwnFonts needs
 }
 /// What the recorder asks last: the same for Chinese, Japanese and Korean. Of two faces with one name the first counts.
 pub fn last_fonts(text: glyph.Text) -> Vec<FontFile> needs { std.sys.Fs } {
+    let files: Vec<glyph.FaceFile> = []
+    for face in text.cjk_faces() { files.push(text.face_file(face)) }
+    first_of_each_name(files)
+}
+fn first_of_each_name(files: [glyph.FaceFile]) -> Vec<FontFile> {
     let found: Vec<FontFile> = []
     let names: Vec<str> = []
-    for face in text.cjk_faces() {
-        let file = text.face_file(face)
+    for file in files {
         if names.contains(file.name) { continue }
         names.push(file.name.clone())
         if file.place is .Some(place) { found.push(FontFile { place: place.clone(), index: file.index }) }
@@ -62,8 +66,9 @@ pub enum Fonts {
     App(OwnFonts)
     /// The recorder's window has Inter alone, one list for all families, and the last fonts.
     Recorder(Vec<FontFile>)
-    /// What the map writes over its picture, and an export over its own: only the fonts of egui's library, which know no Chinese.
-    Map
+    /// What the map writes over its picture, and an export over its own: the fonts of egui's library and then the last ones. The Rust
+    /// app has no last ones there and draws boxes for Chinese, Japanese and Korean.
+    Map(Vec<FontFile>)
 }
 
 /// What a face says of itself. Sizes are in its own units.
@@ -112,19 +117,22 @@ pub linear struct Letters {
     pub atlas: Atlas
     priv drawn: Map<Drawing, Sign>
     priv known: Map<u64, Known>
-    /// How many texts were laid out so far.
+    /// Rises with every text that is laid out.
     priv made: u64
     priv frame: u64
     /// Whether the processor multiplies and adds in one step.
     priv fused: bool
 }
 
-/// `side` is how wide a texture may be: 2048 for the window, what the card allows for the map.
-pub fn Letters.open(fonts: Fonts, side: u32, ground: Ground) -> Letters needs { glyph.fill.Processor, glyph.shape.HarfBuzz, std.sys.Fs } {
-    let letters = Letters { files: Files.new(), faces: [], lists: [], atlas: Atlas.new(std.num.min(side, 16384), ground, 0), drawn: Map.new(), known: Map.new(), made: 0, frame: 0, fused: glyph.fill.Processor.fuses() != 0 }
+/// `side` is how wide a texture may be: 2048 for the window, what the card allows for the map. `window` is a number that no other open
+/// letters have: what was laid out or painted with those of another window is refused as `Outdated`.
+pub fn Letters.open(fonts: Fonts, side: u32, ground: Ground, window: u32) -> Letters needs { glyph.fill.Processor, glyph.shape.HarfBuzz, std.sys.Fs } {
+    let letters = Letters { files: Files.new(), faces: [], lists: [], atlas: Atlas.new(std.num.min(side, 16384), ground, first_of_window(window)), drawn: Map.new(), known: Map.new(), made: first_of_window(window), frame: 0, fused: glyph.fill.Processor.fuses() != 0 }
     letters.find_fonts(fonts)
     letters
 }
+/// Each window counts its texts and its textures in a stretch of its own, long enough for a century.
+priv fn first_of_window(window: u32) -> u64 { window.to_u64() << 32 }
 /// Other fonts from here on, as when a theme changes or the computer's fonts are found. Everything begins anew.
 pub fn Letters.take_fonts(mut letters: Letters, fonts: Fonts) needs { glyph.shape.HarfBuzz, std.sys.Fs } {
     letters.close_shapers()
@@ -157,9 +165,10 @@ priv fn Letters.find_fonts(mut letters: Letters, fonts: Fonts) needs { glyph.sha
             let last = add_all(mut letters.files, mut letters.faces, files)
             letters.take_lists([chained([inter, [egui[1], egui[2], egui[3]], last]), chained([inter, egui, last])])
         }
-        .Map => {
+        .Map(files) => {
             let egui = add_egui(mut letters.files, mut letters.faces)
-            letters.take_lists([[egui[1], egui[2], egui[3]], egui])
+            let last = add_all(mut letters.files, mut letters.faces, files)
+            letters.take_lists([chained([[egui[1], egui[2], egui[3]], last]), chained([egui, last])])
         }
     }
 }
