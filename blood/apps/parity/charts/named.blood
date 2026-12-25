@@ -92,6 +92,8 @@ priv fn with_the_game(path: str, history: str, places: content.layers.ResolveOpt
             return
         }
     }
+    // The app leaves out such an hour as well, and says nothing.
+    for (run, hour) in wanted { if !own.lines[line].stretches.any({ held => held.run == run && held.first <= hour && hour <= held.last }) { say("NOT ASKED: history ${own.lines[line].branch.id} doesn't show hour $hour of run $run")? } }
     for dataset in named {
         let is_first = true
         provide { campaign.content.Recorded(known, countries, telling, beside.recording, beside.lines[line], false) } { own.prepare([dataset]) catch { why => fail failed(why.text()) } }
