@@ -4,15 +4,13 @@
 namespace oracle
 
 /// A folder of `oracle/rest` to come, and where its call belongs. The order of the calls is that of crates/recorder-oracle/src/oracle.rs.
-priv const UNWRITTEN: [(str, str); 10] = [
+priv const UNWRITTEN: [(str, str); 8] = [
     ("military", "compare_countries: divisions behind compare_map; naval units, naval combats, their sources, air wings and army orders behind compare_players; land combats and BattleSounds before compare_province_names; the rest in compare_extended")
     ("map_inputs", "compare_extended: behind plans, before counters")
     ("combat_details", "compare_extended: behind supply_trains")
-    ("politics", "compare_extended: behind wars.compare")
     ("air_missions", "compare_extended: behind compare_railway_infrastructure and RailCooldowns")
     ("combat_log", "compare_extended: behind power_ledger, six groups")
     ("naval_history", "compare_extended: behind air, four groups; movement RailCooldowns before air_missions")
-    ("equipment_destruction", "compare_extended: behind saved_event_targets; DivisionEquipmentDeletions behind construction.compare_output")
     ("land", "compare_behind: before and behind compare_category_families, five groups")
     ("event_feed", "compare_behind: behind naval_result_sources, three groups")
 ]

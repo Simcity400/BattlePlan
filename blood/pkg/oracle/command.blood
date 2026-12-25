@@ -47,8 +47,11 @@ pub fn command(args: [str], places: Places) needs { content.Reading, lua.Native,
     let past = Past.of(recording, kept, campaign, mut unpacker)?
     let captured = hour_of(past, hour, asked.branch)?
     let words = recorded_words(recording, session_of(campaign, captured.branch)?.identity, mut unpacker)
-    compare_hour(past, captured, document, words, asked, places)?
+    let report = compare_hour(past, captured, document, words, asked, places)?
+    let _ = try std.sys.Stdio.write_out(report.text())
     say("Oracle elapsed: ${game.text.fixed((std.sys.Clock.now() - began).to_f64() / 1_000_000_000.0, 3)} s")
+    // Behind the last line, so that differences are told with the whole report before them.
+    report.outcome()?
 }
 priv fn say(line: str) needs { std.sys.Stdio } { let _ = try std.sys.Stdio.write_out("$line\n") }
 
@@ -148,8 +151,8 @@ priv fn boundary_limitation(boundary: record.identity.SampleBoundary) -> str {
     }
 }
 
-/// Everything from the save's own checks to the printed report.
-priv fn compare_hour(past: Past, captured: Captured, document: content.save.countries.SaveDocument, recorded: Result<content.script.Vocabulary, str>, asked: Asked, places: Places) needs { content.Reading, lua.Native, std.sys.Stdio, std.sys.Clock } fails { record.Invalid } {
+/// Everything from the save's own checks to the finished report, which is not printed yet.
+priv fn compare_hour(past: Past, captured: Captured, document: content.save.countries.SaveDocument, recorded: Result<content.script.Vocabulary, str>, asked: Asked, places: Places) -> Report from {} needs { content.Reading, lua.Native, std.sys.Stdio, std.sys.Clock } fails { record.Invalid } {
     let start = branch_of(past.campaign, captured.branch)?
     let session = session_of(past.campaign, captured.branch)?
     let identity: view record.identity.Identity = session.identity
@@ -189,8 +192,7 @@ priv fn compare_hour(past: Past, captured: Captured, document: content.save.coun
     compare_extended(captured, save, files, mut report)
     compare_behind(past, captured, save, recorded, files, installed.tables.identity.sha256 == identity.exe_hash, mut report)
     report.content_warning = uncovered_warning(mount.notes.so_far())
-    let _ = try std.sys.Stdio.write_out(report.text())
-    report.outcome()?
+    report
 }
 /// A folder that whoever started the program knows, or why he does not.
 priv fn told(place: Result<str, str>) -> str fails { record.Invalid } {
@@ -255,6 +257,7 @@ priv fn compare_extended(captured: Captured, save: content.save.Save, files: Gam
     let _ = try captured.tokens(mut report)
     oracle.rest.game_score.compare(captured, save, files.membership, files.defines, mut report)
     oracle.state.wars.compare(captured, save, mut report)
+    oracle.rest.politics.compare(captured, save, mut report)
     oracle.state.core.compare_railway_infrastructure(captured, save, files.buildings, files.defines, mut report)
     let _ = report.attempt("content base resources", { _ => try needed("verified base resources", files.base_resources) })
     let _ = report.attempt("content railway adjacency", { _ => try needed("verified railway adjacency", files.railways) })
@@ -270,6 +273,7 @@ priv fn compare_extended(captured: Captured, save: content.save.Save, files: Gam
     oracle.rest.air.compare(captured, save, files.defines, mut report)
     oracle.state.projects.compare(captured, save, files.graph, mut report)
     oracle.rest.saved_event_targets.compare(captured, save, mut report)
+    oracle.rest.equipment_destruction.compare(captured, mut report)
     oracle.rest.session.compare(captured, save, mut report)
     oracle.state.projects.compare_scientists(captured, save, mut report)
     oracle.rest.modifiers.compare(captured, save, mut report)
@@ -284,6 +288,7 @@ priv fn compare_behind(past: Past, captured: Captured, save: content.save.Save, 
     oracle.rest.rocket_output.compare(past, captured, mut report)
     oracle.state.peace.compare(past, captured, save, mut report)
     oracle.state.construction.compare_output(past, captured, mut report)
+    oracle.rest.equipment_destruction.compare_deletions(past, captured, save, mut report)
     let installed: Result<content.script.CategoryFamilies, str> = if recorded is .Ok(_) && !is_same_program { .Err("the installed executable is not the recorded one") } else { files.families.clone() }
     let families: Result<content.script.CategoryFamilies, str> = match recorded {
         .Ok(words) => families_of(words)
