@@ -68,7 +68,7 @@ pub fn bind_state(mut out: map.windows.land_combat.host.Bindings, desk: map.wind
     seed(mut out, desk, sheet, "state view text key is not UTF-8", "", { _ => .None })
     let row = try state_row(desk, province)
     let name: Result<str, content.Refused> = match row { .Ok(own) => try state_name(desk, own), .Err(refusal) => .Err(refusal.clone()) }
-    show_text(mut out, sheet, "state_name", about("state view name", name))
+    show_text(mut out, sheet, "state_name", about("state view name", name.clone()))
     show_text(mut out, sheet, "manpower", about("state view population", try population_text(desk, row)))
     show_text(mut out, sheet, "energy_text", about("state view energy", try energy_text(desk, row)))
     show_text(mut out, sheet, "shared_slot_count", about("state view shared slots", try slots_text(desk, row)))
