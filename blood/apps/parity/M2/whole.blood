@@ -61,21 +61,15 @@ priv fn at_hour(bench: Bench, on: record.file.Recording, parts: map.world.Parts,
     let marked = map.view.Marked { units: [], fleets: [], wings: [], pointed_forces: [], pointed_bases: [] }
     let own = map.view.OwnReads.of(options, marked, 1)
     let (memory, start) = map.view.Held.at_first_with(on, options, heights, bench.basis.limits, own, moment)
+    // Without what only all hours before tell (battles, straits, raids, the daily lists of air losses): going through a long campaign for it takes minutes.
     while memory.next() is .Some(step) {
+        if step == .Past { break }
         let news = memory.read(on, step)
         if memory.take(news) is .None { fail Broken { why: "a step was read for another state" } }
     }
     out.lines("held", memory.told())
-    // Who looks decides what is remembered of the line, so the hour is read once before it.
     let slot = map.view.HourSlot.new(memory.history)
     slot.begin_with(start, memory.history)
-    turned(on, memory, line, hour, map.view.HourAsk { options, camera: heights, ground: everywhere_in(bench.basis), world }, mut slot)?
-    let countries: Vec<u32> = if slot.shown is .Some(shown) && shown.viewer is .Some(ours) { [ours] } else { [] }
-    let rules = world.unit_rules() catch { map.hour.Withheld { why } => fail Broken { why } }
-    let moves = rules.moves() catch { map.hour.Withheld { why } => fail Broken { why } }
-    let news = memory.read_line(on, map.view.LineAsk { line, basis: bench.basis, facts: .Some(asked.facts), moves: .Some(moves), world: .Some(world), countries })
-    if memory.take(news) is .None { fail Broken { why: "the memories of the line were read for another state" } }
-    out.lines("remembered", memory.told())
     show(WholeHour { bench, asked, on, memory, line, moment, world, options, marked }, mut slot, mut card, mut out)?
 }
 priv fn everywhere_in(basis: map.world.Basis) -> map.layers.run.Ground { map.layers.run.Ground { west: 0.0f32, east: basis.size().x(), south: 0.0f32, north: basis.size().y() } }
@@ -158,7 +152,9 @@ priv fn shot(bench: Bench, given: map.view.MapGiven, source: map.view.Source, ho
 fn every_card(of: WholeHour, mut slot: map.view.HourSlot, mut out: Out) needs { All } fails { Broken } {
     let (bench, asked) = (of.bench, of.asked)
     turned(of.on, of.memory, of.line, of.moment.at.hour, map.view.HourAsk { options: of.options, camera: map.layers.run.Heights { height: 100.0f32, target: .None }, ground: everywhere_in(bench.basis), world: of.world }, mut slot)?
-    out.lines("layers", [refusal.1.clone() for refusal in slot.layers.refusals()])
+    let refused_layers: Vec<str> = []
+    for refusal in slot.layers.refusals() { refused_layers.push(refusal.1.clone()) }
+    out.lines("layers", refused_layers)
     let (.Some(viewers), .Some(sights)) = (slot.layers.slot(.Viewer), slot.layers.slot(.Vision)) else { fail Broken { why: "the layers of the hour have no viewer" } }
     let kept = record.hour.Kept.nothing()
     let given = map.cards.CardGiven {

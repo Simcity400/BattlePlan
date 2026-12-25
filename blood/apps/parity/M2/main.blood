@@ -10,7 +10,7 @@
 ///
 /// `shots`    RECORDING HOUR X,Z,HEIGHT;.. [SECONDS] [LEFT OUT]: still pictures of an hour, each drawn until nothing of it is missing, with the graphics of
 ///            the settings in USER, as `viewer --dump` makes them; and what the view says of each
-/// `cards`    RECORDING HOUR [HOW MANY]: cards of every family for what the hour has, with what they refuse
+/// `cards`    RECORDING HOUR [HOW MANY]: cards of every family for what the hour has, with what they refuse. In a program of its own, apps/parity/M18
 ///
 /// The Rust side of the steps of a drag is the app's own still picture: `viewer --dump RECORDING --hour H --camera X,Z,HEIGHT --width 1280 --height 720
 /// --layers counters,labels --presentation-time T --map-time T --out FILE`, with T the clock of the picture. It draws the buttons of the map modes over it, which
@@ -22,12 +22,8 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
         answered("finish|arrows|passes|held|view|shots", { bench, mut card, mut out => try by_name(bench, mut card, mut out) })
     } } }
 }
-/// `build parity_m2.cards` makes a second program, for `cards` alone: with the view and all cards in one the compiler needs more memory than a machine has.
-pub fn cards() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
-    provide { std.tasks.PoolTasks, codec.zstd.Library, sys.maths.C, sys.maths.C64, sys.files.Native, sys.process.Native, lua.Native, wgpu.Calls, wgpu.Memory, shade.Loader, std.Unsafe } { provide { shade.Com } { provide { map.world.PartReader.Own } {
-        answered("cards", { bench, mut card, mut out => try whole(bench, mut card, mut out) { hour, mut slot, mut _card, mut told => try every_card(hour, mut slot, mut told) } })
-    } } }
-}
+/// The program of unit M18 (apps/parity/M18) calls this: with the view and all cards in one the compiler needs more memory than a sandbox has.
+pub fn cards() -> u8 needs { All, std.sys.Env, std.sys.Stdio } { answered("cards", { bench, mut card, mut out => try whole(bench, mut card, mut out) { hour, mut slot, mut _card, mut told => try every_card(hour, mut slot, mut told) } }) }
 
 priv fn answered(commands: str, work: |Bench, mut wgpu.Card, mut Out| -> Result<(), Broken>) -> u8 needs { All, std.sys.Env, std.sys.Stdio } {
     let args = std.os.args()
@@ -46,7 +42,7 @@ priv fn answered(commands: str, work: |Bench, mut wgpu.Card, mut Out| -> Result<
 }
 
 struct Broken { why: str }
-bundle All = { map.world.Loading, map.world.PartReader, sys.maths.C64 }
+pub bundle All = { map.world.Loading, map.world.PartReader, sys.maths.C64 }
 
 /// Named pieces of bytes, one after the other.
 struct Out { bytes: std.bytes.Bytes }
