@@ -1,13 +1,16 @@
 /// The map's columns at an hour straight from the file: what the history does not hold.
 namespace map.hour
 
-/// Reads the columns with these numbers for the begun hour. Whatever cannot be read refuses its table, by name.
-pub fn read_columns(on: record.file.Recording, kept: record.hour.Kept, columns: [u64], mut out: HourColumns) needs { record.file.Reading, std.tasks.Tasks } {
+/// Reads the columns with these numbers for the begun hour. Whatever cannot be read refuses its table, by name. Rows get the numbers that they
+/// have in `history` at this hour, or those of the run where that does not know them. The looks of the map are not in the file by hour: one
+/// that the history does not hold yet is left unread, and whoever asks for it is refused.
+pub fn read_columns(on: record.file.Recording, kept: record.hour.Kept, history: History, columns: [u64], mut out: HourColumns) needs { record.file.Reading, std.tasks.Tasks } {
     let .At(moment) = out.shown else { return }
     let wishes: Vec<record.hour.Wish> = []
     let tables: Vec<u64> = []
     let places: Vec<Vec<u64>> = []
     for at in columns {
+        if record.looks.Look.of(out.columns[at].column) is .Some(_) { continue }
         let table = out.columns[at].table
         let wish = tables.find_index({ held => held == table }) ?? tables.len()
         if wish == tables.len() {
@@ -22,14 +25,46 @@ pub fn read_columns(on: record.file.Recording, kept: record.hour.Kept, columns: 
     }
     let logs: Vec<u64> = [i for i in 0..wishes.len() if is_log(on, moment, wishes[i].table)]
     let states: Vec<u64> = [i for i in 0..wishes.len() if !logs.contains(i)]
-    let asked: Vec<record.hour.Wish> = [record.hour.Wish { table: wishes[i].table, fields: wishes[i].fields.clone(), rows: .All } for i in states]
+    let chapter = history.chapter_at(moment.at)
+    let asked: Vec<record.hour.Wish> = [record.hour.Wish { table: wishes[i].table, fields: wishes[i].fields.clone(), rows: rows_at(history, chapter, wishes[i].table) } for i in states]
     let next: u64 = 0
     for planes in move record.hour.read(on, kept, asked, [moment.at]) {
         let wish = states[next]
         next += 1
+        if chapter is .Some(at) && history.rows.listed_in(wishes[wish].table, at) is .Some(rows) { put_in_order(mut planes, rows) }
         out.take_planes(on, tables[wish], places[wish], moment, move planes)
     }
     for wish in logs { out.take_log(on, tables[wish], places[wish], moment) }
+}
+
+priv fn rows_at(history: History, chapter: Option<u64>, table: record.file.TableId) -> record.hour.Which {
+    let .Some(at) = chapter else { return .All }
+    let .Some(rows) = history.rows.listed_in(table, at) else { return .All }
+    rows.sort()
+    .Rows(rows)
+}
+
+/// Planes that were read for rows in ascending order, with the rows in the order that a chapter has.
+priv fn put_in_order(mut planes: record.hour.Planes, rows: [u32]) {
+    let is_rising = true
+    for at in 1..std.num.max(rows.len(), 1) { if rows[at] < rows[at - 1] { is_rising = false } }
+    if is_rising || !planes.standing.has_values() { return }
+    let order: Vec<u32> = Vec.from_fn(rows.len()) { at => at.to_u32() }
+    order.sort_by { a, b => rows[a.to_u64()].cmp(rows[b.to_u64()]) }
+    let places: Vec<u32> = Vec.filled(rows.len(), 0u32)
+    for at in 0..order.len() { places[order[at].to_u64()] = at.to_u32() }
+    planes.alive = picked(planes.alive, places)
+    if planes.read is .Some(marks) { planes.read = .Some(picked(marks, places)) }
+    for at in 0..planes.columns.len() { planes.columns[at] = picked(planes.columns[at], places) }
+}
+
+/// The cells at these places, in this order. A text that does not fit any more would take 4 GiB, and all of them came out of one plane.
+priv fn picked(plane: record.file.Plane, places: [u32]) -> record.file.Plane {
+    let out = record.file.Plane.with_capacity(plane.kind, places.len())
+    for place in places { let _ = try out.push_cell(plane, place.to_u64()) }
+    out.since = plane.since
+    out.until = plane.until
+    out
 }
 
 priv fn is_log(on: record.file.Recording, moment: Moment, table: record.file.TableId) -> bool {

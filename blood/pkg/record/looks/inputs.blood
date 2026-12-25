@@ -50,7 +50,8 @@ struct Inputs {
     unread: Vec<Unread>
 }
 
-fn Inputs.find(on: record.file.Recording, run: u64, wanted: [Input]) -> Inputs needs { record.file.Reading } {
+/// Those that hold an hour from `first` on.
+fn Inputs.find(on: record.file.Recording, run: u64, first: i32, wanted: [Input]) -> Inputs needs { record.file.Reading } {
     let directory: view record.file.RunDirectory = on.runs[run].directory
     let found = Inputs { wanted: wanted.to_vec(), begins: [0], epochs: [], unread: [] }
     let unpacker = on.container.unpacker()
@@ -62,10 +63,10 @@ fn Inputs.find(on: record.file.Recording, run: u64, wanted: [Input]) -> Inputs n
         let places = try on.container.every_epoch(column, mut unpacker)
         match move places {
             .Ok(all) => {
-                found.name_gaps(directory, wanted[i].column, all)
-                for place in move all { found.epochs.push(Epoch { input: i, place, chunks: record.file.Chunks.for_rows(table.rows()) }) }
+                found.name_gaps(first, directory.through, wanted[i].column, all)
+                for place in move all { if place.entry.last >= first { found.epochs.push(Epoch { input: i, place, chunks: record.file.Chunks.for_rows(table.rows()) }) } }
             }
-            .Err(why) => found.refuse(directory.first, directory.through, why.text())
+            .Err(why) => found.refuse(first, directory.through, why.text())
         }
     }
     unpacker.close()
@@ -76,15 +77,15 @@ fn Inputs.refuse(mut found: Inputs, first: i32, last: i32, why: str) { add_unrea
 
 fn add_unread(mut unread: Vec<Unread>, hours: Unread) { if !unread.contains(hours) { unread.push(hours.clone()) } }
 
-/// Refuses the hours of the run that no epoch holds.
-priv fn Inputs.name_gaps(mut found: Inputs, directory: record.file.RunDirectory, column: record.file.Column, places: [record.file.EpochPlace]) {
-    let next = directory.first.to_i64()
+/// Refuses the hours from `first` to `through` that no epoch holds.
+priv fn Inputs.name_gaps(mut found: Inputs, first: i32, through: i32, column: record.file.Column, places: [record.file.EpochPlace]) {
+    let next = first.to_i64()
     let why = "no epoch of ${table_name(column.table)} holds the hour"
     for place in places {
         if place.entry.first.to_i64() > next { found.refuse(next.to_i32(), place.entry.first - 1, why) }
         next = std.num.max(next, place.entry.last.to_i64() + 1)
     }
-    if next <= directory.through.to_i64() { found.refuse(next.to_i32(), directory.through, why) }
+    if next <= through.to_i64() { found.refuse(next.to_i32(), through, why) }
 }
 
 fn table_name(table: record.file.TableId) -> str { if table is .Recorded(id) && record.tables.Table.of(id) is .Some(known) { known.name() } else { "a table" } }

@@ -57,7 +57,7 @@ test "looks are held like columns, out of the file or worked out, and a layer as
     provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
         write_divisions("ended", 90, true)?
         write_divisions("goes on", 90, false)?
-        assert record.write.add_looks_to_copy("ended", RULES)? == 1
+        assert record.write.add_looks_to_copy("ended", RULES, record.write.Stop.new())? == 1
         for path in ["ended", "goes on"] {
             let unpacker = record.file.Unpacker.open()
             defer unpacker.close()

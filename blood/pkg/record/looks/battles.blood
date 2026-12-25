@@ -113,40 +113,40 @@ priv fn BattleRows.read(on: record.file.Recording, run: u64) -> BattleRows needs
     rows
 }
 
-fn colours(on: record.file.Recording, run: u64, rules: Rules, stop: record.write.Stop) -> Told needs { record.file.Reading, std.tasks.Tasks } fails { record.write.NotWritten } {
+fn colours(on: record.file.Recording, run: u64, first: i32, rules: Rules, stop: record.write.Stop) -> Told needs { record.file.Reading, std.tasks.Tasks } fails { record.write.NotWritten } {
     let directory: view record.file.RunDirectory = on.runs[run].directory
-    let inputs = Inputs.find(on, run, COLOUR_INPUTS)
-    let marks = [Marks.find(on, run, table) for (_, table) in ALIVE_COLUMNS]
+    let inputs = Inputs.find(on, run, first, COLOUR_INPUTS)
+    let marks = [Marks.find(on, run, first, table) for (_, table) in ALIVE_COLUMNS]
     let read = try BattleRows.read(on, run)
     let nothing = BattleRows { details: [], members: [], divisions: [] }
     let rows = match move read {
         .Ok(whole) => whole
         .Err(why) => {
-            inputs.refuse(directory.first, directory.through, why.text())
+            inputs.refuse(first, directory.through, why.text())
             nothing
         }
     }
     let looks: Vec<RowLook> = [RowLook.nothing() for _ in rows.details]
-    for (from, to) in inputs.spans(directory.first, directory.through) {
+    for (from, to) in inputs.spans(first, directory.through) {
         let held = inputs.read(on.container, rules, from, to, stop)?
-        let span = Span { first: directory.first, from, to }
+        let span = Span { first, from, to }
         for i in 0..ALIVE_COLUMNS.len() { marks[i].show(on, run, rules, span, stop, mut held[ALIVE_COLUMNS[i].0])? }
         let ground = Ground { held, rows: move rows, rules }
         std.tasks.par_for_chunks_mut(mut looks, ROWS_AT_ONCE) { index, mut part => for i in 0..part.len() { part[i].follow_battle(ground, index * ROWS_AT_ONCE + i, span) } }
         rows = move ground.rows
     }
     for own in marks { for hours in own.inputs.unread { add_unread(mut inputs.unread, hours) } }
-    told(looks, .Number, directory.first, directory.through, inputs.unread.clone())
+    told(looks, .Number, first, directory.through, inputs.unread.clone())
 }
 
 /// Which rows a table shows in the hours in which it is not whole. Few tables ever are.
 priv struct Marks { table: record.tables.Table, inputs: Inputs }
 
-priv fn Marks.find(on: record.file.Recording, run: u64, table: record.tables.Table) -> Marks needs { record.file.Reading } {
+priv fn Marks.find(on: record.file.Recording, run: u64, first: i32, table: record.tables.Table) -> Marks needs { record.file.Reading } {
     let is_whole = if on.runs[run].directory.table(.Recorded(table.id())) is .Some(own) { !own.standings.any({ stands => stands.standing != .Complete }) } else { true }
     let wanted: Vec<Input> = []
     if !is_whole { wanted.push(Input { column: record.file.Column { table: .Recorded(table.id()), field: .Read }, step: 1, keep: .Numbers }) }
-    Marks { table, inputs: Inputs.find(on, run, wanted) }
+    Marks { table, inputs: Inputs.find(on, run, first, wanted) }
 }
 
 /// Leaves of the rows that are there only the hours in which the table shows them.

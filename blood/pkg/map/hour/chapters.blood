@@ -1,0 +1,302 @@
+/// Which rows are held for which hours. Most rows of a long run are gone for good after a while: battles, orders, fleets. A table keeps their places
+/// in the file, so an hour late in a run would carry thousands of them for a few that are there. So a run is cut into chapters. A chapter holds
+/// only the rows that are there at one of its hours, and to whoever reads it, it is a run of its own.
+namespace map.hour
+
+struct Chapter {
+    /// The place of its run.
+    run: u64
+    first: i32
+    through: i32
+    /// What tells it from all other chapters. When it gets more hours and rows, its rows keep their numbers.
+    id: u64
+    /// The eras of each lane, in the order of their hours.
+    lanes: Vec<Vec<record.held.Era>>
+    /// For every 256th hour a mark for each lane.
+    marks: Vec<Mark>
+}
+
+fn Chapter.nothing() -> Chapter { Chapter { run: 0, first: 0, through: -1, id: 0, lanes: [], marks: [] } }
+
+/// Where many epochs of the file begin in one hour a chapter begins too: nothing has to be cut for it, and each full state costs what it costs
+/// anyway. Between such hours one begins once the cells of the rows that went since the last one weigh more than this part of those that are
+/// there. A chapter costs one full state of the rows that are there, so all of these together cost at most two states of what ever went.
+priv const CHAPTER_SHARE: i64 = 2
+/// That many is this part of all columns.
+priv const EPOCHS_TOGETHER: u64 = 4
+/// A table whose rows that ever come or go weigh less than this part of all tables stays whole: finding out when they are there costs more than
+/// they do.
+priv const LIGHT_SHARE: u64 = 1_000
+
+/// The hours in which a row is there without a break, both ends included.
+@derive(Copy)
+struct Life {
+    row: u32
+    from: i32
+    to: i32
+}
+
+/// The chapters of a run, from an hour on.
+struct RunPlan {
+    /// The first hour of each.
+    firsts: Vec<i32>
+    /// By table of the history's rows and then by chapter: which rows, by their number in the run.
+    rows: Vec<Vec<Vec<u32>>>
+}
+
+/// A run that is planned: from which hour on, and up to which hour no new chapter may begin.
+@derive(Copy)
+struct PlanAsked {
+    run: u64
+    first: i32
+    after: i32
+}
+
+/// Plans the chapters of some runs. What a table weighs says `every`: it is read by its columns.
+fn plans_of(on: record.file.Recording, every: Wanted, asked: [PlanAsked]) -> Vec<RunPlan> needs { record.file.Reading, std.tasks.Tasks } {
+    let wanted: Vec<AliveEpoch> = []
+    let whole: Vec<Vec<bool>> = []
+    for at in 0..asked.len() { whole.push(name_alive(on, on.runs[asked[at].run], every, asked[at], at.to_u32(), mut wanted)) }
+    let found: Vec<Vec<Vec<Life>>> = [[[] for _ in every.tables] for _ in asked]
+    for one in move lives_in(on, wanted) {
+        let (at, lives) = move one
+        let epoch: view AliveEpoch = wanted[at.to_u64()]
+        match move lives {
+            .Ok(own) => found[epoch.asked.to_u64()][epoch.table.to_u64()].append_move(own)
+            // Nobody knows when its rows are there.
+            .Err(_) => whole[epoch.asked.to_u64()][epoch.table.to_u64()] = true
+        }
+    }
+    let plans: Vec<RunPlan> = Vec.with_capacity(asked.len())
+    for at in 0..asked.len() {
+        for lives in mut found[at] { lives = joined(move std.mem.replace(mut lives, [])) }
+        plans.push(plan_run(on.runs[asked[at].run], every, asked[at], found[at], whole[at]))
+    }
+    plans
+}
+
+/// An epoch of the column that says which rows of a table are there.
+priv struct AliveEpoch { asked: u32, table: u32, rows: u64, from: i32, place: record.file.EpochPlace }
+
+priv fn weight_of(table: WantedTable) -> u64 { table.fields.len() + 2 }
+
+/// Names the epochs that tell when the rows of a run's tables are there. Answers which tables stay whole.
+priv fn name_alive(on: record.file.Recording, run: record.file.Run, every: Wanted, asked: PlanAsked, number: u32, mut wanted: Vec<AliveEpoch>) -> Vec<bool> needs { record.file.Reading } {
+    let (rows, moves): (Vec<u64>, Vec<u64>) = ([], [])
+    let all: u64 = 0
+    let unpacker = on.container.unpacker()
+    defer unpacker.close()
+    let places: Vec<Vec<record.file.EpochPlace>> = []
+    for table in every.tables {
+        rows.push(0)
+        moves.push(0)
+        places.push([])
+        let last = rows.len() - 1
+        let .Some(held) = run.directory.table(table.table) else { continue }
+        if held.shape == .Log { continue }
+        rows[last] = held.rows()
+        all += rows[last] * weight_of(table)
+        let .Some(column) = held.column(.Alive) else { continue }
+        let epochs = try on.container.every_epoch(column, mut unpacker)
+        let .Ok(own) = move epochs else { continue }
+        // The file says how often its rows come and go.
+        for place in own { moves[last] += place.entry.changes.to_u64() }
+        places[last] = own
+    }
+    let whole: Vec<bool> = []
+    let table: u64 = 0
+    for own in move places {
+        let is_light = std.num.min(moves[table], rows[table]) * weight_of(every.tables[table]) * LIGHT_SHARE <= all
+        whole.push(is_light)
+        if !is_light { for place in move own { if place.entry.last >= asked.first { wanted.push(AliveEpoch { asked: number, table: table.to_u32(), rows: rows[table], from: asked.first, place }) } } }
+        table += 1
+    }
+    whole
+}
+
+/// When the rows are there in the hours of each epoch.
+priv fn lives_in(on: record.file.Recording, wanted: Vec<AliveEpoch>) -> Vec<(u32, Result<Vec<Life>, record.file.Refused>)> needs { record.file.Reading, std.tasks.Tasks } {
+    let places: Vec<record.file.EpochPlace> = [one.place.clone() for one in wanted]
+    let jobs = record.file.by_section(places)
+    let next = std.sync.Atomic.new(0u64)
+    let made = std.tasks.run_workers(std.num.min(std.tasks.Tasks.width(), std.num.max(jobs.len(), 1))) { _worker => some_lives(on.container, wanted, jobs, next) }
+    let _ = std.sync.Atomic.into_inner(move next)
+    let out: Vec<(u32, Result<Vec<Life>, record.file.Refused>)> = []
+    for own in move made { out.append_move(own) }
+    out
+}
+
+priv fn some_lives(container: record.file.Container, wanted: Vec<AliveEpoch>, jobs: Vec<Vec<u32>>, next: std.sync.Atomic<u64>) -> Vec<(u32, Result<Vec<Life>, record.file.Refused>)> needs { record.file.Reading } {
+    let walker = container.walker()
+    defer walker.close()
+    let out: Vec<(u32, Result<Vec<Life>, record.file.Refused>)> = []
+    loop {
+        let job = next.fetch_add(1, .Relaxed)
+        if job >= jobs.len() { return out }
+        for at in jobs[job] {
+            let one: view AliveEpoch = wanted[at.to_u64()]
+            let walked = try walker.walk(container, one.place, record.file.Chunks.for_rows(one.rows))
+            out.push((at, match walked {
+                .Ok(_) => .Ok(lives_of(walker.trace, one.from, one.rows))
+                .Err(refused) => .Err(refused.clone())
+            }))
+        }
+    }
+}
+
+/// When each of the first `rows` rows is there, from the hour `from` on, by row and hour.
+fn lives_of(trace: record.file.Trace, from: i32, rows: u64) -> Vec<Life> {
+    let begins = std.num.max(trace.first, from)
+    let is_there = [state == .Value for state in trace.cells.states]
+    // Since when a row is there, or later than any hour.
+    let since: Vec<i64> = Vec.filled(std.num.max(rows, trace.rows()), NEVER)
+    for row in 0..trace.start.len() { if is_there[trace.start[row].to_u64()] { since[row] = begins.to_i64() } }
+    let lives: Vec<Life> = []
+    let at: u64 = 0
+    for run in trace.runs {
+        let row = run.row.to_u64()
+        for change in trace.changes()[at..at + run.changes.to_u64()] {
+            let hour = std.num.max(trace.first.to_i64() + (change >> 32).to_i64(), begins.to_i64())
+            let there = is_there[change & 0xffff_ffff]
+            if there == (since[row] != NEVER) { continue }
+            if there { since[row] = hour } else {
+                if hour > since[row] { lives.push(Life { row: run.row, from: since[row].to_i32(), to: (hour - 1).to_i32() }) }
+                since[row] = NEVER
+            }
+        }
+        at += run.changes.to_u64()
+    }
+    for row in 0..since.len() { if since[row] != NEVER { lives.push(Life { row: row.to_u32(), from: since[row].to_i32(), to: trace.last }) } }
+    lives.retain { life => life.row.to_u64() < rows }
+    lives
+}
+
+priv const NEVER: i64 = std.i64.MAX
+
+/// The rows of a chapter that goes on: those that it had, in their order, and behind them the others that it has now.
+fn grown_rows(before: [u32], now: [u32]) -> Vec<u32> {
+    let rows = before.to_vec()
+    let most: u64 = 0
+    for row in before { most = std.num.max(most, row.to_u64() + 1) }
+    let known = Vec.filled(most, false)
+    for row in before { known[row.to_u64()] = true }
+    for row in now { if row.to_u64() >= most || !known[row.to_u64()] { rows.push(row) } }
+    rows
+}
+
+/// The lives of several epochs, by row and hour, those that go on in the next epoch as one.
+fn joined(move lives: Vec<Life>) -> Vec<Life> {
+    lives.sort_by { a, b => a.row.cmp(b.row).then(a.from.cmp(b.from)).then(a.to.cmp(b.to)) }
+    let out: Vec<Life> = []
+    for life in lives {
+        let last = out.len()
+        if last > 0 && out[last - 1].row == life.row && life.from.to_i64() <= out[last - 1].to.to_i64() + 1 { out[last - 1].to = std.num.max(out[last - 1].to, life.to) } else { out.push(life) }
+    }
+    out
+}
+
+/// Cuts a run into chapters and lists the rows of each.
+priv fn plan_run(run: record.file.Run, every: Wanted, asked: PlanAsked, lives: [Vec<Life>], whole: [bool]) -> RunPlan {
+    let through = run.directory.through
+    let weights: Vec<i64> = [weight_of(table).to_i64() for table in every.tables]
+    let firsts = cuts_of(lives, weights, begin_together(run, every), asked, through)
+    let rows: Vec<Vec<Vec<u32>>> = []
+    for table in 0..every.tables.len() {
+        let count = if run.directory.table(every.tables[table].table) is .Some(held) { held.rows() } else { 0 }
+        if whole[table] {
+            let all: Vec<u32> = Vec.from_fn(count) { row => row.to_u32() }
+            rows.push([all.clone() for _ in firsts])
+        } else { rows.push(rows_in(lives[table], firsts)) }
+    }
+    RunPlan { firsts, rows }
+}
+
+/// Lives stand by row, so the rows of each chapter come in their order.
+fn rows_in(lives: [Life], firsts: [i32]) -> Vec<Vec<u32>> {
+    let rows: Vec<Vec<u32>> = [[] for _ in firsts]
+    for life in lives {
+        // The last chapter that begins by the hour in which the row came.
+        let (low, high) = (0u64, firsts.len())
+        while low + 1 < high {
+            let middle = (low + high) / 2
+            if firsts[middle] <= life.from { low = middle } else { high = middle }
+        }
+        while low < firsts.len() && firsts[low] <= life.to {
+            let held = rows[low].len()
+            if held == 0 || rows[low][held - 1] != life.row { rows[low].push(life.row) }
+            low += 1
+        }
+    }
+    rows
+}
+
+/// The hours in which many of the columns begin a new epoch, ascending.
+priv fn begin_together(run: record.file.Run, every: Wanted) -> Vec<i32> {
+    let (begun, columns): (Vec<i32>, u64) = ([], 0)
+    for table in every.tables {
+        let .Some(held) = run.directory.table(table.table) else { continue }
+        columns += weight_of(table)
+        for column in held.columns { if column.field is .Alive | .Read || table.fields.any({ field => field == column.field }) { column.first_hours(mut begun) } }
+    }
+    begun.sort()
+    let out: Vec<i32> = []
+    let from: u64 = 0
+    while from < begun.len() {
+        let to = from
+        while to < begun.len() && begun[to] == begun[from] { to += 1 }
+        if (to - from) * EPOCHS_TOGETHER > columns { out.push(begun[from]) }
+        from = to
+    }
+    out
+}
+
+/// The first hours of the chapters: `asked.first`, and later ones behind `asked.after`. `begun` are hours in which many epochs begin.
+fn cuts_of(lives: [Vec<Life>], weights: [i64], begun: [i32], asked: PlanAsked, through: i32) -> Vec<i32> {
+    let first = asked.first.to_i64()
+    // Each event is its hour behind the first one, below that what comes or goes, or 0 where many epochs begin. Hours in which nothing happens take no
+    // room, however many a run says it has.
+    let (events, there, gone): (Vec<u64>, i64, i64) = ([], 0, 0)
+    for table in 0..lives.len() {
+        let weight = weights[table].to_u64()
+        for life in lives[table] {
+            if life.from.to_i64() <= first { there += weights[table] } else { events.push((life.from.to_i64() - first).to_u64() << 32 | weight << 1) }
+            if life.to < through { events.push((life.to.to_i64() + 1 - first).to_u64() << 32 | weight << 1 | 1) }
+        }
+    }
+    for hour in begun { if hour > asked.first && hour <= through { events.push((hour.to_i64() - first).to_u64() << 32) } }
+    events.sort()
+    let firsts: Vec<i32> = [asked.first]
+    let at: u64 = 0
+    while at < events.len() {
+        let (hour, is_free) = (events[at] >> 32, false)
+        while at < events.len() && events[at] >> 32 == hour {
+            let weight = ((events[at] & 0xffff_ffff) >> 1).to_i64()
+            if events[at] & 1 == 0 { there += weight } else {
+                there -= weight
+                gone += weight
+            }
+            if weight == 0 { is_free = true }
+            at += 1
+        }
+        let begins = first + hour.to_i64()
+        if begins > asked.after.to_i64() && (is_free || gone * CHAPTER_SHARE > there) {
+            firsts.push(begins.to_i32())
+            gone = 0
+        }
+    }
+    firsts
+}
+
+/// The parts of an epoch that the chapters hold which begin in `firsts`, with the place of each among them. The last one ends with `through`.
+/// An epoch that ends in the hour in which a chapter and the next epoch begin has no part in that chapter, because the next one has the same
+/// state there. `next` is the first hour of that epoch.
+fn pieces_of(entry: record.file.EpochEntry, next: Option<i32>, firsts: [i32], through: i32) -> Vec<(u64, record.held.Piece)> {
+    let out: Vec<(u64, record.held.Piece)> = []
+    for at in 0..firsts.len() {
+        let ends = if at + 1 < firsts.len() { firsts[at + 1] - 1 } else { through }
+        let (first, last) = (std.num.max(firsts[at], entry.first), std.num.min(ends, entry.last))
+        if first > last || (first == entry.last && first > entry.first && next == .Some(first)) { continue }
+        out.push((at, record.held.Piece { first, last, list: .None }))
+    }
+    out
+}

@@ -128,8 +128,8 @@ pub struct Piece {
 /// many, the epoch is held row by row.
 pub fn Press.eras(mut press: Press, trace: record.file.Trace, origin: Origin, share: u64) -> Vec<Era> { press.pieces(trace, origin, share, [Piece { first: trace.first, last: trace.last, list: .None }], []) }
 
-/// The same for some pieces of an epoch, one behind the other. The rows of a list, which rise, get the numbers of their places in it, and
-/// what all others hold is left out. One `press` is for one set of lists.
+/// The same for some pieces of an epoch, one behind the other. The rows of a list get the numbers of their places in it, and what all
+/// others hold is left out. One `press` is for one set of lists.
 pub fn Press.pieces(mut press: Press, trace: record.file.Trace, origin: Origin, share: u64, pieces: [Piece], lists: [Vec<u32>]) -> Vec<Era> {
     let values = Versions.of(trace)
     let (eras, every): (Vec<Era>, Vec<u32>) = ([], [])
@@ -144,8 +144,9 @@ pub fn Press.pieces(mut press: Press, trace: record.file.Trace, origin: Origin, 
 
 /// Notes where the rows of a list stand. Only those that were noted last are not blank.
 fn Press.place(mut press: Press, lists: [Vec<u32>], list: u32, count: u64) {
-    let rows: view Vec<u32> = lists[list.to_u64()]
-    let most = std.num.max(count, if rows.is_empty() { 0 } else { rows[rows.len() - 1].to_u64() + 1 })
+    let rows = lists[list.to_u64()].view_of()
+    let most = count
+    for row in rows { most = std.num.max(most, row.to_u64() + 1) }
     if press.places.len() < most { press.places.append_move(Vec.filled(most - press.places.len(), 0u32)) }
     if press.placed == .Some(list) { return }
     if press.placed is .Some(before) { for row in lists[before.to_u64()] { press.places[row.to_u64()] = 0 } }

@@ -106,17 +106,25 @@ pub fn Looks.is_whole(looks: Looks) -> bool { !looks.unread.any({ hours => !hour
 
 /// The looks of a run, out of the recording or worked out. `run` is its place among `on.runs`.
 pub fn of_run(on: record.file.Recording, run: u64, rules: Rules, stop: record.write.Stop, mut unpacker: record.file.Unpacker) -> Looks needs { record.file.Reading, std.tasks.Tasks } fails { record.write.NotWritten } {
+    of_run_from(on, run, on.runs[run].directory.first, rules, stop, mut unpacker)?
+}
+
+/// The same for whoever needs them from the hour `first` on, as of a run that has grown. Out of the recording come all of them.
+pub fn of_run_from(on: record.file.Recording, run: u64, first: i32, rules: Rules, stop: record.write.Stop, mut unpacker: record.file.Unpacker) -> Looks needs { record.file.Reading, std.tasks.Tasks } fails { record.write.NotWritten } {
     if held_for(on, run, rules, mut unpacker) is .Some(looks) { return looks }
-    work_out(on, run, rules, stop)?
+    work_out_from(on, run, first, rules, stop)?
 }
 
 /// Works the looks of a run out of its recorded columns. They are read in one pass and held row by row, a few bytes for each change, and
 /// let go of before this returns. It takes up to a second for a long run; `stop` ends it within some hundredths.
-pub fn work_out(on: record.file.Recording, run: u64, rules: Rules, stop: record.write.Stop) -> Looks needs { record.file.Reading, std.tasks.Tasks } fails { record.write.NotWritten } {
+pub fn work_out(on: record.file.Recording, run: u64, rules: Rules, stop: record.write.Stop) -> Looks needs { record.file.Reading, std.tasks.Tasks } fails { record.write.NotWritten } { work_out_from(on, run, on.runs[run].directory.first, rules, stop)? }
+
+/// The same from the hour `first` on. What only earlier hours need is not read.
+pub fn work_out_from(on: record.file.Recording, run: u64, first: i32, rules: Rules, stop: record.write.Stop) -> Looks needs { record.file.Reading, std.tasks.Tasks } fails { record.write.NotWritten } {
     let directory: view record.file.RunDirectory = on.runs[run].directory
-    let looks = Looks { run: directory.run, first: directory.first, through: directory.through, traces: [], unread: [] }
+    let looks = Looks { run: directory.run, first, through: directory.through, traces: [], unread: [] }
     for look in LOOKS {
-        let Told { trace, unread } = if look == .Colour { colours(on, run, rules, stop)? } else { plain_look(on, run, look, rules, stop)? }
+        let Told { trace, unread } = if look == .Colour { colours(on, run, first, rules, stop)? } else { plain_look(on, run, first, look, rules, stop)? }
         looks.traces.push(trace)
         looks.unread.push(unread)
     }

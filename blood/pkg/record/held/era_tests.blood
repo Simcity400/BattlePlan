@@ -203,8 +203,8 @@ priv fn check_listed(made: Twin, eras: [Era], rows: [u32]) needs { std.test.Asse
 
 test "pieces of an epoch hold their hours and the rows of their lists" {
     let press = Press.new()
-    // The last list has a row that no epoch has yet.
-    let lists: Vec<Vec<u32>> = [[], [0, 1, 5, 39], [row for row in 0u32..40], [3, 11, 38, 60]]
+    // The last list has a row that no epoch has yet, and two that stand behind later ones.
+    let lists: Vec<Vec<u32>> = [[], [0, 1, 5, 39], [row for row in 0u32..40], [11, 38, 60, 3, 25]]
     for (hours, changes, values) in [(90u64, 3u64, 5u64), (60, 9, 300), (12, 2, 2)] {
         let made = twin(hours + values, 40, hours, changes, values)
         let last = 100 + hours.to_i32() - 1

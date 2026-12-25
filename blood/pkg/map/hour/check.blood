@@ -11,7 +11,7 @@ pub fn HourColumns.differences(columns: HourColumns, history: History, on: recor
     let fresh = HourColumns.of(plain, wanted)
     fresh.begin(moment)
     let every = fresh.choose(wanted)
-    read_columns(on, record.hour.Kept.nothing(), every.columns, mut fresh)
+    read_columns(on, record.hour.Kept.nothing(), history, every.columns, mut fresh)
     let found: Vec<str> = []
     for place in 0..fresh.tables.len() { compare_table(columns.look(history), fresh.look(plain), place, mut cells, mut found) }
     found
@@ -31,6 +31,8 @@ fn compare_table(held: Hour, fresh: Hour, place: u64, mut cells: u64, mut found:
     if held.columns.tables[own].log_keys != table.log_keys { found.push("${name_of(table.table)} has other rows at hour $hour") }
     for at in table.from..table.to {
         let column = fresh.columns.columns[at].column
+        // The file has no looks by hour.
+        if record.looks.Look.of(column) is .Some(_) { continue }
         // Which rows were read says nothing while all of them were.
         if column.field == .Read && (table.standing == .Complete || !table.truncatable) { continue }
         let .Some(same) = held.columns.columns.find_index({ one => one.column == column }) else { continue }

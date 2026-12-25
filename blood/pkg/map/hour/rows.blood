@@ -1,4 +1,5 @@
-/// Which rows the tables of the map have. Every run numbers its rows anew; a key means the same thing in all of them.
+/// Which rows the tables of the map have. Every run numbers its rows anew, and so does every chapter of it; a key means the same thing in all of
+/// them.
 namespace map.hour
 
 /// The rows of every table that somebody wants, over the whole campaign.
@@ -10,7 +11,24 @@ pub struct RowsOfTable {
     keys: Vec<record.file.Key>
     /// The runs that have the table.
     priv runs: Vec<TableInRun>
+    /// By chapter of the history.
+    chapters: Vec<RowsInChapter>
 }
+
+/// The rows that a chapter holds, which are numbered by their places here.
+struct RowsInChapter {
+    /// Whether the run of the chapter has the table.
+    is_there: bool
+    /// Their numbers in the run, ascending but for those that came back while the chapter went on: they stand behind all others.
+    rows: Vec<u32>
+    /// Their numbers in the campaign.
+    numbers: Vec<u32>
+    /// The rows by key, or nothing where they stand in that order already.
+    rising: bool
+    order: Vec<u32>
+}
+
+fn RowsInChapter.nothing() -> RowsInChapter { RowsInChapter { is_there: false, rows: [], numbers: [], rising: true, order: [] } }
 
 priv struct TableInRun {
     run: u32
@@ -26,7 +44,7 @@ priv struct TableInRun {
 }
 
 /// The tables of `wanted`, before any row of them is read.
-fn MapRows.named(wanted: Wanted) -> MapRows { MapRows { tables: [RowsOfTable { table: table.table, keys: [], runs: [] } for table in wanted.tables] } }
+fn MapRows.named(wanted: Wanted) -> MapRows { MapRows { tables: [RowsOfTable { table: table.table, keys: [], runs: [], chapters: [] } for table in wanted.tables] } }
 
 /// What is new of a table.
 struct RowsNews {
@@ -35,23 +53,56 @@ struct RowsNews {
     runs: Vec<RunRowsNews>
     /// How many keys were read.
     read: u64
+    /// The rows of the chapters that are new, in their order.
+    chapters: Vec<RowsInChapter>
 }
 
-priv enum RunRowsNews {
-    /// The run at this place is as it was.
-    Same(u64)
-    New(TableInRun)
+struct RunRowsNews {
+    run: u32
+    /// The place of the run that is as it was. Then the rest is empty.
+    same: Option<u64>
+    now: TableInRun
+}
+
+priv fn TableInRun.nothing() -> TableInRun { TableInRun { run: 0, blocks: [], numbers: [], rising: true, order: [], refused: .None } }
+
+fn RunRowsNews.same(run: u32, place: u64) -> RunRowsNews { RunRowsNews { run, same: .Some(place), now: TableInRun.nothing() } }
+
+/// The rows of a chapter of `run`: those with these numbers in the run. A number that the keys do not reach is none.
+fn RowsNews.chapter(news: RowsNews, rows: RowsOfTable, run: u32, move wanted: Vec<u32>) -> RowsInChapter {
+    let .Some(at) = news.runs.find_index({ one => one.run == run }) else { return RowsInChapter.nothing() }
+    if news.runs[at].same is .Some(place) { news.pick(rows, rows.runs[place], move wanted) } else { news.pick(rows, news.runs[at].now, move wanted) }
+}
+
+/// How many rows the table has had in a run.
+fn RowsNews.count_in(news: RowsNews, rows: RowsOfTable, run: u32) -> u64 {
+    let .Some(at) = news.runs.find_index({ one => one.run == run }) else { return 0 }
+    if news.runs[at].same is .Some(place) { rows.runs[place].numbers.len() } else { news.runs[at].now.numbers.len() }
+}
+
+priv fn RowsNews.pick(news: RowsNews, rows: RowsOfTable, run: TableInRun, move wanted: Vec<u32>) -> RowsInChapter {
+    wanted.retain { row => row.to_u64() < run.numbers.len() }
+    let numbers: Vec<u32> = [run.numbers[row.to_u64()] for row in wanted]
+    let made = RowsInChapter { is_there: true, rows: move wanted, numbers, rising: true, order: [] }
+    let known = rows.keys.len()
+    let keys: Vec<record.file.Key> = [if number.to_u64() < known { rows.keys[number.to_u64()] } else { news.keys[number.to_u64() - known] } for number in made.numbers]
+    for place in 1..std.num.max(keys.len(), 1) { if keys[place] <= keys[place - 1] { made.rising = false } }
+    if !made.rising {
+        made.order = Vec.from_fn(keys.len()) { place => place.to_u32() }
+        made.order.sort_by { a, b => keys[a.to_u64()].cmp(keys[b.to_u64()]).then(a.cmp(b)) }
+    }
+    made
 }
 
 /// Reads the keys that these runs of the recording have elsewhere in the file than before.
 fn RowsOfTable.follow(rows: RowsOfTable, on: record.file.Recording, runs: [record.file.Run]) -> RowsNews needs { record.file.Reading, std.tasks.Tasks } {
-    let news = RowsNews { keys: [], runs: [], read: 0 }
+    let news = RowsNews { keys: [], runs: [], read: 0, chapters: [] }
     let added: Map<record.file.Key, u32> = Map.new()
     for run in runs {
         let .Some(held) = run.directory.table(rows.table) else { continue }
         let before = rows.runs.find_index({ one => one.run == run.directory.run })
         if before is .Some(at) && rows.runs[at].refused is .None && rows.runs[at].blocks == held.key_blocks {
-            news.runs.push(.Same(at))
+            news.runs.push(RunRowsNews.same(run.directory.run, at))
             continue
         }
         let read = try on.keys_of(record.hour.Kept.nothing(), held)
@@ -84,7 +135,7 @@ fn RowsNews.add(mut news: RowsNews, rows: RowsOfTable, run: u32, move blocks: Ve
             if had is .Some(at) && same == rows.runs[at].numbers.len() { begun.put_in_order(keys, same, rows.runs[at].order, rows.runs[at].rising) } else { begun.put_in_order(keys, 0, [], true) }
         }
     }
-    news.runs.push(.New(begun))
+    news.runs.push(RunRowsNews { run, same: .None, now: begun })
 }
 
 /// How many of the first keys are those of `numbers`.
@@ -126,24 +177,30 @@ priv fn TableInRun.put_in_order(mut rows: TableInRun, keys: [record.file.Key], s
     }
 }
 
-/// Takes in what is new. The numbers that rows have stay what they are.
-fn MapRows.take(mut rows: MapRows, move news: Vec<RowsNews>) {
+/// Takes in what is new. The numbers that rows have in the campaign stay what they are. `order` says of each chapter from now on which one of the
+/// old or of the new ones it is.
+fn MapRows.take(mut rows: MapRows, move news: Vec<RowsNews>, order: [ChapterFrom]) {
     let at: u64 = 0
     for one in move news {
-        rows.tables[at].take(move one)
+        rows.tables[at].take(move one, order)
         at += 1
     }
 }
 
-fn RowsOfTable.take(mut rows: RowsOfTable, move news: RowsNews) {
-    let RowsNews { keys, runs, .. } = move news
+fn RowsOfTable.take(mut rows: RowsOfTable, move news: RowsNews, order: [ChapterFrom]) {
+    let RowsNews { keys, runs, chapters, .. } = move news
+    let before = std.mem.replace(mut rows.chapters, [])
+    for from in order {
+        rows.chapters.push(match from {
+            .Old(at) => std.mem.replace(mut before[at], RowsInChapter.nothing())
+            .New(at) => std.mem.replace(mut chapters[at], RowsInChapter.nothing())
+        })
+    }
     rows.keys.append_copy(keys)
     let old = std.mem.replace(mut rows.runs, [])
     for one in move runs {
-        match move one {
-            .Same(at) => rows.runs.push(std.mem.replace(mut old[at], TableInRun { run: 0, blocks: [], numbers: [], rising: true, order: [], refused: .None }))
-            .New(run) => rows.runs.push(run)
-        }
+        let RunRowsNews { same, now, .. } = move one
+        rows.runs.push(if same is .Some(at) { std.mem.replace(mut old[at], TableInRun.nothing()) } else { now })
     }
 }
 
@@ -152,11 +209,12 @@ fn MapRows.memory(rows: MapRows) -> u64 {
     for table in rows.tables {
         bytes += 16 * table.keys.len()
         for run in table.runs { bytes += 4 * (run.numbers.len() + run.order.len()) }
+        for chapter in table.chapters { bytes += 4 * (chapter.rows.len() + chapter.numbers.len() + chapter.order.len()) }
     }
     bytes
 }
 
-/// The rows of a table in one run.
+/// The rows that a table has in the hours around one: every row that is there in any hour of its chapter.
 @derive(Copy)
 pub struct RunRows {
     /// The campaign's number of each row.
@@ -170,13 +228,20 @@ pub struct RunRows {
 /// Whether the rows of the table were looked up.
 fn MapRows.has(rows: MapRows, table: record.file.TableId) -> bool { rows.tables.any({ held => held.table == table }) }
 
-/// The rows of a table in a run that has it, or why nobody knows them. None when the run does not have the table.
-fn MapRows.in_run(rows: MapRows, table: record.file.TableId, run: u32) -> Option<RunRows> from { rows } fails { Withheld } {
+/// The rows of a table in a chapter of `run`, or why nobody knows them. None when the run does not have the table.
+fn MapRows.in_chapter(rows: MapRows, table: record.file.TableId, chapter: u64, run: u32) -> Option<RunRows> from { rows } fails { Withheld } {
     let .Some(at) = rows.tables.find_index({ held => held.table == table }) else { fail Withheld { why: "${name_of(table)} is not known to the history, so nobody knows its rows" } }
     let held: view RowsOfTable = rows.tables[at]
-    let .Some(place) = held.runs.find_index({ one => one.run == run }) else { return .None }
-    if held.runs[place].refused is .Some(why) { fail Withheld { why: "${name_of(table)} cannot be read: $why" } }
-    .Some(held.in_place(place))
+    if chapter >= held.chapters.len() || !held.chapters[chapter].is_there { return .None }
+    if held.runs.find_index({ one => one.run == run }) is .Some(place) && held.runs[place].refused is .Some(why) { fail Withheld { why: "${name_of(table)} cannot be read: $why" } }
+    .Some(RunRows { numbers: held.chapters[chapter].numbers, keys: held.keys, rising: held.chapters[chapter].rising, order: held.chapters[chapter].order })
+}
+
+/// The rows of a table that a chapter holds, by their numbers in the run. None when it is not known, and then all of them are meant.
+fn MapRows.listed_in(rows: MapRows, table: record.file.TableId, chapter: u64) -> Option<Vec<u32>> {
+    let .Some(at) = rows.tables.find_index({ held => held.table == table }) else { return .None }
+    let held: view RowsOfTable = rows.tables[at]
+    if chapter >= held.chapters.len() || !held.chapters[chapter].is_there { .None } else { .Some(held.chapters[chapter].rows.clone()) }
 }
 
 priv fn RowsOfTable.in_place(rows: RowsOfTable, place: u64) -> RunRows from { rows } { RunRows { numbers: rows.runs[place].numbers, keys: rows.keys, rising: rows.runs[place].rising, order: rows.runs[place].order } }

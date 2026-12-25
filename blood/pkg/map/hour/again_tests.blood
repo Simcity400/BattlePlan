@@ -51,7 +51,7 @@ test "an hour that is shown again is as it was, in one view and in two" {
                 history.runs[0].tables[history.lanes[spoiled].table].source = .File
                 for lane in 0..history.lanes.len() {
                     if history.lanes[lane].table != history.lanes[spoiled].table { continue }
-                    for era in mut history.runs[0].lanes[lane] { for state in mut era.book.states { state = .Missing } }
+                    for chapter in mut history.chapters { if chapter.run == 0 { for era in mut chapter.lanes[lane] { for state in mut era.book.states { state = .Missing } } } }
                 }
                 let line = record.hour.Line { id: 1, branch: record.hour.Branch { id: 1, tip: 1 }, stretches: [stretch(1_000, 9_760)], joins: [], gaps: [], live: false }
                 let (pair, alone) = (Pair.of(history, wanted), HourColumns.of(history, wanted))
@@ -115,10 +115,10 @@ test "a table that is damaged in one column is refused in whatever order its col
                     let first_is_bad = turn % 2 == 0
                     if (part % 2 == 0) == first_is_bad {
                         history.at(one, mut shown)
-                        shown.finish(on, Near.nothing(), one)
+                        shown.finish(on, history, Near.nothing(), one)
                     } else {
                         history.at(other, mut shown)
-                        shown.finish(on, Near.nothing(), other)
+                        shown.finish(on, history, Near.nothing(), other)
                     }
                 }
                 assert (try shown.look(history).table_of(harmed.table)) is .Err(why) && why.why.contains(" cannot be read: ")
@@ -261,11 +261,15 @@ priv fn two_runs() -> (History, Wanted) {
     history.name_lanes(wanted, FAR_SHARE)
     history.rows = MapRows.named(wanted)
     // The second run has rows 3 and 1 in the other order, not the row 2, and a new one, 9.
-    let news = RowsNews { keys: [], runs: [], read: 0 }
+    let news = RowsNews { keys: [], runs: [], read: 0, chapters: [] }
     let added: Map<record.file.Key, u32> = Map.new()
     news.add(history.rows.tables[0], 1, [], .Ok([key(1), key(2), key(3), key(4), key(5)]), mut added)
     news.add(history.rows.tables[0], 2, [], .Ok([key(3), key(1), key(9), key(4), key(5)]), mut added)
-    history.rows.take([news])
+    for run in [1u32, 2] {
+        let own = news.chapter(history.rows.tables[0], run, [0, 1, 2, 3, 4])
+        news.chapters.push(own)
+    }
+    history.rows.take([news], [ChapterFrom.New(0), ChapterFrom.New(1)])
     // Rows 1, 4 and 5 have the same number in both, the row 3 another one. The value 70 has another code in each run.
     for (run, cells) in [(1u32, [70i64, 8, 30, 70, 70]), (2, [31, 70, 5, 70, 70])] {
         let (there, held_cells) = (record.file.Plane.with_capacity(.Number, 5), record.file.Plane.with_capacity(.Number, 5))
@@ -279,11 +283,13 @@ priv fn two_runs() -> (History, Wanted) {
         let press = record.held.Press.new()
         let origin = record.held.Origin { first: 100, last: 200, changes: 0, section: record.file.SectionRef { extent: record.file.Extent { offset: run.to_u64(), stored: 1, raw: 1, codec: .Packed, check: 0 }, slot: .None } }
         let held = RunHistory {
-            run, first: 100, through: 200, place: .None, lanes: [press.eras(alive, origin, 1), press.eras(alive, origin, 1), press.eras(values, origin, 1)], marks: []
+            run, first: 100, through: 200, place: .None, is_planned: true, chapters: (run.to_u64() - 1, run.to_u64()), lacking: [false, false, false]
             tables: [RunTable { source: .Held, stands: [record.hour.StandingFrom { from: std.i32.MIN, standing: .Complete }], truncatable: false }], rules: [], notes: .Ok(.None)
         }
-        held.mark([0, 0, 0])
+        let chapter = Chapter { run: run.to_u64() - 1, first: 100, through: 200, id: run.to_u64(), lanes: [press.eras(alive, origin, 1), press.eras(alive, origin, 1), press.eras(values, origin, 1)], marks: [] }
+        chapter.mark()
         history.runs.push(held)
+        history.chapters.push(chapter)
     }
     for lane in mut history.lanes { lane.rows = 5 }
     history.stamp += 1
@@ -380,13 +386,13 @@ test "the first hour comes with its own run, and the rest behind it" {
                 let right = HourColumns.of(whole, wanted)
                 show(on, whole, Near.nothing(), at, chosen, mut right)
                 assert shown.look(history).last_read(table)? == right.look(whole).last_read(table)?
-                // The rows are those of the whole history, with the same keys.
+                // The rows that are there are those of the whole history, with the same keys.
                 for one in wanted.tables {
                     let (first, second) = (try shown.look(history).table_of(one.table), try right.look(whole).table_of(one.table))
                     assert (first is .Ok(_)) == (second is .Ok(_))
                     let (.Ok(a), .Ok(b)) = (first, second) else { continue }
-                    assert a.count == b.count
-                    for row in 0..a.count { assert a.key(row) == b.key(row) }
+                    let (here, there): (Vec<record.file.Key>, Vec<record.file.Key>) = ([a.key(row) for row in 0..a.count if a.holds(row)], [b.key(row) for row in 0..b.count if b.holds(row)])
+                    assert here == there
                 }
                 // Another run is refused by name, not shown without rows.
                 for other in on.runs {

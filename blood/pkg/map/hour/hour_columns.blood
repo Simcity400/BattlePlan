@@ -45,10 +45,10 @@ struct TableHour {
 enum Form {
     /// The run does not declare the column.
     Undeclared
-    /// Codes of an era of the history, which is named by its run, lane and place there.
-    Codes { run: u32, lane: u32, era: u32 }
+    /// Codes of an era of the history, which is named by its chapter, lane and place there.
+    Codes { chapter: u32, lane: u32, era: u32 }
     /// Cells of an era that is held row by row, at this hour.
-    Rows { run: u32, lane: u32, era: u32, hour: i32 }
+    Rows { chapter: u32, lane: u32, era: u32, hour: i32 }
     Plane
 }
 
@@ -61,7 +61,7 @@ struct ColumnHour {
     /// Whether it was read for the shown hour.
     is_read: bool
     form: Form
-    /// One for each row that the column has in any run.
+    /// One for each row that the column has in any chapter.
     codes: Vec<u16>
     plane: record.file.Plane
     /// No cell of it changed after this hour and up to the shown one.
@@ -186,28 +186,28 @@ pub fn HourColumns.moment(columns: HourColumns) -> Option<Moment> { if columns.s
 /// for the words of a standing that is new, and once after the history has grown or got more columns. What it does not hold in this
 /// run is left; `HourColumns.left` names it.
 pub fn History.at(history: History, chosen: Chosen, mut out: HourColumns) {
-    let .Some((run, moment)) = history.ready(chosen, mut out) else { return }
-    for at in chosen.columns { history.read_column(run, moment, out.tables[out.columns[at].table], mut out.columns[at]) }
+    let .Some((chapter, moment)) = history.ready(chosen, mut out) else { return }
+    for at in chosen.columns { history.read_column(chapter, moment, out.tables[out.columns[at].table], mut out.columns[at]) }
 }
 
 /// The same on as many threads as there are, for columns that are many.
 pub fn History.at_beside(history: History, chosen: Chosen, mut out: HourColumns) needs { std.tasks.Tasks } {
-    let .Some((run, moment)) = history.ready(chosen, mut out) else { return }
+    let .Some((chapter, moment)) = history.ready(chosen, mut out) else { return }
     let tables: view Vec<TableHour> = out.tables
     std.tasks.par_for_chunks_mut(mut out.columns, COLUMNS_A_JOB) { index, mut part =>
         for i in 0..part.len() {
-            if chosen.has[index * COLUMNS_A_JOB + i] { history.read_column(run, moment, tables[part[i].table], mut part[i]) }
+            if chosen.has[index * COLUMNS_A_JOB + i] { history.read_column(chapter, moment, tables[part[i].table], mut part[i]) }
         }
     }
 }
 
-/// The run of the hour that was begun, once the tables stand as they do then.
+/// The chapter of the hour that was begun, once the tables stand as they do then.
 priv fn History.ready(history: History, chosen: Chosen, mut out: HourColumns) -> Option<(u64, Moment)> {
     if !out.is_of(history) || out.lanes != history.lanes.len() { out.settle(history) }
     let .At(moment) = out.shown else { return .None }
-    let .Some(run) = history.run_place(moment.at.run) else { return .None }
-    history.stand(chosen, run, moment, mut out)
-    .Some((run, moment))
+    let .Some(chapter) = history.chapter_at(moment.at) else { return .None }
+    history.stand(chosen, history.chapters[chapter].run, moment, mut out)
+    .Some((chapter, moment))
 }
 
 /// How many columns are worth handing to another thread.
@@ -238,29 +238,29 @@ priv fn RunHistory.stand(held: RunHistory, run: u64, place: u64, moment: Moment,
 
 /// Leaves a column alone that was read for the hour already, or whose table is not answered from here. Of a table without values at
 /// the hour nothing is read.
-priv fn History.read_column(history: History, run: u64, moment: Moment, table: TableHour, mut out: ColumnHour) {
+priv fn History.read_column(history: History, at: u64, moment: Moment, table: TableHour, mut out: ColumnHour) {
     let .Some(lane) = out.lane else { return }
-    let held: view RunHistory = history.runs[run]
-    if out.is_read || held.tables[history.lanes[lane].table].source == .File { return }
+    let held: view Chapter = history.chapters[at]
+    if out.is_read || history.runs[held.run].tables[history.lanes[lane].table].source == .File { return }
     let eras = held.lanes[lane].view_of()
-    if !table.standing.has_values() || eras.is_empty() {
+    if !table.standing.has_values() || history.runs[held.run].lacking[lane] {
         out.is_read = true
         out.form = .Undeclared
         out.since = std.i32.MIN
         return
     }
     // An hour that no epoch holds is asked of the file, which says why.
-    if moment.at.hour < held.first || moment.at.hour > held.through { return }
+    if eras.is_empty() || moment.at.hour < held.first || moment.at.hour > held.through { return }
     let mark = held.marks[((moment.at.hour - held.first) / MARK_HOURS).to_u64() * history.lanes.len() + lane]
     let .Some(place) = answering(eras, mark, moment.at.hour) else { return }
     out.is_read = true
     let era = place.era.to_u64()
     if eras[era].is_by_row() {
-        out.form = .Rows { run: run.to_u32(), lane: lane.to_u32(), era: place.era, hour: moment.at.hour }
+        out.form = .Rows { chapter: at.to_u32(), lane: lane.to_u32(), era: place.era, hour: moment.at.hour }
         out.since = eras[era].quiet_by_row(moment.at.hour).0
         return
     }
-    out.form = .Codes { run: run.to_u32(), lane: lane.to_u32(), era: place.era }
+    out.form = .Codes { chapter: at.to_u32(), lane: lane.to_u32(), era: place.era }
     out.since = eras[era].read(moment.at.hour, place.block.to_u64(), mut out.codes.view_of_mut()).0
 }
 

@@ -18,7 +18,7 @@ pub fn differ(before: Hour, now: Hour, chosen: Chosen, mut out: Vec<Differs>) {
         let table = now.columns.tables[place].table
         let (old, new) = (try before.table_of(table), try now.table_of(table))
         if old is .Err(why) && new is .Err(other) && why == other { continue }
-        let moved = if old is .Ok(one) && new is .Ok(other) && !in_one_run(before, now) { MovedRows.of(one, other) } else { MovedRows { places: [], gone: [] } }
+        let moved = if old is .Ok(one) && new is .Ok(other) && !in_one_chapter(before, now) { MovedRows.of(one, other) } else { MovedRows { places: [], gone: [] } }
         for at in now.columns.tables[place].from..now.columns.tables[place].to {
             if !chosen.has[at] { continue }
             let column = now.columns.columns[at].column
@@ -30,20 +30,25 @@ pub fn differ(before: Hour, now: Hour, chosen: Chosen, mut out: Vec<Differs>) {
     }
 }
 
-priv fn in_one_run(before: Hour, now: Hour) -> bool { before.columns.moment() is .Some(first) && now.columns.moment() is .Some(second) && first.at.run == second.at.run }
+/// Whether the rows have the same numbers in both hours.
+priv fn in_one_chapter(before: Hour, now: Hour) -> bool {
+    let (.Some(first), .Some(second)) = (before.columns.moment(), now.columns.moment()) else { return false }
+    let (.Some(one), .Some(other)) = (before.history.chapter_at(first.at), now.history.chapter_at(second.at)) else { return false }
+    before.history.chapters[one].id == now.history.chapters[other].id
+}
 
-/// Where the rows of another run lie, which has numbers of its own for them.
+/// Where the rows of another chapter lie, which has numbers of its own for them.
 priv struct MovedRows {
     /// For each row of the later hour the one it was, or the highest number when it was not there.
     places: Vec<u32>
-    /// The rows of the earlier hour that the later run never has.
+    /// The rows of the earlier hour that the later chapter never has.
     gone: Vec<u32>
 }
 
 priv fn MovedRows.of(old: TableAt, new: TableAt) -> MovedRows {
     let made = MovedRows { places: [], gone: [] }
     let (.Some(old_rows), .Some(new_rows)) = (old.rows, new.rows) else { return made }
-    // By the campaign's numbers, which mean the same row in every run.
+    // By the campaign's numbers, which mean the same row in every chapter.
     let place_of = Vec.filled(new_rows.keys.len(), std.u32.MAX)
     for row in 0..old_rows.len() { place_of[old_rows.numbers[row].to_u64()] = row.to_u32() }
     made.places = Vec.from_fn(new_rows.len()) { row => place_of[new_rows.numbers[row].to_u64()] }
@@ -55,9 +60,9 @@ priv fn MovedRows.of(old: TableAt, new: TableAt) -> MovedRows {
 priv fn differ_in(old: TableAt, new: TableAt, at: u64, before: Hour, now: Hour, moved: MovedRows, mut out: Differs) {
     let .Some(old_at) = before.columns.columns.find_index({ held => held.column == out.column }) else { return }
     if !before.columns.columns[old_at].is_read { return }
-    let same_run = in_one_run(before, now)
-    // Nothing changed after the same hour of the same run, or never did: these are the same cells.
-    if same_run && now.columns.columns[at].since == before.columns.columns[old_at].since {
+    let same_rows = in_one_chapter(before, now)
+    // Nothing changed after the same hour of the same chapter, or never did: these are the same cells.
+    if same_rows && now.columns.columns[at].since == before.columns.columns[old_at].since {
         out.everything = false
         return
     }
@@ -65,7 +70,7 @@ priv fn differ_in(old: TableAt, new: TableAt, at: u64, before: Hour, now: Hour, 
     out.everything = false
     let (one, other) = (before.numbers_of(old_at), now.numbers_of(at))
     let passed = (now.columns.hour() ?? 0).to_i64() - (before.columns.hour() ?? 0).to_i64()
-    if one.coded() is .Some(left) && other.coded() is .Some(right) && left.run == right.run && left.era == right.era {
+    if one.coded() is .Some(left) && other.coded() is .Some(right) && same_rows && left.chapter == right.chapter && left.era == right.era {
         // The same codes mean the same cells, and nearly all are the same.
         for row in 0..left.codes.len() {
             if left.codes[row] == right.codes[row] { continue }
@@ -74,7 +79,7 @@ priv fn differ_in(old: TableAt, new: TableAt, at: u64, before: Hour, now: Hour, 
         return
     }
     let pairs = Pairs.of(one, other)
-    if same_run {
+    if same_rows {
         for row in 0..new_rows.len() { if !pairs.same(one, row, other, row) { out.note(new_rows.numbers[row], one, row, other, row, passed) } }
         return
     }
