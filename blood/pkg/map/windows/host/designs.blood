@@ -1,0 +1,12 @@
+/// What the designers of equipment and of divisions share: the buttons for a copy, to save it and to go back, and the field of its name.
+namespace map.windows.host
+
+/// `is_draft`: a copy is being changed. `is_edited`: what is shown is not what was recorded or saved. `is_choosing`: a menu is open.
+@derive(Copy, Eq)
+pub struct DesignButtons { pub is_draft: bool, pub is_edited: bool, pub is_choosing: bool }
+
+/// Enables `duplicate_button`, `reset_button` and `save_button` as far as the installed window has them, with their tooltips and what they do, and
+/// tells of `Told` what concerns them. Before `Form.lay`.
+pub fn DesignButtons.write(buttons: DesignButtons, mut form: Form) { sys.missing() }
+/// Lets a click on the field of a draft's name begin to change it. `path` is the edit box, `name` what stands in it. Behind `Form.lay`.
+pub fn DesignButtons.name_field(buttons: DesignButtons, mut form: Form, path: str, name: str) { sys.missing() }

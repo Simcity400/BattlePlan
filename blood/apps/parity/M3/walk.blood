@@ -1,0 +1,220 @@
+/// Goes along the histories of a recording as somebody who drags the time does, and compares each hour with a fresh read.
+namespace parity_m3
+
+/// What a walk met.
+struct Walked {
+    steps: u64
+    cells: u64
+    /// Steps into another run, hours that were not recorded, and columns that the history left to the file.
+    joins: u64
+    gaps: u64
+    differs: u64
+    ticking: u64
+    /// Tables that say of two hours that nothing changed between them.
+    still: u64
+    wrong: Vec<str>
+}
+
+/// The columns of one table.
+priv struct Single {
+    table: record.file.TableId
+    chosen: map.hour.Chosen
+}
+
+/// Every eighth table of the recording, logs included, another eighth for each seed.
+fn walk(path: str, seed: u64, steps: u64) -> std.bytes.Bytes needs { record.file.Reading, std.tasks.Tasks } fails { Failed } {
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let on = record.file.Recording.open_runs(path, .Today, mut unpacker) catch { refused => fail Failed { message: refused.text() } }
+    defer on.close()
+    on.hold_epochs()
+    let histories = record.hour.Histories.of(on, mut unpacker)
+    let wanted = map.hour.Wanted.nothing()
+    let near = map.hour.Wanted.nothing()
+    let every = every_table(on, true)
+    for i in 0..every.len() {
+        // Some tables are read from the file, as those of a camera near the ground are.
+        if i % 8 != seed % 8 { continue }
+        if i % 24 == seed % 24 { near.add_all(every[i]) } else if i % 24 != (seed + 8) % 24 { wanted.add_all(every[i]) } else {
+            // Of a third of them every second column is held and the others are not.
+            let table: view map.hour.WantedTable = every[i].tables[0]
+            for place in 0..table.fields.len() {
+                let column = record.file.Column { table: table.table, field: table.fields[place] }
+                if place % 2 == 0 { wanted.add(column) } else { near.add(column) }
+            }
+        }
+    }
+    let both = map.hour.Wanted.nothing()
+    both.add_all(wanted)
+    both.add_all(near)
+    let history = in_two_parts(on, wanted, both)
+    let ground = map.hour.Near.nothing()
+    ground.fill(on, near)
+    let pair = map.hour.Pair.of(history, both)
+    let chosen = pair.shown.choose(both)
+    let singles: Vec<Single> = []
+    for table in both.tables { singles.push(Single { table: table.table, chosen: pair.shown.choose(map.hour.Wanted { tables: [table.clone()] }) }) }
+    let random = Random { state: seed }
+    let met = Walked { steps: 0, cells: 0, joins: 0, gaps: 0, differs: 0, ticking: 0, still: 0, wrong: [] }
+    check_first(path, on, history, both, mut unpacker, mut met)?
+    let out = std.bytes.Bytes.new()
+    for branch in histories.branches([]) {
+        let line = histories.line(branch.id, []) catch { refused => fail Failed { message: refused.text() } }
+        if line.stretches.is_empty() { continue }
+        let (first, last) = (line.stretches[0].first, line.through())
+        // The ends of every run and the hours beside them come first, then a drag with small and large steps.
+        let hours: Vec<i32> = []
+        for stretch in line.stretches { for hour in [stretch.first - 1, stretch.first, stretch.first + 1, stretch.last, stretch.last + 1] { hours.push(hour) } }
+        let hour = first + random.below((last - first).to_u64() + 1).to_i32()
+        for i in 0..steps {
+            let reach: u64 = if i % 4 == 0 { (last - first).to_u64() + 1 } else if i % 4 == 1 { 400 } else { 25 }
+            let step = random.below(2 * reach + 1).to_i64() - reach.to_i64()
+            hour = std.num.clamp(hour.to_i64() + step, first.to_i64() - 2, last.to_i64() + 2).to_i32()
+            hours.push(hour)
+        }
+        let differs: Vec<map.hour.Differs> = []
+        // Each of them with the hour before and back again, as a hand on the timeline does it: the view has shown the last one already.
+        for there in hours { for hour in [there, there - 1, there] { step_to(on, history, ground, line, hour, chosen, singles, both, mut pair, mut differs, mut met) } }
+    }
+    out.push_str("${met.steps} steps, ${met.joins} into another run, ${met.gaps} into a gap; ${met.cells} cells compared; ${met.differs} differences, ${met.ticking} ticking; ${met.still} times a table without a change; ${met.wrong.len()} wrong\n")
+    for i in 0..std.num.min(met.wrong.len(), 40) { out.push_str("${met.wrong[i]}\n") }
+    if !met.wrong.is_empty() { fail Failed { message: out.to_str() ?? "wrong" } }
+    out
+}
+
+/// The first picture of a recording that was only just opened: both ends of every run, each cell against a fresh read, and the rows
+/// against the whole history.
+priv fn check_first(path: str, on: record.file.Recording, history: map.hour.History, wanted: map.hour.Wanted, mut unpacker: record.file.Unpacker, mut met: Walked) needs { record.file.Reading, std.tasks.Tasks } fails { Failed } {
+    let opened = record.file.Recording.open_runs(path, .Today, mut unpacker) catch { refused => fail Failed { message: refused.text() } }
+    defer opened.close()
+    for run in on.runs {
+        for hour in [run.directory.first, run.directory.through] {
+            let at = map.hour.Moment { at: record.file.RunHour { run: run.directory.run, hour }, read_from: run.directory.first }
+            let (known, first) = map.hour.History.at_first(opened, wanted, at)
+            let every = first.choose(wanted)
+            for wrong in move first.differences(known, on, every, mut met.cells) { met.wrong.push("in the first picture $wrong") }
+            let right = map.hour.HourColumns.of(history, wanted)
+            map.hour.show(on, history, map.hour.Near.nothing(), at, every, mut right)
+            for table in wanted.tables {
+                let (one, other) = (try first.look(known).table_of(table.table), try right.look(history).table_of(table.table))
+                if (one is .Ok(_)) != (other is .Ok(_)) { met.wrong.push("a table of the first picture at hour $hour is refused by one of two") }
+                let (.Ok(a), .Ok(b)) = (one, other) else { continue }
+                let is_same = a.count == b.count
+                for row in 0..std.num.min(a.count, b.count) { if a.key(row) != b.key(row) { is_same = false } }
+                if !is_same { met.wrong.push("a table of the first picture at hour $hour has other rows") }
+            }
+        }
+    }
+}
+
+priv fn step_to(on: record.file.Recording, history: map.hour.History, near: map.hour.Near, line: record.hour.Line, hour: i32, chosen: map.hour.Chosen, singles: [Single], wanted: map.hour.Wanted, mut pair: map.hour.Pair, mut differs: Vec<map.hour.Differs>, mut met: Walked) needs { record.file.Reading, std.tasks.Tasks } {
+    let before = pair.shown.moment()
+    let gone = try pair.go(on, history, near, line, hour, chosen)
+    if gone is .Ok(_) { pair.differ(history, chosen, mut differs) }
+    let place = line.place(hour)
+    let expected = match place {
+        .At(_) => gone is .Ok(_) && pair.shown.moment() is .Some(moment) && moment.at.hour == hour
+        .Gap(_) => gone is .Ok(_) && pair.shown.moment() is .None
+        _ => gone is .Err(_) && pair.shown.moment() == before
+    }
+    if !expected { met.wrong.push("hour $hour did not come out as its line says") }
+    let .Some(now) = pair.shown.moment() else {
+        met.gaps += 1
+        // Every table that had values has none now, and that is told of each of its columns.
+        if before is .Some(_) { check_gone(pair.spare.look(history), wanted, differs, mut met) }
+        return
+    }
+    if gone is .Err(_) { return }
+    met.steps += 1
+    for wrong in move pair.shown.differences(history, on, chosen, mut met.cells) { met.wrong.push(wrong) }
+    let .Some(old) = before else { return }
+    if old.at.run != now.at.run { met.joins += 1 }
+    for one in singles {
+        // By these a layer knows that it need not be built.
+        let (first, second) = (pair.spare.look(history).last_change(one.chosen), pair.shown.look(history).last_change(one.chosen))
+        if first is .None || first != second { continue }
+        met.still += 1
+        if differs.any({ held => held.column.table == one.table }) { met.wrong.push("a table says at hour $hour that nothing changed, and something did") }
+    }
+    check_differs(pair.spare.look(history), pair.shown.look(history), wanted, differs, mut met)
+}
+
+/// Nothing is left of the hour before a gap.
+priv fn check_gone(before: map.hour.Hour, wanted: map.hour.Wanted, differs: [map.hour.Differs], mut met: Walked) {
+    for table in wanted.tables {
+        let old = try before.table_of(table.table)
+        if old is .Err(_) { continue }
+        for field in table.fields {
+            let column = record.file.Column { table: table.table, field }
+            if !differs.any({ held => held.column == column && held.everything }) { met.wrong.push("${label_of(column)} went into a gap without a sign") }
+        }
+    }
+}
+
+/// Every row that the list names differs, and every other row does not.
+priv fn check_differs(before: map.hour.Hour, now: map.hour.Hour, wanted: map.hour.Wanted, differs: [map.hour.Differs], mut met: Walked) {
+    for table in wanted.tables {
+        let (old, new) = (try before.table_of(table.table), try now.table_of(table.table))
+        let (.Ok(one), .Ok(other)) = (old, new) else { continue }
+        let (.Some(old_rows), .Some(new_rows)) = (one.rows(), other.rows()) else { continue }
+        for field in table.fields {
+            let column = record.file.Column { table: table.table, field }
+            let (left, right) = (try one.cells(column), try other.cells(column))
+            let (.Ok(from), .Ok(to)) = (left, right) else { continue }
+            let told = differs.find_index({ held => held.column == column })
+            let changed: Vec<u32> = []
+            for number in 0..new_rows.keys.len() {
+                let (a, b) = (row_of(old_rows, new_rows.keys[number]), row_of(new_rows, new_rows.keys[number]))
+                if !same(from, a, to, b) { changed.push(number.to_u32()) }
+            }
+            let named: Vec<u32> = []
+            if told is .Some(at) {
+                if differs[at].everything { continue }
+                met.differs += differs[at].rows.len()
+                met.ticking += differs[at].ticking.len()
+                named = differs[at].rows.clone()
+                named.append_copy(differs[at].ticking)
+                named.sort()
+            }
+            if named != changed { met.wrong.push(told_wrong(column, named, changed, from, to, old_rows, new_rows)) }
+        }
+    }
+}
+
+priv fn row_of(rows: map.hour.RunRows, key: record.file.Key) -> u64 { rows.find(key) ?? std.u64.MAX }
+
+priv fn same(one: map.hour.Numbers, a: u64, other: map.hour.Numbers, b: u64) -> bool {
+    if one.state(a) != other.state(b) { return false }
+    if one.state(a) != .Value { return one.state(a) != .Missing || one.reason(a) == other.reason(b) }
+    let (left, right): (Vec<u8>, Vec<u8>) = ([], [])
+    one.value(a) == other.value(b) && map.hour.Bytes.of(one).value(a, mut left) == map.hour.Bytes.of(other).value(b, mut right)
+}
+
+/// The first row that only one of the two lists has, with its cells.
+priv fn told_wrong(column: record.file.Column, named: [u32], changed: [u32], from: map.hour.Numbers, to: map.hour.Numbers, old_rows: map.hour.RunRows, new_rows: map.hour.RunRows) -> str {
+    let text = "the differences name ${named.len()} rows of ${label_of(column)} where ${changed.len()} differ"
+    for number in changed {
+        if named.any({ one => one == number }) { continue }
+        let key = new_rows.keys[number.to_u64()]
+        let (a, b) = (row_of(old_rows, key), row_of(new_rows, key))
+        return "$text; row $number: ${from.value(a) ?? -1} (${state_name(from.state(a))}) became ${to.value(b) ?? -1} (${state_name(to.state(b))}), rows $a and $b, ${coded_text(from, a)} to ${coded_text(to, b)}"
+    }
+    text
+}
+
+priv fn label_of(column: record.file.Column) -> str { if column.table is .Recorded(id) && column.field is .Value(field) { "recorded $id column $field" } else { "another table" } }
+
+priv fn state_name(state: record.file.State) -> str {
+    match state {
+        .Value => "value"
+        .Missing => "missing"
+        .Unrecorded => "unrecorded"
+        .Absent => "absent"
+    }
+}
+
+priv fn coded_text(cells: map.hour.Numbers, row: u64) -> str {
+    let .Some(coded) = cells.coded() else { return "not coded" }
+    if row >= coded.codes.len() { return "no row" }
+    "code ${coded.codes[row]} of era ${coded.era} in run ${coded.run} with ${coded.codes.len()} rows and ${coded.book.len()} codes"
+}

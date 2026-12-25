@@ -1,0 +1,81 @@
+/// Copies from the processor to the card, gathered while a picture is prepared and recorded in one piece at its head.
+namespace map.base
+
+/// Words of four bytes on their way to the card. Everybody who prepares a picture adds to them; they go in one piece at the head of it.
+pub struct Writes {
+    words: Words = Words {}
+    copies: Vec<Copying> = []
+    pictures: Vec<CopyingTexels> = []
+}
+
+@derive(Copy)
+struct Copying {
+    to: wgpu.Buffer
+    at: u64
+    /// Places among the words.
+    start: u64
+    end: u64
+}
+
+@derive(Copy)
+struct CopyingTexels {
+    to: wgpu.Texture
+    size: [u32; 2]
+    start: u64
+    end: u64
+}
+
+/// Copies `words` to byte `at` of a buffer.
+pub fn Writes.put(mut writes: Writes, to: wgpu.Buffer, at: u64, words: [u32]) {
+    if words.is_empty() { return }
+    let start = writes.words.len()
+    writes.words.add(words)
+    let last = writes.copies.len()
+    // What follows on in the same buffer goes in one copy.
+    if last > 0 && writes.copies[last - 1].to == to && writes.copies[last - 1].end == start && writes.copies[last - 1].at + (start - writes.copies[last - 1].start) * 4 == at {
+        writes.copies[last - 1].end = writes.words.len()
+        return
+    }
+    writes.copies.push(Copying { to, at, start, end: writes.words.len() })
+}
+
+/// Writes a whole picture. Its rows stand behind one another, each filled up to a multiple of `wgpu.COPY_ROW` bytes.
+pub fn Writes.put_texels(mut writes: Writes, to: wgpu.Texture, size: [u32; 2], words: [u32]) {
+    // The card wants the first texel at a multiple of 16 bytes.
+    writes.words.fill_up(4)
+    let start = writes.words.len()
+    writes.words.add(words)
+    writes.pictures.push(CopyingTexels { to, size, start, end: writes.words.len() })
+}
+
+pub fn Writes.is_empty(writes: Writes) -> bool { writes.copies.is_empty() && writes.pictures.is_empty() }
+
+/// The bytes that `record` needs of a piece.
+pub fn Writes.size(writes: Writes) -> u64 { writes.words.len() * 4 + 16 }
+
+/// Puts everything into the piece and records the copies. Then the list is empty and keeps its memory.
+pub fn Writes.record(mut writes: Writes, mut piece: wgpu.Piece, mut encoder: wgpu.Encoder) needs { wgpu.Gpu } {
+    if !writes.is_empty() {
+        let words: [u32] = writes.words.view_of()
+        let whole = piece.write { mut part => part.put_words(words) }
+        for copy in writes.copies { encoder.copy_span(wgpu.Span { buffer: whole.buffer, at: whole.at + copy.start * 4, len: (copy.end - copy.start) * 4 }, copy.to, copy.at) }
+        for copy in writes.pictures {
+            let row = (copy.end - copy.start) * 4 / copy.size[1].to_u64()
+            encoder.copy_to_texture(wgpu.Span { buffer: whole.buffer, at: whole.at + copy.start * 4, len: (copy.end - copy.start) * 4 }, row.to_u32(), copy.size[1], wgpu.Texels.of(copy.to), wgpu.Extent { width: copy.size[0], height: copy.size[1] })
+        }
+    }
+    writes.forget()
+}
+
+/// Drops what will not be sent. Whoever added it has to add it again: `GroundView.lost` and its neighbours do that.
+pub fn Writes.forget(mut writes: Writes) {
+    writes.words.clear()
+    writes.copies.clear()
+    writes.pictures.clear()
+}
+
+/// Adds words to a list.
+pub fn put_words(mut to: Vec<u32>, words: [u32]) {
+    to.reserve(words.len())
+    for word in words { to.push(word) }
+}

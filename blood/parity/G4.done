@@ -1,0 +1,53 @@
+Unit G4: pkg/media/sound (which sound plays when, mixing, music with its chances, the device)
+commit       49458d5df1 on blood/G4, with t3/rewrite-repo-in-blood-1 at 5775ea907d merged (C3, C4, C5 are in it). Behind it only this record
+             and the cost table.
+reference    9d5799fb9a on blood/G4-reference (91721b3e26 for the cost table; it changes only what is timed): crates/viewer-audio with a tape, crates/reference/src/sound.rs, and a way for the tape's clicks
+             in the viewer. The app's engine, music, loaders and battles are the app's own.
+compiler     v0.0.19 as in blood/toolchain/pin.toml; tests and check once more with the patched one of tools/blood.py (PATCHED=1)
+programs     g4-last (a224ed3494): the full run. g4-end (49458d5df1): once more what the changes behind it reach; REPEATED below names the parts.
+
+COMPARED
+python blood/apps/parity/G4/compare.py RUST OURS PART .., on Boat under Wine unless it says here
+app       two tapes of the app itself, 87 s each, compared here on Windows: uk8 565,022 lines (5,157 pictures, 554,920 emitters, 4,737 mixed
+          blocks, 3,680 of them not silent), long8 123,627 lines (5,197 pictures, 114,384 emitters, 3,884 blocks): 0 differ. The app's own
+          sound log (BATTLEPLAN_VIEWER_AUDIO_LOG) of the same playback and clicks: 934 and 774 lines, 0 differ.
+play      made-up playback, 2,500 pictures each, over vanilla, long8's stack, uk8's stack and three made mods: calls, every mixed block and the
+          log, 0 differ. vanilla: 32,592 lines and 459 of the log.
+hours     all 300 hours of uk8 and all 300 of long8: battles with their units by kind, what is heard from six places, chances of the songs for
+          three countries: 0 of 35,624 and 0 of 19,468 lines differ.
+files     vanilla and two made mods with damaged files whole (made: 5,381 lines each), a sixth of long8's stack: every sound and song decoded,
+          0 differ.
+pure      1,600 made-up files and mixes with four seeds, devices of 17 rates and 1 to 8 channels: 0 differ.
+The last line of each: "0 differ".
+REPEATED with g4-end: hours whole (all 16 parts), both tapes of the app, pure:101:400 and pure:109:400, files:vanilla:0/12, files:made11:0/12,
+          files:campaign:0/12, play:made21:21:1200, play:vanilla:31:2500: 0 differ.
+
+One command of the full run (play:vanilla:31:2500) stood still under Wine until its time was over, behind the Rust side. The same part gave
+0 differ on Windows, and 0 differ in four of four runs under Wine after compare.py no longer gave the programs a pipe that Wine's server keeps
+open and no longer let winedbg start. Which of the two it was is not known.
+
+TESTS
+python tools/blood.py test pkg/media: 32 of 32; the same with the patched compiler, BLOOD_RT_SCRUB=1, --guard and BLOOD_CPU=generic. On Windows
+itself 32 of 32, with blood/pkg/window/native/sdl in PATH; four of them only when run alone, because the tool kept their results of a run without
+SDL3.dll. check with both compilers: ok. lint: only advice.
+
+COST
+The table is in G4.toml, measured with the program of ddfdbca472 on Boat, two rounds of both programs in turn; the rounds vary much. By the least
+times Blood takes 0.14 to 0.91 of Rust's time, but for a song's decoding (1.19, beside the app, a quarter of a second at a time), a file at the
+mixer's own rate (1.21, 23 us for 100,000 frames) and a device at that rate (1.12, less than 0.1 us a block).
+
+A WRONG VALUE IN THE CODE IS FOUND
+python blood/apps/parity/G4/wrong.py: 48 in one program, one at a time; 40 found, 8 not. The control without a wrong value is not "found".
+found by the app's tape of long8   engine.blood 1 2 3 5 6 7 8 9 < = > ? @ A C D; mixer.blood G H I J K M; convert.blood W; cues.blood Y
+found by play                      engine.blood 0 4 B F; mixer.blood L N O
+found by pure                      convert.blood S T U V
+found by files                     cues.blood X
+found by hours                     cues.blood Z; battles.blood ] ^ `
+not found                          engine.blood ; E; songs.blood P Q R; battles.blood [ _ a. The code was read beside Rust there and is the same.
+
+NOT COVERED
+Nobody heard anything: with the tape on the app is silent, and ours played only with SDL's driver `dummy`, without a device, and into the comparison.
+A real device that changes or goes while it plays was only tried with a made-up one.
+Status.lines is held against the app's words by a unit test, not against a list that the app wrote.
+The songs' chances use the conditions the reference evaluates; S1's evaluator is not joined yet.
+catch_unwind: the three of system.rs (`guarded`) are refusals here: damaged files, sizes before room is asked for, a device that is not there.
