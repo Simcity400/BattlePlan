@@ -176,6 +176,9 @@ def differences(hour, ours, theirs, free):
                 if held != row[name] and not is_unread(held):
                     out.note(f"figure {name}", key, held, row[name])
         return out
+    if own and all(key.startswith("#") for key in own) and any(re.match(r"[A-Z0-9]{3}#", key) for key in rows):
+        # Lines of a chart: ours leaves the country's name, colour and flag to the chart.
+        rows = {key[key.index("#"):]: {name: held for name, held in row.items() if name not in ("name", "paint", "art")} for key, row in rows.items()}
     for key in rows.keys() - own.keys():
         # The app keeps rows of places that are only kept free for a country, out of what the recorder stored; ours has none for them.
         if not is_kept_free(key, free):
