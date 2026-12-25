@@ -65,7 +65,12 @@ test "a handle of every kind of type is found, also behind its own place" {
 test "a resolver keeps the four tables that were asked for last, and takes no memory" {
     let made = Made.new()
     let handles = [(9u64 << 32) | 51, (9u64 << 32) | 52, (9u64 << 32) | 53, (9u64 << 32) | 54, (9u64 << 32) | 55]
-    for kind in 51u32..56 { made.table(kind) }
+    made.table(51)
+    // The other four roots lead to the same table: the resolver goes by the root.
+    for kind in 52u32..56 {
+        made.room(registry_root(kind), 8)
+        made.word(registry_root(kind), REGISTRY_TABLE)
+    }
     provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
         let kept = HeaderResolver.new()
         for handle in handles { let _ = kept.resolve(handle)? }
