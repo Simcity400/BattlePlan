@@ -1,0 +1,446 @@
+/// How each part is read, with the Rust app's words where it can't be. A reader gets the parts that it stands on (`stands_on`).
+namespace campaign.content
+
+/// What every reader works with.
+@derive(Copy)
+struct Given { files: view Files, layers: content.layers.Layers, grounds: view Grounds, own: view Parts, before: view Before }
+
+/// What the parts that grow with the questions had, and what is to come into them (`Lacked`).
+struct Before { events: std.BTreeMap<str, HeldEvent>, windows: std.BTreeMap<str, Result<content.gui.native.Guis, str>>, modifiers: std.BTreeMap<(str, str), Result<i64, str>>, pictures: Option<DesignPictures>, asked: Lacked }
+fn Before.nothing() -> Before { Before { events: std.BTreeMap.new(), windows: std.BTreeMap.new(), modifiers: std.BTreeMap.new(), pictures: .None, asked: Lacked.nothing() } }
+
+/// The windows of the game that datasets name pictures from. Another one is read when somebody asks for it.
+const WINDOWS: [str; 5] = ["military_deployment_conveyor_view", "production_building_line_entry", "countrylogisticsview", "unitleader_trait_tree_window", "armyleaderentry"]
+
+priv fn failure_told<T>(what: str, move read: Result<T, content.Failure>) -> Result<T, str> { match move read { .Ok(own) => .Ok(own), .Err(failure) => .Err("$what: ${failure.why}") } }
+priv fn first_of<A, B>(move read: Result<(A, B), content.Failure>) -> Result<A, content.Failure> {
+    match move read {
+        .Ok(both) => {
+            let (first, _) = move both
+            .Ok(first)
+        }
+        .Err(failure) => .Err(failure)
+    }
+}
+
+/// Scripts can't be read without the words of the game's program.
+fn Given.no_words(given: Given) -> Option<str> { if (try given.grounds.words.registry()) is .Err(refused) { .Some(refused.why.clone()) } else { .None } }
+/// Calls `read` with the names of the game's keys. `what` stands before every reason but that of missing words.
+fn Given.named<T>(given: Given, what: str, read: (content.names.key_name_products.KeyNameProducts) -> Result<T, content.Failure>) -> Result<T, str> {
+    if given.no_words() is .Some(why) { return .Err(why) }
+    let found: Result<T, content.Failure> = given.own.look(.Keys) { piece => match piece {
+        .Keys(held) => match held.view().products { .Ok(products) => read(products), .Err(why) => .Err(content.Failure.invalid(why.clone())) }
+        _ => .Err(content.Failure.invalid(piece.refusal().why.clone()))
+    } }
+    failure_told(what, move found)
+}
+fn Given.with_defines<T>(given: Given, read: (content.defines_values.Defines) -> Result<T, content.Failure>) -> Result<T, content.Failure> {
+    given.own.look(.Defines) { piece => match piece {
+        .Defines(held) => match held.view() { .Ok(defines) => read(defines), .Err(why) => .Err(content.Failure.invalid(why.clone())) }
+        _ => .Err(content.Failure.invalid(piece.refusal().why.clone()))
+    } }
+}
+
+/// Reads one part. It never fails: a part that can't be read says why.
+fn read_part(given: Given, part: facts.kit.ContentPart) -> Piece needs { Reading } {
+    if given.grounds.refused is .Some(why) { return .Refused(why.clone()) }
+    let layers = given.layers
+    match part {
+        .Countries | .Holders | .CountryNames => .Elsewhere
+        .Texts => match failure_told("The recording's localisation is unreadable", try content.texts.localisation.read(layers, given.files.language)) { .Ok(own) => .Texts(Box.new(own)), .Err(why) => .Refused(why) }
+        .Defines => {
+            let read = try content.defines.read(layers)
+            let held: Result<content.defines_values.Defines, str> = match move read { .Ok(own) => .Ok(own), .Err(failure) => .Err(failure.why) }
+            .Defines(Box.new(held))
+        }
+        .Keys => .Keys(Box.new(given.read_keys()))
+        .Sprites => match (try content.graphics.gfx.read(layers)) {
+            .Ok(set) => .Sprites(Box.new(Sprites { withheld: given.withheld_textures(set), set }))
+            .Err(failure) => .Refused("The recording's sprite catalogue is unreadable: ${failure.why}")
+        }
+        .Scripts => given.read_scripts()
+        .Pictures => given.read_pictures()
+        .SubUnits => given.read_units()
+        .UnitNeeds => match given.equipped("The recording's sub-unit equipment needs are unreadable", { equipment => try content.names.unit_leader.sub_unit_needs.DesignerNeeds.read(layers, equipment) }) { .Ok(own) => .UnitNeeds(Box.new(own)), .Err(why) => .Refused(why) }
+        .Ideas => given.read_ideas()
+        .IdeaTags => match given.political({ names => try content.politics.ideas.read_tags(layers, names, given.grounds.rules) }) { .Ok(own) => .IdeaTags(Box.new(own)), .Err(why) => .Refused(why) }
+        .Characters => given.read_characters()
+        .Events => given.read_events()
+        .AceEvents => match given.listed("air ace on_actions", { names => try content.events.on_actions.AceEvents.load(layers, names) }) { .Ok(own) => .AceEvents(Box.new(own)), .Err(why) => .Refused(why) }
+        .Decisions => match given.listed("decisions", { names => try content.politics.decisions.read_stripped(layers, names) }) { .Ok(own) => .Decisions(Box.new(own)), .Err(why) => .Refused(why) }
+        .Focuses => match given.listed("national focuses", { names => try content.focus.read_static(layers, .National, names) }) { .Ok(own) => .Focuses(Box.new(own)), .Err(why) => .Refused(why) }
+        .ContinuousFocuses => match given.listed("continuous focuses", { names => try content.focus.read_static(layers, .Continuous, names) }) { .Ok(own) => .Focuses(Box.new(own)), .Err(why) => .Refused(why) }
+        .Technologies => given.read_technologies()
+        .Doctrines => match given.named("The recording's doctrine definitions are unreadable", { products => try content.military.doctrines.read(layers, products.names, products.equipment) }) { .Ok(own) => .Doctrines(Box.new(own)), .Err(why) => .Refused(why) }
+        .SpecialProjects => match given.listed("special project definitions", { names => try content.military.special_projects.Catalog.read(layers, names) }) { .Ok(own) => .SpecialProjects(Box.new(own)), .Err(why) => .Refused(why) }
+        .FactionTemplates => match given.named("Faction templates are unreadable", { products => try content.politics.faction_templates.read(layers, products.names) }) { .Ok(own) => .FactionTemplates(Box.new(own)), .Err(why) => .Refused(why) }
+        .FactionGoals => match given.named("Faction goals are unreadable", { products => try content.politics.faction_goals.read(layers, products.names) }) { .Ok(own) => .FactionGoals(Box.new(own)), .Err(why) => .Refused(why) }
+        .FactionUpgrades => match given.listed("faction upgrade definitions", { names => try content.politics.faction_upgrades.read(layers, names) }) { .Ok(own) => .FactionUpgrades(Box.new(own)), .Err(why) => .Refused(why) }
+        .Leaders => given.read_leaders()
+        .Operations => match given.listed("operations", { names => try content.military.intelligence.read(layers, names) }) { .Ok(own) => .Operations(Box.new(own)), .Err(why) => .Refused(why) }
+        .AgencyUpgrades => given.read_agency_upgrades()
+        .Regions => given.read_areas()
+        .Provinces => match given.plain("province definitions", try read_provinces(layers)) { .Ok(own) => .Provinces(Box.new(own)), .Err(why) => .Refused(why) }
+        .ProvinceTerrain => given.read_province_terrain()
+        .Terrain => match given.plain("terrain definitions", try content.map.terrain.read_definitions(layers)) { .Ok(own) => .Terrain(Box.new(own)), .Err(why) => .Refused(why) }
+        .States => given.read_lands()
+        .Ideologies => match given.plain("ideology definitions", first_of(try content.names.ideologies.read(layers))) { .Ok(own) => .Ideologies(Box.new(own)), .Err(why) => .Refused(why) }
+        .OccupationLaws => given.read_occupation_laws()
+        .PowerBalances => given.read_power_balances()
+        .Autonomy => given.read_autonomy()
+        .Medals => match given.listed("medal definitions", { names => try content.military.unit_medals.Medals.load(layers, names, { _ => .Some(true) }) }) { .Ok(own) => .Medals(Box.new(own)), .Err(why) => .Refused(why) }
+        .WarNames => given.read_war_names()
+        .DivisionNames => match given.named("Division name groups unavailable", { products => first_of(try content.texts.division_names.read_directories(layers, content.texts.division_names.DIRECTORIES, products.names)) }) { .Ok(own) => .DivisionNames(Box.new(own)), .Err(why) => .Refused(why) }
+        .Abilities => match given.listed("abilities", { names => try content.units.abilities.read(layers, names) }) { .Ok(own) => .Abilities(Box.new(own)), .Err(why) => .Refused(why) }
+        .Temperature => match given.listed("weather and province layout", { names => try content.weather.temperature.read(layers, names) }) { .Ok(own) => .Temperature(Box.new(own)), .Err(why) => .Refused(why) }
+        .Windows => given.read_windows()
+        .StaticModifiers => given.read_static_modifiers()
+    }
+}
+
+/// A reader of scripts that wants only the names of keys.
+priv fn Given.listed<T>(given: Given, what: str, read: (content.script.key_names.KeyNames) -> Result<T, content.Failure>) -> Result<T, str> { given.named("The recording's $what are unreadable", { products => read(products.names) }) }
+/// A reader of scripts that wants no names.
+priv fn Given.plain<T>(given: Given, what: str, move read: Result<T, content.Failure>) -> Result<T, str> {
+    if given.no_words() is .Some(why) { return .Err(why) }
+    failure_told("The recording's $what are unreadable", move read)
+}
+/// A reader of the politics, for which missing words are one more reason among others.
+priv fn Given.political<T>(given: Given, read: (content.script.key_names.KeyNames) -> Result<T, content.Failure>) -> Result<T, str> {
+    let what = "The recording's politics content is unreadable"
+    if given.no_words() is .Some(why) { return .Err("$what: $why") }
+    given.named(what, { products => read(products.names) })
+}
+/// The equipment, or why it is refused.
+priv fn Given.equipped<T>(given: Given, what: str, read: (content.names.equipment.Database) -> Result<T, content.Failure>) -> Result<T, str> {
+    if given.no_words() is .Some(why) { return .Err(why) }
+    let found: Result<Result<T, content.Failure>, str> = given.own.look(.Keys) { piece => match piece {
+        .Keys(held) => match (try equipment_in(held.view())) { .Ok(equipment) => .Ok(read(equipment)), .Err(refused) => .Err(refused.why.clone()) }
+        _ => .Err(piece.refusal().why.clone())
+    } }
+    match move found { .Ok(read) => failure_told(what, move read), .Err(why) => .Err(why) }
+}
+/// The equipment out of the part `.Keys`.
+fn equipment_in(keys: Keys) -> view content.names.equipment.Database from { keys } fails { content.Refused } {
+    if lent_ok(keys.products) is .Some(products) {
+        if products.equipment.lost is .Some(why) { fail content.Refused { why: "The recording's equipment definitions are refused: $why" } }
+        return products.equipment
+    }
+    fail content.Refused { why: "The recording's equipment definitions are unreadable: ${if keys.products is .Err(why) { why } else { "" }}" }
+}
+/// The buildings out of the part `.Keys`.
+fn buildings_in(keys: Keys) -> view content.names.buildings.Buildings from { keys } fails { content.Refused } {
+    if lent_ok(keys.products) is .Some(products) {
+        if lent_some(products.buildings) is .Some(buildings) { return buildings }
+        fail content.Refused { why: "The recording's building definitions are unreadable: no common/buildings file declares any building" }
+    }
+    fail content.Refused { why: "The recording's building definitions are unreadable: ${if keys.products is .Err(why) { why } else { "" }}" }
+}
+
+// Keys, sprites, units
+
+priv fn Given.read_keys(given: Given) -> Keys needs { Reading } {
+    if given.no_words() is .Some(why) { return Keys { products: .Err(why.clone()), air_orders: .Err(why) } }
+    let defines: Result<content.defines_values.Defines, content.Failure> = given.with_defines({ own => .Ok(own.clone()) })
+    let read = try content.names.key_name_products.KeyNameProducts.read(given.layers, defines)
+    match move read {
+        .Err(failure) => Keys { products: .Err(failure.why.clone()), air_orders: .Err("The recording's equipment definitions are unreadable: ${failure.why}") }
+        .Ok(products) => Keys { air_orders: air_orders_of(products), products: .Ok(products) }
+    }
+}
+/// The types of aircraft in the order of the first sub-unit that flies them.
+priv fn air_orders_of(products: content.names.key_name_products.KeyNameProducts) -> Result<std.BTreeMap<str, u32>, str> {
+    let units: view content.script.sub_units.SubUnits = match products.names.sub_units { .Some(own) => own, .None => return .Err("The recording's sub-unit definitions are unreadable") }
+    if units.gap() is .Some(gap) { return .Err("The recording's sub-unit content order is uncertain: $gap") }
+    if products.equipment.lost is .Some(why) { return .Err("The recording's equipment definitions are refused: $why") }
+    let orders: std.BTreeMap<str, u32> = std.BTreeMap.new()
+    let equipment: view content.names.equipment.Database = products.equipment
+    for unit in units.in_content_order() {
+        let sizes = content.names.unit_leader.sub_units.air_wing_sizes(units, unit, equipment) ?? [0, 0, 0, 0]
+        if sizes[0] == 0 && sizes[1] == 0 && sizes[2] == 0 && sizes[3] == 0 { continue }
+        let wing = units.air_wing(unit) catch { content.Refused { .. } => continue }
+        let .Some(required) = wing.first_requirement else { continue }
+        let .Some(at) = equipment.get(required) else { continue }
+        let archetype = if equipment.equipment[at].is_archetype { at } else { equipment.equipment[at].archetype ?? { continue } }
+        let name = equipment.equipment[archetype].name_str() catch { _ => continue }
+        let key = std.text.ascii_lower_str(name)
+        if !orders.contains(key) { orders.insert(key, orders.len().to_u32()) }
+    }
+    .Ok(orders)
+}
+
+priv fn Given.withheld_textures(given: Given, set: content.graphics.gfx.SpriteSet) -> std.BTreeMap<str, str> {
+    let withheld: std.BTreeMap<str, str> = std.BTreeMap.new()
+    if given.grounds.catalogues.is_empty() { return withheld }
+    for name in set.names() {
+        let found = set.find(name) catch { content.Refused { .. } => continue }
+        let .Some(sprite) = found else { continue }
+        let .Some(texture) = sprite.texture else { continue }
+        if withheld.contains(texture) { continue }
+        if given.layers.unproven_answer(std.bytes.of_str(texture.replace("\\", "/"))) is .Some((_, why)) { withheld.insert(texture.clone(), why.clone()) }
+    }
+    withheld
+}
+
+priv fn Given.read_units(given: Given) -> Piece needs { Reading } {
+    let units = match given.plain("sub-unit definitions", try content.names.unit_leader.sub_units.sub_units(given.layers)) { .Ok(own) => own, .Err(why) => return .Refused(why) }
+    let orders: std.BTreeMap<str, u32> = std.BTreeMap.new()
+    let ships: std.BTreeMap<str, u32> = std.BTreeMap.new()
+    let groups: std.BTreeMap<str, u32> = std.BTreeMap.new()
+    let is_whole = units.gap() is .None
+    let at: u32 = 0
+    for unit in units.in_content_order() {
+        if (try std.text.from_utf8_slice(unit)) is .Ok(name) {
+            let key = std.text.ascii_lower_str(name)
+            if !orders.contains(key) { orders.insert(key.clone(), at) }
+            if (units.naval(unit) ?? false) && !ships.contains(key) { ships.insert(key, ships.len().to_u32()) }
+        }
+        if is_whole && (try units.group(unit)) is .Ok(.Some(group)) {
+            let key = group_key(group)
+            if !groups.contains(key) { groups.insert(key, groups.len().to_u32()) }
+        }
+        at += 1
+    }
+    .SubUnits(Box.new(Units { all: units, orders, ships: if is_whole { .Some(ships) } else { .None }, groups }))
+}
+/// The key of a group of battalions: its name as the game compares it.
+fn group_key(group: str) -> str {
+    match content.parser.Token.c_str(group) {
+        .Name(name) => "group:${std.text.from_utf8_slice(name) ?? group.clone()}"
+        .Rejected => "group:"
+    }
+}
+
+// Politics
+
+priv fn Given.read_ideas(given: Given) -> Piece needs { Reading } {
+    let officers: Result<Vec<str>, content.Failure> = given.with_defines({ defines => try officers(defines) })
+    let read = given.political({ names => match officers {
+        .Ok(entries) => try content.politics.ideas.read(given.layers, names, given.grounds.rules, entries)
+        .Err(failure) => .Err(failure.clone())
+    } })
+    match move read {
+        .Err(why) => .Refused(why)
+        .Ok(found) => {
+            let (ideas, advisors, _) = move found
+            let names = failure_told("The recording's politics content is unreadable", try content.politics.names.read(given.layers))
+            .Ideas(Box.new(Politics { ideas: ideas.to_static_lookup(), advisors, names }))
+        }
+    }
+}
+/// The advisors that the officers' menu offers.
+priv fn officers(defines: content.defines_values.Defines) -> Vec<str> fails { content.Failure } { defines.strings("NCharacter", "OFFICER_CORP_ADVISOR_ENTRIES_IN_MENU")? }
+priv fn Given.read_characters(given: Given) -> Piece needs { Reading } {
+    let advisors: Result<content.names.characters.Characters, str> = given.own.look(.Ideas) { piece => match piece { .Ideas(held) => .Ok(held.view().advisors.clone()), _ => .Err(piece.refusal().why) } }
+    let own = match move advisors { .Ok(own) => own, .Err(why) => return .Refused(why) }
+    let files = match given.political({ names => try content.names.characters.read_files(given.layers, names) }) { .Ok(files) => files, .Err(why) => return .Refused(why) }
+    let (merged, _) = content.names.characters.merge_files(own, files)
+    .Characters(Box.new(merged.to_static_lookup()))
+}
+
+/// Reads the events that somebody asked for and keeps those of before. The index of all events is made with the first.
+priv fn Given.read_events(given: Given) -> Piece needs { Reading } {
+    if given.no_words() is .Some(why) { return .Refused(why) }
+    let all = given.before.events.clone()
+    let found = given.listed("events", { names =>
+        // All together, so that each file is read once.
+        let wanted: Vec<Vec<u8>> = [std.bytes.of_str(token) for token in given.before.asked.events]
+        given.files.events.prefetch(given.layers, names, wanted)
+        let read: Vec<(str, HeldEvent)> = []
+        for token in given.before.asked.events {
+            let event: Result<content.events.Event, str> = match (try given.files.events.get(given.layers, names, token)) { .Ok(own) => .Ok(own.clone()), .Err(refused) => .Err(refused.why.clone()) }
+            read.push((token.clone(), HeldEvent { event }))
+        }
+        Result<Vec<(str, HeldEvent)>, content.Failure>.Ok(read)
+    })
+    match move found {
+        .Err(why) => .Refused(why)
+        .Ok(read) => {
+            for (token, event) in move read { all.insert(token, event) }
+            .Events(Box.new(all))
+        }
+    }
+}
+
+priv fn Given.read_occupation_laws(given: Given) -> Piece needs { Reading } {
+    let laws = match given.listed("occupation laws", { names => try content.politics.occupation_laws.read(given.layers, names) }) { .Ok(own) => own, .Err(why) => return .Refused(why) }
+    let groups: Option<Vec<str>> = given.own.look(.Ideologies) { piece => match piece { .Ideologies(held) => .Some([group.token.clone() for group in held.view().groups().0]), _ => .None } }
+    let admitted: std.BTreeMap<str, facts.rules.Admission> = std.BTreeMap.new()
+    laws.definitions.for_each { token, law => admitted.insert(token.clone(), admission_of(law, given.grounds.dlcs, groups)) }
+    .OccupationLaws(Box.new(admitted))
+}
+/// Under which governments a law is open, if nothing decides that but the DLC and the government.
+fn admission_of(law: content.politics.occupation_laws.Law, dlcs: Result<std.BTreeSet<str>, str>, groups: Option<Vec<str>>) -> facts.rules.Admission {
+    if law.visible.is_empty() && law.available.is_empty() { return .Always(true) }
+    let .Ok(owned) = dlcs else { return .Undecided }
+    let .Some(governments) = groups else { return .Undecided }
+    if governments.is_empty() { return .Undecided }
+    let open: std.BTreeSet<str> = std.BTreeSet.new()
+    for government in governments {
+        let visible = decided_for(law.visible, owned, government)
+        let available = decided_for(law.available, owned, government)
+        if visible == .Some(false) || available == .Some(false) { continue }
+        if visible is .None || available is .None { return .Undecided }
+        let _ = open.insert(government.clone())
+    }
+    if open.len() == 0 { .Always(false) } else if governments.all({ government => open.contains(government) }) { .Always(true) } else { .Governments(open.to_vec_cloned()) }
+}
+priv fn decided_for(items: [content.parser.Item], dlcs: std.BTreeSet<str>, government: str) -> Option<bool> {
+    if items.is_empty() { return .Some(true) }
+    content.script.triggers.decided_by(items, { item => holds_for(item, dlcs, government) })
+}
+priv fn holds_for(item: content.parser.Item, dlcs: std.BTreeSet<str>, government: str) -> Option<bool> {
+    if content.script.triggers.dlc(item, dlcs) is .Some(owned) { return .Some(owned) }
+    if !item.keyword_is("has_government") { return .None }
+    let .Some(group) = item.value.scalar() else { return .None }
+    let name = std.text.from_utf8_slice(content.parser.c_string(group)) catch { std.Malformed { .. } => return .None }
+    .Some(std.text.eq_ignore_ascii_case(name, government))
+}
+
+priv fn Given.read_power_balances(given: Given) -> Piece needs { Reading } {
+    let read = given.listed("power balance definitions", { names => match given.grounds.rules {
+        .Ok(rules) => try content.politics.power_balance.read_descriptions(given.layers, names, rules)
+        .Err(refused) => .Err(content.Failure.invalid(refused.why.clone()))
+    } })
+    match move read { .Ok(own) => .PowerBalances(Box.new(own)), .Err(why) => .Refused(why) }
+}
+priv fn Given.read_autonomy(given: Given) -> Piece needs { Reading } {
+    match given.listed("autonomy level definitions", { names => first_of(try content.politics.autonomy.read(given.layers, names)) }) {
+        .Err(why) => .Refused(why)
+        .Ok(states) => {
+            let order = states.ordered()
+            let tiers: Vec<str> = [state.id.clone() for state in order.placed]
+            for state in order.unplaced { tiers.push(state.id.clone()) }
+            .Autonomy(Box.new(tiers))
+        }
+    }
+}
+priv fn Given.read_war_names(given: Given) -> Piece needs { Reading } {
+    if given.no_words() is .Some(why) { return .Refused(why) }
+    // Here the Rust app gives the reader's own words alone.
+    let read: Result<content.texts.wargoals.Names, content.Failure> = given.own.look(.Keys) { piece => match piece {
+        .Keys(held) => match held.view().products { .Ok(products) => try content.texts.wargoals.read_names(given.layers, products.names), .Err(why) => .Err(content.Failure.invalid(why.clone())) }
+        _ => .Err(content.Failure.invalid(piece.refusal().why.clone()))
+    } }
+    match move read { .Ok(own) => .WarNames(Box.new(own)), .Err(failure) => .Refused(failure.why) }
+}
+priv fn Given.read_leaders(given: Given) -> Piece needs { Reading } {
+    let terrains: Option<content.script.terrain.TerrainDefinitions> = given.own.look(.Terrain) { piece => match piece { .Terrain(held) => .Some(held.view().to_owned()), _ => .None } }
+    let read = given.listed("leader definitions", { names => match terrains {
+        .Some(own) => try content.names.unit_leader.Leaders.load(given.layers, names, .Some(own), { key => content.script.modifiers.registered(given.grounds.words, key, .Some(names)) })
+        .None => try content.names.unit_leader.Leaders.load(given.layers, names, .None, { key => content.script.modifiers.registered(given.grounds.words, key, .Some(names)) })
+    } })
+    match move read { .Ok(own) => .Leaders(Box.new(own)), .Err(why) => .Refused(why) }
+}
+priv fn Given.read_agency_upgrades(given: Given) -> Piece needs { Reading } {
+    let read = match given.listed("agency upgrade definitions", { names => try content.military.intelligence.read_agency_upgrades(given.layers, names) }) { .Ok(own) => own, .Err(why) => return .Refused(why) }
+    if !read.refusals.is_empty() { return .Refused("The recording's agency upgrade definitions are refused: ${std.text.join(read.refusals, "; ")}") }
+    let branches: Vec<facts.rules.AgencyBranch> = []
+    for (branch, keys) in read.branches {
+        let upgrades: Vec<facts.rules.AgencyUpgrade> = []
+        for key in keys {
+            let .Some(own) = read.branch_definitions.get_view((branch.clone(), key.clone())) else { return .Refused("Agency upgrade $branch/$key has no definition") }
+            upgrades.push(facts.rules.AgencyUpgrade { key: own.token.clone(), name_key: own.name.clone(), sprite: own.sprite.clone(), levels: own.levels })
+        }
+        branches.push(facts.rules.AgencyBranch { key: branch.clone(), upgrades })
+    }
+    .AgencyUpgrades(Box.new(branches))
+}
+
+// The map
+
+fn read_provinces(layers: content.layers.Layers) -> std.BTreeMap<u32, content.map.ProvinceDefinition> needs { Reading } fails { content.Failure } {
+    let path = content.map.terrain.read_default_map(layers)?.file("definitions")?
+    let bytes = layers.read(path)?
+    let content.map.Definitions { provinces, .. } = content.map.read_definitions(bytes)?
+    provinces
+}
+/// Notes that a province belongs to `id`. One that belongs to two is refused, and stays so.
+fn claim(mut owners: std.BTreeMap<u32, Result<u32, str>>, province: u32, id: u32, kind: str) {
+    if owners.contains(province) { owners.insert(province, .Err("Province $province belongs to multiple content $kind")) } else { owners.insert(province, .Ok(id)) }
+}
+priv fn Given.read_areas(given: Given) -> Piece needs { Reading } {
+    let regions = match given.plain("strategic regions", try content.map.regions.read(given.layers)) { .Ok(own) => own, .Err(why) => return .Refused(why) }
+    let of_province: std.BTreeMap<u32, Result<u32, str>> = std.BTreeMap.new()
+    regions.regions.for_each { id, own => for province in own.native_provinces({ _ => true }) { claim(mut of_province, province, id, "strategic regions") } }
+    .Regions(Box.new(Areas { regions, of_province }))
+}
+priv fn Given.read_lands(given: Given) -> Piece needs { Reading } {
+    let defines: Result<content.defines_values.Defines, content.Failure> = given.with_defines({ own => .Ok(own.clone()) })
+    let rules = match move defines { .Ok(own) => own, .Err(failure) => return .Refused("The recording's defines are unreadable: ${failure.why}") }
+    let read: Result<Result<content.map.states.States, str>, str> = given.own.look(.Provinces) { piece => match piece {
+        .Provinces(held) => .Ok(given.listed("state definitions", { names => first_of(try content.map.states.read(given.layers, rules, held.view(), names)) }))
+        _ => .Err(piece.refusal().why)
+    } }
+    let states = match move read { .Ok(.Ok(own)) => own, .Ok(.Err(why)) => return .Refused(why), .Err(why) => return .Refused(why) }
+    let of_province: std.BTreeMap<u32, Result<u32, str>> = std.BTreeMap.new()
+    states.definitions().for_each { id, state =>
+        let seen: std.BTreeSet<u32> = std.BTreeSet.new()
+        for province in state.provinces { if seen.insert(province) { claim(mut of_province, province, id, "states") } }
+    }
+    .States(Box.new(Lands { states, of_province }))
+}
+priv fn Given.read_province_terrain(given: Given) -> Piece needs { Reading } {
+    if given.no_words() is .Some(why) { return .Refused(why) }
+    let read = try province_terrain(given.layers)
+    match move read { .Ok(own) => .ProvinceTerrain(Box.new(own)), .Err(failure) => .Refused("Land terrain unavailable: ${failure.why}") }
+}
+priv fn province_terrain(layers: content.layers.Layers) -> std.BTreeMap<u32, Result<str, str>> needs { Reading } fails { content.Failure } {
+    let (definitions, map) = content.map.terrain.read(layers)?
+    let path = map.file("definitions")?
+    let bytes = layers.read(path)?
+    let raw = content.map.province_terrains(bytes)?
+    // Once for all provinces, of which there are more than ten thousand.
+    let categories: Vec<str> = [std.text.from_utf8_lossy(category.name) for category in definitions.categories]
+    let found: std.BTreeMap<u32, Result<str, str>> = std.BTreeMap.new()
+    raw.for_each { province, name =>
+        let shown = std.text.from_utf8_lossy(name)
+        let at = categories.find_index({ category => std.text.eq_ignore_ascii_case(category, shown) })
+        if at is .Some(own) { found.insert(province, .Ok(categories[own].clone())) } else { found.insert(province, .Err("province $province: content terrain category $shown is absent")) }
+    }
+    found
+}
+
+// Scripts, windows, modifiers
+
+priv fn Given.read_scripts(given: Given) -> Piece needs { Reading } {
+    let defines: Result<content.defines_values.Defines, content.Failure> = given.with_defines({ own => .Ok(own.clone()) })
+    let rules = match move defines { .Ok(own) => own, .Err(failure) => return .Refused("The recording's defines are unreadable: ${failure.why}") }
+    let read = given.named("The recording's scripts are unreadable", { products => given.own.look(.States) { piece => match piece {
+        .States(held) => try scripts_of(given, rules, products, .Some(held.view().states))
+        _ => try scripts_of(given, rules, products, .None)
+    } } })
+    match move read { .Ok(own) => .Scripts(Box.new(own)), .Err(why) => .Refused(why) }
+}
+priv fn scripts_of(given: Given, defines: content.defines_values.Defines, products: content.names.key_name_products.KeyNameProducts, states: Option<view content.map.states.States>) -> Scripts needs { Reading } fails { content.Failure } {
+    let facts = script.triggers.Facts.read(given.layers, script.triggers.ReadBefore { defines: .Some(defines), names: .Some(products), states }, given.grounds.rules)?
+    let texts = script.texts.Content.read(given.layers, script.texts.ReadBefore { defines, names: products.names, states }, given.files.language, given.grounds.numeric, given.grounds.rules)?
+    Scripts { facts, texts }
+}
+priv fn Given.read_windows(given: Given) -> Piece needs { Reading } {
+    if given.no_words() is .Some(why) { return .Refused(why) }
+    let all = given.before.windows.clone()
+    let asked: Vec<str> = [window.clone() for window in WINDOWS if !all.contains(window)]
+    for window in given.before.asked.windows { if !all.contains(window) && !asked.contains(window) { asked.push(window.clone()) } }
+    let read = std.tasks.par_map_dynamic(asked, 1) { window => failure_told("The recording's interface definitions are unreadable", try content.gui.native.read_window_layers(given.layers, window)) }
+    let at: u64 = 0
+    for one in move read {
+        all.insert(asked[at].clone(), one)
+        at += 1
+    }
+    .Windows(Box.new(all))
+}
+/// The effects of the game's own modifiers that datasets ask for. Another one is read when somebody asks for it.
+const MODIFIERS: [(str, str); 1] = [("gain_focus", "political_power_cost")]
+priv fn Given.read_static_modifiers(given: Given) -> Piece needs { Reading } {
+    let all = given.before.modifiers.clone()
+    let wanted: Vec<(str, str)> = [pair.clone() for pair in MODIFIERS if !all.contains(pair)]
+    for pair in given.before.asked.modifiers { if !all.contains(pair) && !wanted.contains(pair) { wanted.push(pair.clone()) } }
+    let requests: Vec<content.politics.static_modifiers.Request> = [content.politics.static_modifiers.Request { modifier: pair.0.clone(), key: pair.1.clone() } for pair in wanted]
+    let read = match given.listed("modifiers", { names => try content.politics.static_modifiers.read(given.layers, names, requests) }) { .Ok(own) => own, .Err(why) => return .Refused(why) }
+    for at in 0..wanted.len() {
+        let told: Result<i64, str> = match read.values[at] { .Ok(value) => .Ok(value), .Err(why) => .Err("${why.file}: modifier ${wanted[at].0}: ${why.reason}") }
+        all.insert(wanted[at].clone(), told)
+    }
+    .StaticModifiers(Box.new(all))
+}

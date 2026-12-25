@@ -1,0 +1,361 @@
+/// Making a picture out of answers, and keeping it for as long as it is right.
+namespace views.shared
+
+/// What every view of a page stands on at an hour. Nobody changes it while views are made.
+pub struct Ground {
+    pub recording: view record.file.Recording
+    pub kept: view record.hour.Kept
+    /// What was found in the runs of the recording: some names rest on it.
+    pub found: view [facts.all.Found]
+    pub world: view World
+    pub tenures: view facts.shared.Tenures
+    pub at: record.file.RunHour
+    /// The first hour of the line.
+    pub began: i32
+    /// The hours for which the line asks this run.
+    pub own_hours: record.hour.Held
+}
+pub fn Ground.hour(on: Ground) -> i32 { on.at.hour }
+
+/// Why a view has no picture.
+pub enum Fault {
+    /// People are told, and may do something about it.
+    Blocked(value.body.Blocked)
+    /// The recorder has written the recording anew: it has to be opened again.
+    Rewritten(record.file.Refused)
+}
+/// The recording does not have it: `fail not_recorded("Fielded manpower was not recorded")`.
+pub fn not_recorded(why: str) -> Fault { .Blocked(value.body.Blocked.not_recorded(why)) }
+/// The words of a model that refused what a view gave it. It is a fault of the view, and shown like something missing.
+pub fn not_built(why: str) -> Fault { .Blocked(value.body.Blocked.not_recorded(why)) }
+pub fn asking(block: value.body.Block, move ask: value.body.Ask) -> Fault { .Blocked(.Asking { block, ask }) }
+fn refused_for(why: value.missing.Missing) -> Fault { .Blocked(.NotRecorded(why.clone())) }
+
+/// A view's picture. The models are those of `widget`.
+pub enum Picture {
+    /// There is none: it says why.
+    Blocked(value.body.Blocked)
+    Bars(Box<widget.bars.Bars>)
+    Table(Box<widget.table.Model>)
+    Meters(Box<widget.meter.Meters>)
+    Breakdown(Box<widget.breakdown.Breakdown>)
+    Card(Box<widget.card.Card>)
+    Flow(Box<widget.flow.Flow>)
+    Matrix(Box<widget.matrix.Matrix>)
+    Chart(Box<widget.chart.TimeChart>)
+    Timeline(Box<widget.timeline.Timeline>)
+    Lanes(Box<widget.lanes.Lanes>)
+    Upgrades(Box<widget.upgrades.Upgrades>)
+}
+
+/// The answers of a page, and what one view after the other does with them. A page keeps one of them from hour to hour.
+///
+/// `answer(0)` and its like are the answers to the questions of the view that is being made (`stand_at`). A picture is made again when one
+/// of them is another one, and not before.
+pub struct Work {
+    pub answers: facts.all.Answers
+    places: facts.all.Places
+    hour: i32
+    /// The hours in which everything besides the answers that the view asked for so far stays as it is.
+    held: record.hour.Held
+    memory: Memory
+    /// The countries of the line, made when a chart first asks for them, and the columns of datasets that were asked for.
+    tenancy: Vec<Tenancy>
+    known: Vec<Columns>
+}
+pub fn Work.nothing() -> Work { Work { answers: facts.all.Answers.nothing(), places: facts.all.Places {}, hour: 0, held: record.hour.Held.EVER, memory: Memory {}, tenancy: [], known: [] } }
+/// Goes to the answers of a view: `places`, where they stand among those of the page.
+pub fn Work.stand_at(mut work: Work, places: facts.all.Places) {
+    work.places = places.clone()
+    for place in places.rows {
+        let dataset = work.answers.of[place].dataset
+        if !work.known.any({ own => own.dataset == dataset }) { work.known.push(Columns.of(dataset)) }
+    }
+}
+
+/// The rows of a question. It fails with the dataset's reason when the hour cannot be told.
+pub fn Work.answer(work: Work, ask: u64) -> view facts.kit.Answer from { work } fails { Fault } {
+    let given = work.given(ask)
+    if given.answer.missing is .Some(why) { fail refused_for(why) }
+    given.answer
+}
+/// The same for a view that shows something else then.
+pub fn Work.answer_or_why(work: Work, ask: u64) -> Result<view facts.kit.Answer, value.missing.Missing> from { work } {
+    let given = work.given(ask)
+    if given.answer.missing is .Some(why) { .Err(why.clone()) } else { .Ok(given.answer) }
+}
+pub fn Work.given(work: Work, ask: u64) -> view facts.all.Given from { work } { work.answers.of[work.places.rows[ask]] }
+pub fn Work.lines(work: Work, ask: u64) -> view facts.kit.Lines from { work } fails { Fault } {
+    let place = work.places.lines[ask]
+    if work.answers.charts[place].lines.missing is .Some(why) { fail refused_for(why) }
+    work.answers.charts[place].lines
+}
+pub fn Work.page(work: Work, ask: u64) -> view facts.kit.Page from { work } fails { Fault } {
+    let place = work.places.pages[ask]
+    if work.answers.pages[place].page.answer.missing is .Some(why) { fail refused_for(why) }
+    work.answers.pages[place].page
+}
+pub fn Work.spans(work: Work, ask: u64) -> view facts.kit.Spans from { work } fails { Fault } {
+    let place = work.places.spans[ask]
+    if work.answers.spans[place].missing is .Some(why) { fail refused_for(why) }
+    work.answers.spans[place].spans
+}
+/// Where the columns of a question's dataset stand: `work.columns(0).figure("battalions")`.
+pub fn Work.columns(work: Work, ask: u64) -> Columns {
+    let dataset = work.given(ask).dataset
+    let at = work.known.find_index({ own => own.dataset == dataset }) ?? work.known.len()
+    if at < work.known.len() { work.known[at].clone() } else { Columns.of(dataset) }
+}
+
+/// The names of some rows. Ask for all that the picture shows at once. A row that was named before costs a look in a map.
+pub fn Work.names(on: Ground, mut work: Work, ask: u64, rows: [u32]) -> facts.kit.Names needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { Fault } {
+    let place = work.places.rows[ask]
+    let names = facts.all.names(on.recording, on.kept, on.found, mut work.answers, place, rows) catch { why => fail Fault.Rewritten(why) }
+    work.held = work.held.and(names.held)
+    names
+}
+/// The same for the rows of a page of a log, counted as in `Page.answer`.
+pub fn Work.page_names(on: Ground, mut work: Work, ask: u64, rows: [u32]) -> facts.kit.Names needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { Fault } {
+    let place = work.places.pages[ask]
+    let names = facts.all.page_names(on.recording, on.kept, on.found, mut work.answers, place, rows) catch { why => fail Fault.Rewritten(why) }
+    work.held = work.held.and(names.held)
+    names
+}
+/// What the part columns of an answer are called.
+pub fn Work.part_names(on: Ground, mut work: Work, ask: u64) -> facts.kit.PartNames needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { Fault } {
+    let place = work.places.rows[ask]
+    let names = facts.all.part_names(on.recording, on.kept, on.found, mut work.answers, place) catch { why => fail Fault.Rewritten(why) }
+    work.held = work.held.and(names.held)
+    names
+}
+/// The keys of rows, as pages save them.
+pub fn Work.keys(on: Ground, mut work: Work, ask: u64, rows: [u32]) -> Vec<str> needs { record.file.Reading, std.tasks.Tasks } fails { Fault } {
+    let place = work.places.rows[ask]
+    let keys = facts.all.keys(on.recording, on.kept, on.found, mut work.answers, place, rows) catch { why => fail Fault.Rewritten(why) }
+    work.held = work.held.and(keys.held)
+    keys.spelled
+}
+/// The picture follows from the hour itself, such as an age in days: it is right for this hour only.
+pub fn Work.at_this_hour(mut work: Work) { work.held = work.held.and(record.hour.Held.at(work.hour)) }
+/// The picture has countries in it (`Ground.world`): it is right for as long as they are called so.
+pub fn Work.has_countries(mut work: Work, on: Ground) { work.held = work.held.and(on.world.held()) }
+/// Makes the countries of the line ready for this hour (`work.tenancy[0]`). In a frame a look at who held what.
+fn Work.settle_tenancy(mut work: Work, on: Ground) needs { facts.kit.Content } {
+    if work.tenancy.is_empty() || !work.tenancy[0].is_right(on.tenures, on.hour()) { work.tenancy = [Tenancy.of(on.tenures, on.hour())] }
+    work.held = work.held.and(work.tenancy[0].held)
+}
+
+/// The same for the dataset of a question for lines, whose parts count its columns.
+fn Work.line_columns(work: Work, ask: u64) -> Columns { Columns.of(work.answers.charts[work.places.lines[ask]].dataset) }
+/// What is written over a column, by its place in the descriptor. The words come from the game for some datasets, so each is asked once.
+fn Work.label(mut work: Work, ask: u64, column: u64) -> str needs { facts.kit.Content } {
+    let dataset = work.given(ask).dataset
+    let at = work.known.find_index({ own => own.dataset == dataset }) ?? work.known.len()
+    if at == work.known.len() { work.known.push(Columns.of(dataset)) }
+    if work.known[at].labels[column] is .Some(label) { return label.clone() }
+    let label = dataset.column_label(column)
+    work.known[at].labels[column] = .Some(label.clone())
+    label
+}
+
+/// The columns of a dataset by their keys, as the figures and the texts of its answers count them. `labels`: those asked for so far.
+pub struct Columns { dataset: facts.all.Dataset, is_lines: bool, of: Vec<facts.all.Column>, places: Vec<u64>, labels: Vec<Option<str>> }
+pub fn Columns.of(dataset: facts.all.Dataset) -> Columns {
+    let descriptor = dataset.descriptor()
+    let is_lines = descriptor.shape is .Series
+    let of = descriptor.columns
+    // Only agents are told what a column means: it is left out, so that a copy costs little.
+    for column in mut of { column.meaning = "" }
+    // By kind, how many came before.
+    let (figures, texts, arts, paints, lists): (u64, u64, u64, u64, u64) = (0, 0, 0, 0, 0)
+    let places: Vec<u64> = []
+    for column in of {
+        // A family has no figures of its own: its parts stand behind those of the other columns.
+        if column.is_family { places.push(0); continue }
+        places.push(match column.kind {
+            .Figure => { figures += 1; figures - 1 }
+            .Text => { texts += 1; texts - 1 }
+            .Art => { arts += 1; arts - 1 }
+            .Paint => { paints += 1; paints - 1 }
+            .List => { lists += 1; lists - 1 }
+        })
+    }
+    let labels: Vec<Option<str>> = Vec.filled(of.len(), .None)
+    Columns { dataset, is_lines, of, places, labels }
+}
+fn Columns.at(columns: Columns, key: str) -> u64 { columns.of.find_index({ column => column.key == key }) ?? columns.of.len() }
+/// Whether its rows are those of lines at an hour, so that a slot of theirs may belong to nobody or to several countries.
+fn Columns.is_of_lines(columns: Columns) -> bool { columns.is_lines }
+fn Columns.count(columns: Columns) -> u64 { columns.of.len() }
+fn Columns.key_at(columns: Columns, at: u64) -> view str from { columns } { columns.of[at].key }
+fn Columns.label_at(columns: Columns, at: u64) -> str { columns.of[at].label.clone() }
+fn Columns.dataset_name(columns: Columns) -> str { columns.dataset.descriptor().name }
+/// The place of the column with a figure, by the place among the figures.
+fn Columns.of_figure(columns: Columns, figure: u64) -> u64 {
+    let at = [place for place in 0..columns.of.len() if columns.of[place].kind == .Figure && !columns.of[place].is_family && columns.places[place] == figure]
+    assert at.len() == 1
+    at[0]
+}
+fn Columns.has(columns: Columns, key: str) -> bool { columns.at(key) < columns.of.len() }
+priv fn Columns.placed(columns: Columns, key: str, kind: facts.all.CellKind) -> u64 {
+    let at = columns.at(key)
+    assert at < columns.of.len() && columns.of[at].kind == kind
+    columns.places[at]
+}
+/// Each stops the program for a column that the dataset does not have.
+pub fn Columns.figure(columns: Columns, key: str) -> u64 { columns.placed(key, .Figure) }
+pub fn Columns.text(columns: Columns, key: str) -> u64 { columns.placed(key, .Text) }
+pub fn Columns.art(columns: Columns, key: str) -> u64 { columns.placed(key, .Art) }
+pub fn Columns.paint(columns: Columns, key: str) -> u64 { columns.placed(key, .Paint) }
+pub fn Columns.column(columns: Columns, key: str) -> view facts.all.Column from { columns } {
+    let at = columns.at(key)
+    assert at < columns.of.len()
+    columns.of[at]
+}
+/// How its figures are written where a view does not say: whole ones as they are, others with two decimals.
+pub fn Columns.format(columns: Columns, key: str) -> value.format.Format { columns.format_at(columns.at(key)) }
+fn Columns.format_at(columns: Columns, at: u64) -> value.format.Format { if columns.of[at].decimals > 0 || columns.of[at].halvings > 0 { .Number(value.format.NumberFormat { decimals: 2 }) } else { .Integer } }
+/// The figures of the answer's part columns that stand for a family of columns, in their order: `columns.parts(answer, "part:")`.
+pub fn Columns.parts(_columns: Columns, answer: facts.kit.Answer, prefix: str) -> Vec<u64> { [answer.parts[at].figures for at in parts_named(answer, prefix)] }
+/// The places in `Answer.parts` of those whose keys begin so.
+fn parts_named(answer: facts.kit.Answer, prefix: str) -> Vec<u64> { [at for at in 0..answer.parts.len() if answer.parts[at].key.len() > prefix.len() && answer.parts[at].key.starts_with(prefix)] }
+
+/// A part of a family of columns as a table or a bar shows it. `figure`: its place in `Answer.figures`.
+struct FamilyPart { key: str, label: str, figure: u64, format: value.format.Format, paint: Option<widget.core.Paint>, art: Option<value.Art> }
+/// The parts of an answer whose keys begin so, with their names.
+fn family_parts(on: Ground, prefix: str, ask: u64, mut work: Work) -> Vec<FamilyPart> needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { Fault } {
+    let places = parts_named(work.answer(ask)?, prefix)
+    if places.is_empty() { return [] }
+    let names = Work.part_names(on, mut work, ask)?
+    let answer = work.answer(ask)?
+    [family_part(answer, names, at) for at in places]
+}
+priv fn family_part(answer: facts.kit.Answer, names: facts.kit.PartNames, at: u64) -> FamilyPart {
+    let own: view facts.kit.PartColumn = answer.parts[at]
+    FamilyPart {
+        key: own.key.clone(), figure: own.figures
+        label: if names.labels[at].measured() is .Some(text) { text.text().to_owned() } else { own.key.clone() }
+        format: if answer.figures[own.figures].scale is .Decimal(0) { .Integer } else { .Number(value.format.NumberFormat { decimals: 2 }) }
+        paint: if names.paints[at] is .Some(paint) { .Some(paint_of(paint)) } else { .None }
+        art: names.arts[at].clone()
+    }
+}
+
+/// What a picture of before leaves for the next one of the same widget: the summed steps of a chart and of lanes. Only the builders in
+/// `views.shared` look into it. Each stands in a list of one or none, so that it is never copied.
+pub struct Memory { charts: Vec<ChartMemory> = [], lanes: Vec<LanesMemory> = [], order: Vec<LaneOrder> = [] }
+
+/// A picture, and how long it is right.
+pub struct Made {
+    pub picture: Picture
+    held: record.hour.Held
+    /// Those of the answers it was made from, in the order of its questions, what it asked besides, and the options.
+    versions: Vec<u64>
+    asked: draw.marks.Stamp
+    options: draw.marks.Stamp
+    memory: Memory
+}
+/// The picture of a widget at the hour of the ground. `make` is the view's own function; `before` what was made the last time.
+///
+///     let next = views.shared.made(on, mut work, places, options, before, { mut own => try view.make(options, on, mut own) })?
+///
+/// While nothing that the picture rests on has changed, only its hour is set: a comparison for each answer, and `make` is not called.
+pub fn made(on: Ground, mut work: Work, places: facts.all.Places, options: Options, move before: Option<Made>, make: (mut Work) -> Result<Picture, Fault>) -> Made fails { record.file.Refused } {
+    work.stand_at(places)
+    work.hour = on.hour()
+    work.held = on.own_hours
+    work.memory = Memory {}
+    let (chosen, asked, versions) = (options.stamp(), work.asked(), work.versions())
+    match move before {
+        .Some(earlier) => {
+            let own = earlier
+            if own.options == chosen && own.asked == asked && own.versions == versions && own.held.holds(on.hour()) {
+                own.picture.go_to(on.hour())
+                return own
+            }
+            work.memory = own.memory
+        }
+        .None => ()
+    }
+    let picture: Picture = match make(mut work) {
+        .Ok(own) => own
+        .Err(.Blocked(why)) => .Blocked(why)
+        .Err(.Rewritten(why)) => fail why
+    }
+    let held = work.held
+    for place in places.rows { held = held.and(work.answers.of[place].answer.held) }
+    for place in places.lines { held = held.and(work.answers.charts[place].lines.held) }
+    for place in places.pages { held = held.and(work.answers.pages[place].page.answer.held) }
+    for place in places.spans { held = held.and(work.answers.spans[place].held) }
+    Made { picture, held, versions, asked, options: chosen, memory: std.mem.replace(mut work.memory, Memory {}) }
+}
+/// Those of all answers to the view's questions.
+priv fn Work.versions(work: Work) -> Vec<u64> {
+    let versions: Vec<u64> = []
+    for place in work.places.rows { versions.push(work.answers.of[place].answer.version) }
+    for place in work.places.lines { versions.push(work.answers.charts[place].lines.version) }
+    for place in work.places.pages { versions.push(work.answers.pages[place].page.answer.version) }
+    for place in work.places.spans { versions.push(work.answers.spans[place].version) }
+    versions
+}
+/// What was asked beside the options: how much of the time a chart shows, which part of a log, which rows. The answers for the next hour are
+/// counted apart from those of this one, so equal versions alone do not say that the questions were equal.
+priv fn Work.asked(work: Work) -> draw.marks.Stamp {
+    let into = draw.marks.Digest.new()
+    for place in work.places.rows {
+        match work.answers.of[place].which {
+            .All => into.u8(0)
+            .Of(slots) => { into.u8(1); draw.marks.Keyed.feed(slots, mut into) }
+            .Keys(keys) => { into.u8(2); for key in keys { into.u64(key.high); into.u64(key.low) } }
+        }
+    }
+    for place in work.places.lines {
+        let reach = work.answers.charts[place].reach
+        draw.marks.Keyed.feed((reach.across, reach.trailing, reach.zoom), mut into)
+    }
+    for place in work.places.pages {
+        let ask: view facts.kit.PageAsk = work.answers.pages[place].ask
+        draw.marks.Keyed.feed((ask.offset, ask.limit, ask.moments), mut into)
+        if ask.filter is .Some(filter) { into.u8(filter.column); draw.marks.Keyed.feed(filter.values, mut into) }
+    }
+    into.stamp()
+}
+/// Whether the picture is right for another hour without a look at the recording.
+pub fn Made.holds(made: Made, hour: i32) -> bool { made.held.holds(hour) }
+/// Sets the hour that a picture is drawn for. A chart goes on by being made: it is right for one hour, or its hours are over.
+pub fn Picture.go_to(mut picture: Picture, hour: i32) {
+    let own = std.mem.replace(mut picture, .Blocked(value.body.Blocked.not_recorded("")))
+    picture = match move own {
+        .Blocked(why) => .Blocked(why)
+        .Chart(held) => .Chart(held)
+        .Bars(held) => { let model = std.Box.take(mut held); model.hour = hour; .Bars(Box.new(move model)) }
+        .Table(held) => { let model = std.Box.take(mut held); model.hour = hour; .Table(Box.new(move model)) }
+        .Meters(held) => { let model = std.Box.take(mut held); model.hour = hour; .Meters(Box.new(move model)) }
+        .Breakdown(held) => { let model = std.Box.take(mut held); model.hour = hour; .Breakdown(Box.new(move model)) }
+        .Card(held) => { let model = std.Box.take(mut held); model.hour = hour; .Card(Box.new(move model)) }
+        .Flow(held) => { let model = std.Box.take(mut held); model.hour = hour; .Flow(Box.new(move model)) }
+        .Matrix(held) => { let model = std.Box.take(mut held); model.hour = hour; .Matrix(Box.new(move model)) }
+        .Timeline(held) => { let model = std.Box.take(mut held); model.hour = hour; .Timeline(Box.new(move model)) }
+        .Lanes(held) => { let model = std.Box.take(mut held); model.hour = std.num.min(hour, model.spec.end); .Lanes(Box.new(move model)) }
+        .Upgrades(held) => { let model = std.Box.take(mut held); model.hour = hour; .Upgrades(Box.new(move model)) }
+    }
+}
+/// Equal pictures have equal stamps, whatever hour they stand at: what a widget keeps its drawing by. A picture that was made anew because
+/// something else than an answer changed holds for other hours than the one before it.
+pub fn Made.stamp(made: Made) -> draw.marks.Stamp { draw.marks.Stamp.of((made.options.bits, made.asked.bits, made.versions.clone(), (made.held.from, made.held.until))) }
+
+/// A colour as the widgets have it: `facts.kit` cannot know of theirs.
+pub fn paint_of(paint: facts.kit.PartPaint) -> widget.core.Paint { match paint { .Recorded(own) => widget.core.Paint.rgb(own.red, own.green, own.blue), .Series(slot) => .Series(slot) } }
+/// A figure of an answer, or the reason `absent` where the column has nothing for the row.
+pub fn figure_at(answer: facts.kit.Answer, column: u64, row: u64, absent: str) -> value.Value<value.number.Fixed> { if answer.is_nothing(column, row) { value.not_recorded(value.Reason.of(absent)) } else { answer.figure(column, row) } }
+/// A text of names, or the reason.
+pub fn text_at(names: facts.kit.Names, column: u64, place: u64, absent: str) -> value.Value<value.Text> { if names.texts[column][place] is .Some(own) { own.clone() } else { value.not_recorded(value.Reason.of(absent)) } }
+priv const NOT_ADDED: str = "A figure to add up was not recorded"
+priv const TOO_MUCH: str = "The rows' figures are too large to add together."
+/// The sum of a column over all rows, for the foot of a widget.
+pub fn column_total(answer: facts.kit.Answer, column: u64, format: value.format.Format, unit: str) -> widget.core.Total {
+    let figures: Vec<value.Value<value.number.Fixed>> = [figure_at(answer, column, row, NOT_ADDED) for row in 0..answer.keys.len()]
+    widget.core.Total { figure: sum_or(figures, TOO_MUCH), format: format.clone(), unit: .Some(unit.clone()) }
+}
+/// The sum of some figures, or a reason when it is too large.
+fn sum_or(figures: [value.Value<value.number.Fixed>], too_large: str) -> value.Value<value.number.Fixed> { value.sum(figures) catch { std.Overflow {} => value.not_recorded(value.Reason.of(too_large)) } }

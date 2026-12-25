@@ -1,0 +1,232 @@
+/// Special projects: how those of a country stand, as a card, and when each was worked on, as a timeline.
+namespace views.research
+
+priv const PROJECTS_PROMPT: str = "Choose a country to see its special projects."
+priv fn projects_sheet(view: str, label: str, family: views.shared.Family) -> views.shared.Sheet {
+    views.shared.Sheet { kind: "special-projects", view: view.clone(), title: "Special Projects", label: label.clone(), family, offers: [views.shared.country_option()], prompt: .Some(views.shared.Prompt { option: views.shared.COUNTRY.clone(), words: PROJECTS_PROMPT.clone() }) }
+}
+fn projects_now_sheet() -> views.shared.Sheet { projects_sheet("live", "Current", .Card) }
+fn projects_history_sheet() -> views.shared.Sheet { projects_sheet("history", "History", .Timeline) }
+/// The window with details about a project.
+const PROJECT_DETAIL: str = "research:special-project"
+priv const NO_PROJECT_NAME: str = "Project name was not recorded"
+
+/// A project on its way into the card. `name`: by which equal ones stand in order. `completed`: the hour, where it is known.
+struct LiveProject { place: u64, phase: facts.research.ProjectPhase, progress: i64, completed: Option<i64>, name: str, key: str }
+/// The part of the card that a project stands in: in work, of no known state, completed on a day, completed. Nothing for a cancelled one.
+priv fn LiveProject.part(own: LiveProject) -> Option<u32> {
+    match own.phase {
+        .Running | .Paused => .Some(0)
+        .Unknown => .Some(1)
+        .Completed => .Some(if own.completed is .Some(_) { 2 } else { 3 })
+        .Cancelled => .None
+    }
+}
+/// The furthest first and the latest first, then by name.
+fn live_order(a: LiveProject, b: LiveProject) -> Ordering {
+    let part = a.part() ?? 4
+    let order = std.Ord.cmp(part, b.part() ?? 4)
+    if order is .Equal && part == 0 { order = std.Ord.cmp(b.progress, a.progress) }
+    if order is .Equal && part == 2 { order = std.Ord.cmp(b.completed ?? 0, a.completed ?? 0) }
+    if order is .Equal { std.Ord.cmp((a.name.clone(), a.key.clone()), (b.name.clone(), b.key.clone())) } else { order }
+}
+/// In a frame: nothing while the projects stand; then an item for each project of the country.
+fn projects_now(options: views.shared.Options, on: views.shared.Ground, mut work: views.shared.Work) -> widget.card.Card needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
+    let slots = country_here(options, on, work)?
+    work.has_countries(on)
+    let rows = rows_with(work.answer(PROJECTS_ASK)?, slots, 0)
+    for row in rows { if facts.research.project_phase(work.answer(PROJECTS_ASK)?, row.to_u64()) is .None { fail views.shared.not_recorded(facts.research.PROJECTS_NOT_READ) } }
+    let names = views.shared.Work.names(on, mut work, PROJECTS_ASK, rows)?
+    let keys = views.shared.Work.keys(on, mut work, PROJECTS_ASK, rows)?
+    let answer = work.answer(PROJECTS_ASK)?
+    let live: Vec<LiveProject> = []
+    for place in 0..rows.len() {
+        let own = live_project(answer, rows[place].to_u64(), place, names, keys[place])
+        if own.part() is .Some(_) { live.push(own) }
+    }
+    live.sort_by({ a, b => live_order(a, b) })
+    let (working, items): (u64, Vec<widget.card.Row>) = (0, [])
+    for own in live { if own.part() == .Some(0) || own.part() == .Some(1) { working += 1 } }
+    if working > 0 { items.push(section("__running", "In Progress", working)) }
+    for at in 0..live.len() {
+        if at == working { items.push(section("__completed", "Completed", live.len() - working)) }
+        items.push(project_item(answer, rows[live[at].place].to_u64(), live[at], names))
+    }
+    if items.is_empty() { items.push(widget.card.Row { key: value.RowKey.of("none"), of: .List { items: [], none: plain_words("No Special Projects") } }) }
+    let spec = widget.card.Spec { meter: widget.meter.Spec { label: "Progress", format: PROGRESS }, art: .Some(.Square), has_plates: true }
+    built_card(on.hour(), move spec, move items)?
+}
+priv fn live_project(answer: facts.kit.Answer, row: u64, place: u64, names: facts.kit.Names, key: str) -> LiveProject {
+    let name: str = if names.texts[facts.research.PROJECT_NAME][place] is .Some(own) { if own.measured() is .Some(text) { text.text().to_owned() } else { "" } } else { "" }
+    LiveProject { place, phase: facts.research.project_phase(answer, row) ?? .Unknown, progress: count_in(answer, facts.research.PROJECT_PROGRESS, row) ?? 0, completed: count_in(answer, facts.research.PROJECT_COMPLETED, row), name, key: key.clone() }
+}
+priv fn section(key: str, title: str, count: u64) -> widget.card.Row { widget.card.Row { key: value.RowKey.of(key), of: .Section { title: plain_words(title), count: .Some(plain_words("$count")) } } }
+/// "Nuclear · Paused", or one of both.
+priv fn project_subtitle(names: facts.kit.Names, place: u64, more: Option<str>) -> Option<value.Value<value.Text>> {
+    let parts: Vec<str> = []
+    if names.texts[facts.research.PROJECT_SPECIALIZATION][place] is .Some(own) { if own.measured() is .Some(text) { parts.push(text.text().to_owned()) } }
+    if more is .Some(words) { parts.push(words.clone()) }
+    if parts.is_empty() { .None } else { .Some(plain_words(std.text.join(parts, " \u{b7} "))) }
+}
+priv fn project_item(answer: facts.kit.Answer, row: u64, own: LiveProject, names: facts.kit.Names) -> widget.card.Row {
+    let is_paused = own.phase is .Paused
+    let item = widget.card.Item { title: views.shared.text_at(names, facts.research.PROJECT_NAME, own.place, NO_PROJECT_NAME), art: names.arts[0][own.place].clone(), sub: project_subtitle(names, own.place, if is_paused { .Some("Paused") } else { .None }) }
+    let scientist = views.shared.text_at(names, facts.research.PROJECT_SCIENTIST, own.place, "The scientist was not recorded")
+    let has_scientist = true
+    if own.phase is .Completed {
+        // Of a completed project it is only said who led it, not that nobody does.
+        has_scientist = !(scientist is .Absent { gap: .NotApplicable, .. })
+        item.date = .Some(if own.completed is .Some(hour) { .Hour(hour.to_i32()) } else { .Missing(value.not_recorded(if answer.figure(facts.research.PROJECT_COMPLETED, row).reason() is .Some(why) { why.to_owned() } else { value.Reason.of("The completion date was not recorded") })) })
+    } else {
+        item.meter = .Some(widget.card.Gauge { figure: answer.figure(facts.research.PROJECT_PROGRESS, row), max: full_track() })
+        if is_paused { item.state = .Some((.Waiting, plain_words("Paused"))) }
+    }
+    widget.card.Row { key: value.RowKey.of(own.key), of: .Item(item), detail: .Some(PROJECT_DETAIL.clone()), facts: if has_scientist { [widget.card.Fact { label: plain_words("Scientist"), words: scientist }] } else { [] } }
+}
+
+/// What the timeline says of a project beside its runs: from its row at the hour, or from the names of what the recording has seen.
+priv struct ShownProject { name: value.Value<value.Text>, art: Option<value.Art>, sub: Option<value.Value<value.Text>>, day: Option<i32>, figure: Option<str>, is_live: bool, is_completed: bool }
+/// The projects of a country that have a row, by their number. Where an owner's projects were not read there are none.
+priv struct LiveRows { locals: Vec<u32>, shown: Vec<ShownProject> }
+priv fn LiveRows.find(live: LiveRows, local: u32) -> Option<u64> { live.locals.find_index({ own => own == local }) }
+priv fn live_rows(on: views.shared.Ground, slots: [u32], mut work: views.shared.Work) -> LiveRows needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
+    let live = LiveRows { locals: [], shown: [] }
+    let is_told = work.answer_or_why(PROJECTS_ASK) is .Ok(_)
+    if !is_told { return live }
+    let all = rows_with(work.answer(PROJECTS_ASK)?, slots, 0)
+    let rows: Vec<u32> = [row for row in all if facts.research.project_phase(work.answer(PROJECTS_ASK)?, row.to_u64()) is .Some(_)]
+    let names = views.shared.Work.names(on, mut work, PROJECTS_ASK, rows)?
+    let answer = work.answer(PROJECTS_ASK)?
+    for place in 0..rows.len() {
+        let row = rows[place].to_u64()
+        let own = shown_project(names, place, facts.research.project_phase(answer, row) ?? .Unknown, count_in(answer, facts.research.PROJECT_PROGRESS, row), count_in(answer, facts.research.PROJECT_COMPLETED, row))
+        let local = answer.keys[row].low.to_u32()
+        // Of two owners in one slot the last counts.
+        if live.find(local) is .Some(at) { live.shown[at] = own } else {
+            live.locals.push(local)
+            live.shown.push(own)
+        }
+    }
+    live
+}
+/// "In Progress · 40%", "Completed · 3 May 1940", or nothing for a project of no known state.
+fn project_status(phase: facts.research.ProjectPhase, progress: Option<i64>, completed: Option<i64>) -> Option<str> {
+    let word: str = match phase { .Running => "In Progress", .Paused => "Paused", .Completed => "Completed", .Cancelled | .Unknown => return .None }
+    let more: Option<str> = if phase is .Completed { if completed is .Some(hour) { .Some(value.date.format_day(hour.to_i32())) } else { .None } } else if progress is .Some(percent) { .Some(value.format.percent_text(percent)) } else { .None }
+    .Some(if more is .Some(own) { "$word \u{b7} $own" } else { word })
+}
+priv fn shown_project(names: facts.kit.Names, place: u64, phase: facts.research.ProjectPhase, progress: Option<i64>, completed: Option<i64>) -> ShownProject {
+    let is_working = phase is .Running | .Paused
+    ShownProject {
+        name: views.shared.text_at(names, facts.research.PROJECT_NAME, place, NO_PROJECT_NAME), art: names.arts[0][place].clone(), sub: project_subtitle(names, place, project_status(phase, progress, completed))
+        day: if phase is .Completed && completed is .Some(hour) { .Some(hour.to_i32()) } else { .None }, figure: if is_working && progress is .Some(percent) { .Some(value.format.percent_text(percent)) } else { .None }, is_live: true, is_completed: phase is .Completed
+    }
+}
+
+/// The runs of a project, by its number.
+struct ProjectRuns { local: u32, runs: Vec<Clipped> }
+/// The runs of the followed country's projects, together with the projects that only have a row, in the order of their numbers.
+fn project_runs(spans: [facts.kit.Span], follower: Follower, live: [u32]) -> Vec<ProjectRuns> {
+    let all: Vec<ProjectRuns> = [ProjectRuns { local, runs: [] } for local in live]
+    for span in spans {
+        if facts.research.is_project_reading(span.key) { continue }
+        let local = span.lane.to_u32()
+        let parts = follower.clip(span, (span.lane >> 32).to_u32())
+        if parts.is_empty() { continue }
+        let at = all.find_index({ own => own.local == local }) ?? all.len()
+        if at == all.len() { all.push(ProjectRuns { local, runs: [] }) }
+        for part in parts { all[at].runs.push(part) }
+    }
+    for own in mut all { own.runs.sort_by_key { run => (run.start, definition_of(run), run.key) } }
+    all.sort_by_key { own => own.local }
+    all
+}
+/// The number of a run's definition.
+priv fn definition_of(run: Clipped) -> u64 { run.id.to_u32().to_u64() }
+/// A reading and the hour in which it was read, if that is known.
+@derive(Copy)
+struct ProjectRead { reading: facts.research.ProjectReading, hour: Option<i32> }
+/// The readings of the projects in the country's slots, by lane: the slot times 2^32 and the project's number.
+priv fn project_reads(spans: [facts.kit.Span], follower: Follower) -> Map<u64, Vec<Stretch<ProjectRead>>> {
+    let by_lane: Map<u64, Vec<Stretch<ProjectRead>>> = Map.new()
+    for span in spans {
+        if !facts.research.is_project_reading(span.key) || !follower.has((span.lane >> 32).to_u32()) { continue }
+        let .Some(reading) = facts.research.ProjectReading.of(span.id) else { continue }
+        let reads: Vec<Stretch<ProjectRead>> = by_lane.remove(span.lane) ?? []
+        reads.push(Stretch { first: span.start, last: span.end ?? follower.hour, of: ProjectRead { reading, hour: if span.held_before { .None } else { .Some(span.start) } } })
+        let _ = by_lane.insert(span.lane, reads)
+    }
+    by_lane
+}
+/// In a frame: nothing until a project of some country begins, ends or is read; then a pass over the history, and the runs of this country.
+fn projects_history(options: views.shared.Options, on: views.shared.Ground, mut work: views.shared.Work) -> widget.timeline.Timeline needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
+    let _ = work.spans(0)?
+    let follower = followed_country(options, on, mut work)?
+    work.has_countries(on)
+    let live = live_rows(on, on.world.slots(options.country(views.shared.COUNTRY) ?? ""), mut work)?
+    let spans = shown_from(work.spans(0)?.spans, follower.first)
+    let gaps = gaps_from(work.spans(0)?, follower.first)
+    let projects = project_runs(spans, follower, live.locals)
+    // Only projects without a row are named by what the recording has seen.
+    let unnamed: Vec<u64> = []
+    for own in projects { if live.find(own.local) is .None { for run in own.runs { unnamed.push(definition_of(run)) } } }
+    let seen = numbered(on, mut work, PROJECT_NAMES_ASK, "research.project-names", unnamed)?
+    let order: Vec<u64> = [at for at in 0..projects.len()]
+    order.sort_by_key { at => (first_seen(projects[at], live), projects[at].local) }
+    let reads = project_reads(spans, follower)
+    let (lanes, runs): (Vec<widget.timeline.Lane>, Vec<widget.timeline.Run>) = ([], [])
+    for at in order {
+        // The colours are given out by the projects' numbers, not by the order of the lanes.
+        let paint: widget.core.Paint = .Series((at % 10).to_u8())
+        push_project(projects[at], paint, live, seen, reads, follower, mut lanes, mut runs)
+    }
+    let spec = widget.timeline.TimelineSpec { first: follower.first, gaps, plated: true }
+    views.shared.timeline_from(on, options, move spec, move lanes, runs)?
+}
+/// When a project was worked on first, or was completed, for the order of the lanes.
+priv fn first_seen(project: ProjectRuns, live: LiveRows) -> i32 {
+    if !project.runs.is_empty() { return project.runs[0].start }
+    if live.find(project.local) is .Some(at) { live.shown[at].day ?? std.i32.MAX } else { std.i32.MAX }
+}
+priv fn push_project(project: ProjectRuns, paint: widget.core.Paint, live: LiveRows, seen: Numbered, reads: Map<u64, Vec<Stretch<ProjectRead>>>, follower: Follower, mut lanes: Vec<widget.timeline.Lane>, mut runs: Vec<widget.timeline.Run>) {
+    let key = value.RowKey.of("project:${project.local}")
+    let own: ShownProject = if live.find(project.local) is .Some(at) { live.shown[at].clone() } else {
+        let last = if project.runs.is_empty() { 0 } else { definition_of(project.runs[project.runs.len() - 1]) }
+        ShownProject { name: seen.name(last), art: seen.art(last), sub: .Some(plain_words("Not In Progress")), day: .None, figure: .None, is_live: false, is_completed: false }
+    }
+    let lane = widget.timeline.Lane { key: key.clone(), name: own.name.clone(), swatch: .Some(paint), icon: own.art.clone(), sub: own.sub.clone(), blank: .Some(plain_words("Not In Progress")) }
+    if own.sub is .Some(_) { if own.day is .Some(day) { lane.sub_days = .Some((day, .None)) } }
+    lanes.push(lane)
+    if project.runs.is_empty() {
+        if own.is_completed { if own.day is .Some(day) { if follower.first <= day && day <= follower.hour {
+            runs.push(widget.timeline.Run { lane: key, id: "completed:${project.local}@$day", start: day, end: .Some(day), shape: .Event, label: .Some(own.name.clone()), icon: own.art.clone(), paint: .Some(paint) })
+        } } }
+        return
+    }
+    for run in project.runs { push_project_run(run, key, paint, own, seen, reads.get_cloned(run.lane) ?? [], follower.hour, mut runs) }
+}
+/// The parts of a run, each with what was read of the project in it.
+priv fn push_project_run(run: Clipped, lane: value.RowKey, paint: widget.core.Paint, own: ShownProject, seen: Numbered, reads: [Stretch<ProjectRead>], hour: i32, mut runs: Vec<widget.timeline.Run>) {
+    let kind = definition_of(run)
+    let name = if own.is_live { own.name.clone() } else { seen.name(kind) }
+    let label = with_figure(name, if run.end is .None { own.figure.clone() } else { .None })
+    let is_moment = run.end == .Some(run.start)
+    for piece in pieces(run.start, run.end, reads, hour) {
+        let told: Vec<(str, value.Value<value.Text>)> = []
+        if piece.reading is .Some(read) {
+            told.push(("State", plain_words(if read.reading.paused { "Paused" } else { "In Progress" })))
+            told.push(("Progress", plain_words(value.format.percent_text(read.reading.progress))))
+            if read.hour is .Some(own_hour) { told.push(("Read", plain_words(value.date.format_day(own_hour)))) }
+        }
+        runs.push(widget.timeline.Run {
+            lane: lane.clone(), id: "${run.key}@${piece.start}#$kind", start: piece.start, end: piece.end, shape: if is_moment { .Event } else { .Bar }, label: .Some(label.clone())
+            paint: .Some(if own.is_live { paint } else { seen.paint(kind) ?? paint }), icon: if own.is_live { own.art.clone() } else { seen.art(kind) }
+            since: if piece.is_first && run.held_before { .HeldBefore } else { .Seen }, until: if piece.is_last && run.unseen { .Unseen } else { .Seen }, facts: told
+        })
+    }
+}
+/// "Nuclear Reactor (40%)" while it is worked on.
+fn with_figure(name: value.Value<value.Text>, figure: Option<str>) -> value.Value<value.Text> {
+    if figure is .Some(own) { if name.measured() is .Some(text) { return value.relabelled(name, "${text.text()} ($own)") } }
+    name.clone()
+}

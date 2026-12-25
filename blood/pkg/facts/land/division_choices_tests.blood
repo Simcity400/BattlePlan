@@ -1,0 +1,138 @@
+/// Division 11 of Germany (slot 5) over two runs: it stands on the map, is destroyed, and is still among those that can be chosen.
+namespace facts.land
+
+priv const TANKS: u64 = 11
+
+/// How things stand from an hour on. `killed`: in this run, in 1/100,000 men.
+@derive(Copy)
+struct DivisionScene { hour: i32, there: bool = true, destroyed: bool = false, killed: i64 = 0, holders_read: bool = true }
+
+priv fn division_tables(scene: DivisionScene) -> Vec<facts.kit.TableAt> {
+    let divisions = facts.kit.made_table([DIVISION_ROSTER, DIVISION_LENDER, DIVISION_TEMPLATE, DIVISION_UNREVEALED], .Complete, [(facts.kit.key(0, TANKS), [.Number(1), .Number(0), .Number(70), .Number(0)])])
+    let events = facts.kit.made_table([EVENT_DISPOSITION, EVENT_CAUSE], .Complete, [(facts.kit.key((1u64 << 32) | scene.hour.to_u64(), TANKS), [.Number(0), .Number(13)])])
+    let made: Vec<facts.kit.TableAt> = [if scene.there { move divisions } else { facts.kit.without(move divisions, 0) }]
+    // An event stands in the table under its own hour, so the key is another one in each scene that has one.
+    if scene.destroyed { made.push(events) } else { made.push(facts.kit.without(move events, 0)) }
+    made.push(facts.kit.made_table([KILLED, KILLED_UNKNOWN_SINCE], .Complete, [(facts.kit.key(0, TANKS), [.Number(scene.killed), .Missing])]))
+    made.push(facts.kit.made_table([TEMPLATE_NAME, TEMPLATE_KEY], .Complete, [(facts.kit.key(0, 70), [facts.kit.text("Panzer"), facts.kit.text("")])]))
+    made.push(facts.kit.made_table([facts.kit.HOLDING_READS[0]], if scene.holders_read { .Complete } else { .Unavailable }, [(facts.kit.holder(1, 5, 1), [facts.kit.text("GER")])]))
+    made.push(facts.kit.made_table([LINKED], .Complete, [(facts.kit.key(0, 1), [.Number(5)])]))
+    let fields = facts.sweep.Sweep.reads(DivisionSweep.new())
+    for field in division_choices_reads() { fields.push(field) }
+    facts.kit.standing(scene.hour, fields, move made).held.clone()
+}
+/// The scenes must have the same keys in every table, so an event is only told in the last one.
+priv fn divisions_in(scenes: [DivisionScene]) -> DivisionsSeen {
+    let first = scenes[0].hour
+    let last = scenes[scenes.len() - 1].hour
+    let past = facts.sweep.Past.starting(division_tables(DivisionScene { hour: last, ..scenes[0] }))
+    let sweep = DivisionSweep.new()
+    for scene in scenes {
+        past.becomes(scene.hour, first, division_tables(DivisionScene { hour: last, ..scene }))
+        facts.sweep.Sweep.hour(mut sweep, mut past)
+        past.forget(scene.hour)
+    }
+    facts.sweep.Sweep.end(mut sweep, last)
+    DivisionSweep.found(move sweep)
+}
+priv fn standing_when(scene: DivisionScene) -> facts.kit.Tables { facts.kit.Tables { hour: scene.hour, held: division_tables(scene) } }
+priv fn run_seen(run: u32, seen: DivisionsSeen) -> facts.all.Found {
+    let found = facts.all.Found.nothing(run)
+    found.divisions_seen = .Some(seen.clone())
+    found
+}
+
+test "a division that is destroyed keeps its last figures, and why it is gone, over a load" {
+    let end = DivisionScene { hour: 1005, there: false, destroyed: true, killed: 300_000 }
+    let before = divisions_in([DivisionScene { hour: 1000, killed: 300_000 }, end])
+    assert before.last.len() == 1 && before.last[0].hour == 1005 && before.last[0].slot == .Some(5) && before.last[0].killed == 300_000
+    assert before.causes == [SeenCause { division: TANKS, hour: 1005, word: 2, is_back: false }]
+    assert facts.sweep.Lasting.is_sound(before, 1000, 1005)
+    let after = divisions_in([DivisionScene { hour: 1005, there: false }, DivisionScene { hour: 1010, there: false }])
+    let found = [run_seen(0, before), run_seen(1, after)]
+    provide { facts.kit.Plain(.Ok(12)) } {
+        let entry = DivisionEntry.first()
+        let tables = standing_when(end)
+        let at = record.file.RunHour { run: 0, hour: 1005 }
+        let own = division_choices(tables, facts.shared.Desk.of(tables, SEEN_DESK, at), at, found, before, entry, .All)
+        assert own.keys == [division_row(TANKS)] && known_figure(own, SEEN_SERVING, 0) == .Some(0) && known_figure(own, SEEN_LAST, 0) == .Some(1004) && known_figure(own, SEEN_KILLS, 0) == .Some(3)
+        assert division_choice_slot(own, 0) == .Some(5)
+        let next = entry.handed_on(tables, leaving(1005, true), before)
+        let later = standing_when(DivisionScene { hour: 1010, there: false })
+        let when = record.file.RunHour { run: 1, hour: 1010 }
+        let desk = facts.shared.Desk.of(later, SEEN_DESK, when)
+        let still = division_choices(later, desk, when, found, after, next, .All)
+        assert still.keys == own.keys && known_figure(still, SEEN_LAST, 0) == .Some(1004) && known_figure(still, SEEN_KILLS, 0) == .Some(3) && number_at(still, 4) == 3
+        let names = division_choices_names(later, desk, found, still, [0u32])
+        assert names.texts[3][0] is .Some(.Known(why)) && why.text() == "Destroyed"
+        assert names.texts[2][0] is .Some(.Known(template)) && template.text() == "Panzer"
+    }
+}
+
+test "a division that stood on the map when a run was left and is not there in the next one is told as gone, over any number of loads" {
+    let before = divisions_in([DivisionScene { hour: 1000, killed: 300_000 }])
+    let after = divisions_in([DivisionScene { hour: 1010, there: false }])
+    assert before.last.is_empty() && after.last.is_empty()
+    let found = [run_seen(0, before), run_seen(1, after), run_seen(2, after)]
+    let later = standing_when(DivisionScene { hour: 1010, there: false })
+    let missed = facts.kit.Handover { seam: .Some(facts.kit.Seam { last: 1000, first: 1010, handed: 1000 }), from: 1010, ..leaving(1000, false) }
+    let entry = DivisionEntry.first().handed_on(standing_when(DivisionScene { hour: 1000, killed: 300_000 }), missed, before)
+    let next = entry.handed_on(later, facts.kit.Handover { at: record.file.RunHour { run: 1, hour: 1010 }, ..leaving(1010, true) }, after)
+    provide { facts.kit.Plain(.Ok(12)) } {
+        for run in 1..3u32 {
+            let when = record.file.RunHour { run, hour: 1010 }
+            let desk = facts.shared.Desk.of(later, SEEN_DESK, when)
+            let told = division_choices(later, desk, when, found, after, if run == 1 { entry } else { next }, .All)
+            assert told.keys == [division_row(TANKS)] && known_figure(told, SEEN_SERVING, 0) == .Some(0) && known_figure(told, SEEN_LAST, 0) == .Some(1000) && known_figure(told, SEEN_KILLS, 0) == .Some(3)
+            assert division_choice_slot(told, 0) == .Some(5)
+            let names = division_choices_names(later, desk, found, told, [0u32])
+            assert names.texts[3][0] is .Some(.Absent { reason, .. }) && reason.text() == GONE_FOR_NO_REASON
+            assert names.texts[2][0] is .Some(.Known(template)) && template.text() == "Panzer"
+        }
+    }
+}
+
+test "a division that was only not seen for a while stands on the map again" {
+    let found = divisions_in([DivisionScene { hour: 1000 }, DivisionScene { hour: 1005, holders_read: false }, DivisionScene { hour: 1010 }])
+    // What was known when it went dark is kept, for the hours in which nobody can say.
+    assert found.last.len() == 1 && found.last[0].hour == 1005 && found.causes.is_empty()
+    let at = record.file.RunHour { run: 0, hour: 1010 }
+    let tables = standing_when(DivisionScene { hour: 1010 })
+    provide { facts.kit.Plain(.Ok(12)) } {
+        let own = division_choices(tables, facts.shared.Desk.of(tables, SEEN_DESK, at), at, [run_seen(0, found)], found, DivisionEntry.first(), .All)
+        assert own.keys == [division_row(TANKS)] && known_figure(own, SEEN_SERVING, 0) == .Some(1)
+    }
+}
+
+priv fn career_entry(date: i32) -> ServiceEntry { ServiceEntry { division: TANKS, date, owner: .Some(5), other: .None, what: ENTRY_CAREER, kind: 1, place: 0, detail: 0 } }
+priv fn fought_at(date: i32) -> ServiceEntry { ServiceEntry { what: ENTRY_BATTLE, ..career_entry(date) } }
+priv fn records_with(rows: [ServiceEntry], hours: [i32], seen: [HistorySeen]) -> ServiceRecords {
+    let log = facts.kit.LogRows.nothing()
+    for at in 0..rows.len() {
+        log.born.push(facts.kit.Birth { hour: hours[at], id: at })
+        log.chosen.push(facts.kit.Chosen { column: SERVICE_ALL.to_u32(), value: TANKS, row: at.to_u32(), since: hours[at] })
+    }
+    ServiceRecords { log, rows: rows.to_vec(), fights: [ServiceFight { combat: 77, start: 990 }], seen: seen.to_vec(), texts: [] }
+}
+
+test "what a line had told of a division before a load is not told again" {
+    let first = HistorySeen { division: TANKS, ordinal: 1, hour: 1000, date: 900, row: 1, is_first: true, is_gone: false }
+    let before = records_with([fought_at(1000), career_entry(900)], [1000, 1000], [first])
+    // The run that loads the game finds the battle and the whole history anew, and one entry that is news.
+    let after = records_with([fought_at(1010), career_entry(900), career_entry(1012)], [1010, 1010, 1012], [HistorySeen { hour: 1010, ..first }, HistorySeen { ordinal: 2, hour: 1012, date: 1012, row: 2, ..first }])
+    let found: Vec<facts.all.Found> = [facts.all.Found.nothing(0), facts.all.Found.nothing(1)]
+    found[0].service_records = .Some(before)
+    found[1].service_records = .Some(after.clone())
+    let way = facts.all.GoesOn { before: 0, hours: facts.all.RunSpan { first: 1000, last: 1010, ends: true }, seam: facts.kit.Seam { last: 1010, first: 1010, handed: 1010 } }
+    let hidden = seen_before(found, 1, way)
+    assert hidden == [0u32, 1]
+    let own = after.clone()
+    own.without(hidden)
+    assert own.rows == [career_entry(1012)] && own.log.born == [facts.kit.Birth { hour: 1012, id: 0 }] && [chosen.row for chosen in own.log.chosen] == [0u32]
+    assert [seen.row for seen in own.seen] == [NO_ENTRY, 0]
+}
+
+test "how a division went is told by the game's cause, and else by what became of it" {
+    assert EVENT_WORDS[event_word(1, .Some(0), .Some(13)).to_u64()] == "Destroyed" && EVENT_WORDS[event_word(1, .Some(2), .Some(99)).to_u64()] == "Merged"
+    assert EVENT_WORDS[event_word(EVENT_CREATED, .None, .None).to_u64()] == "First Seen" && event_word(1, .None, .None) == 0
+}

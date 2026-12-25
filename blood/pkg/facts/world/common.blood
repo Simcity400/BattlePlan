@@ -1,0 +1,33 @@
+/// What navies, nuclear weapons and scores do alike: words of the recording, and whose a row is that stands under a country's number.
+namespace facts.world
+
+const SPELLED: facts.kit.Field = facts.kit.LEXICAL_TOKENS.field("literal")
+/// How the recording spells a word of the game. Nothing for one that it does not spell, or that begins with a colon: those are the app's
+/// own.
+fn spelled_word(tables: facts.kit.Tables, token: u32) -> Option<str> {
+    let words: view facts.kit.TableAt = tables.at(facts.kit.LEXICAL_TOKENS)
+    let bytes = words.bytes(SPELLED, words.find(0, token.to_u64())?)?
+    let word = (try std.text.from_utf8_slice(bytes)).ok()?
+    if word.is_empty() || word.starts_with(":") { .None } else { .Some(word.clone()) }
+}
+
+/// For each slot that somebody holds the first of its numbers that has something. `having`: those numbers in rising order.
+/// In a frame: a search for each number of a holder.
+fn owners(holding: facts.kit.Holding, numbers: facts.air.CountryNumbers, having: [u32]) -> Vec<(u32, u32)> {
+    let found: Vec<(u32, u32)> = []
+    for slot in holding.slots() { for number in numbers.in_slot(slot) { if facts.air.has_slot(having, number) { found.push((slot, number)); break } } }
+    found
+}
+/// Says how many of the numbers that have something stand in no slot, or behind another one, and that some slots are not known.
+fn say_ownerless(mut answer: facts.kit.Answer, owned: [(u32, u32)], having: [u32], holding: facts.kit.Holding, why: str) {
+    let placed: Vec<u32> = [one.1 for one in owned]
+    placed.sort()
+    placed.dedup()
+    answer.population.unplaced = (having.len() - placed.len()).to_u32()
+    if holding.unplaced() is .Some(_) { answer.population.refused = .Some(value.Reason.of(why)) }
+}
+/// Why some parts of the shown rows are not told: of all, or, where no row has any, of the first.
+fn say_breakdown(mut answer: facts.kit.Answer, split: Option<str>, first_lack: Option<str>) {
+    let why: Option<str> = if split is .Some(_) { split.clone() } else if answer.parts.is_empty() { first_lack.clone() } else { .None }
+    if why is .Some(text) { answer.population.breakdown = .Some(value.Reason.of(text)) }
+}

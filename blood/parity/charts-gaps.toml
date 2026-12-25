@@ -1,0 +1,30 @@
+folders = ["pkg/campaign/open", "pkg/facts/world", "pkg/facts/all", "pkg/dash/page", "pkg/views/world"]
+
+# The Rust side is the exporter of blood/F2-reference (82cd26d78b): `reference answers RECORDING --only DATASET --full on`, a dataset a call, with the game's
+# files of the recording's stack. `parity_charts_gaps rows` prints the same rows at the same hours, for every history; `charts-gaps.py rows` holds each cell
+# against the reply: figures with their reasons and bounds, players' names, the words of the clock. Not compared here: the names of countries and regions,
+# which no program could be given when this was written (`campaign.content.Recorded`). It also counts at each hour whether the lines of the temperatures end
+# at the rows of that hour.
+#
+# `parity_charts_gaps asks` prints which datasets each of the 213 views asks with its switches on, and `charts-gaps.py asks` holds that against the reads in
+# the app's source. The list of reads is made by a script out of `crates/native-*`; about 40 views that the app derives from another one are not in it.
+#
+# What stands in tests alone: that orders are read once and only for a page that goes by them, that they go over to a newer campaign, a film and through
+# `release` (`campaign/open/line_facts_tests.blood`); what a board and a page count (`board_tests.blood`, `page_tests.blood`); sprites and shields are the
+# unit artwork's (`artwork.toml`).
+
+[[cost]]
+what = "orders of players, long8, all eight histories, as a page has them made; the optimised program on one Boat machine, three rounds"
+ours = "2.9, 3.05 and 6.4 s of all threads, 0.57 to 1.06 s on the clock with 8 cores; one history alone 0.17 to 0.45 s"
+rust = "players.apm in its four ways for one hour 1.2 to 1.7 s more than world.score, on one thread, twice"
+[[cost]]
+what = "temperatures of the regions, long8, every hour of eight runs"
+ours = "6.0 and 8.5 s of all threads; uk8, whose content is refused, nothing"
+rust = "1.4 to 1.7 s more than world.score for ONE hour, on one thread, twice"
+
+[[case]]
+name = "players-and-temperatures"
+kind = "rows"
+recordings = ["long8", "uk8", "joined7"]
+rust = ["reference", "answers", "{recording}", "--hours", "{hours}", "--only", "{dataset}", "--full", "on", "--game", "{game}", "--user", "{user}", "--cache", "{cache}"]
+blood = ["rows", "{recording}", "{hours}", "{game}", "{user}", "{cache}"]

@@ -1,0 +1,141 @@
+/// What the header of a widget says: its title and icon, whose countries it shows, its view, its measure and its stretch of time.
+///
+/// Made again when the widget, the country in the page's header or its group changed, and when the hour leaves the hours in which a
+/// country is called so; never in a frame in which nothing of that happens.
+namespace dash.page
+
+pub const EVERY_COUNTRY: str = "Every Country"
+/// What stands behind the name of a country that is not there, and behind one that a widget holds fast.
+priv const NOT_THERE: str = "Not at this date"
+priv const PINNED: str = "Pinned"
+
+/// A country as the header shows it. Before the countries are known its tag stands for it.
+struct Named { name: str, art: Option<value.Art> = .None, is_there: bool }
+fn named_at(countries: Option<view dash.countries.Countries>, tag: str, hour: i32) -> Named {
+    let .Some(known) = countries else { return Named { name: tag.clone(), is_there: true } }
+    let .Some(own) = known.by_tag(tag, hour) else { return Named { name: tag.clone(), is_there: false } }
+    let art: Option<value.Art> = if own.art is .Some(handle) { .Some(value.Art { handle: handle.clone(), short: tag.clone() }) } else { .None }
+    Named { name: own.title(), art, is_there: true }
+}
+priv fn plain_chip(label: str, art: Option<value.Art>) -> widget.core.CountryChip { widget.core.CountryChip { label: label.clone(), art: art.clone() } }
+fn art_of(icon: draw.icons.Icon) -> value.Art { value.Art { handle: icon.handle(), short: icon.name() } }
+priv fn globe() -> Option<value.Art> { .Some(art_of(.Globe)) }
+
+/// The chip of a widget for several countries: the chosen ones, the first few, or all.
+priv fn chip_of_several(catalogue: settings.pages.Catalogue, placement: settings.pages.Placement, name_of: str -> Named) -> Option<widget.core.CountryChip> {
+    let .Some(entry) = catalogue.entry(placement.view) else { return .None }
+    let offered = entry.offered(placement.options)
+    let at = entry.options.find_index({ own => own.kind is .Countries })?
+    if entry.options[at].when is .Some(_) && !offered[at] { return .None }
+    if placement.options.get_view(entry.options[at].name) is .Some(chosen) && chosen is .Countries(tags) && !tags.is_empty() {
+        if tags.len() > 1 { return .Some(widget.core.CountryChip { count: .Some(std.num.min(tags.len(), std.u32.MAX.to_u64()).to_u32()), ..plain_chip("${tags.len()} Countries", globe()) }) }
+        let own = name_of(tags[0])
+        return .Some(if own.is_there { plain_chip(own.name, own.art) } else { plain_chip("${own.name} · $NOT_THERE", .None) })
+    }
+    let most: Option<u32> = .None
+    for option in entry.options {
+        if option.name != views.shared.TOP { continue }
+        let held = placement.options.get_cloned(option.name) ?? catalogue.followed_default(option)
+        if held is .Count(count) { most = count }
+    }
+    .Some(widget.core.CountryChip { count: most, ..plain_chip(if most is .Some(count) { "Top $count" } else { EVERY_COUNTRY.clone() }, globe()) })
+}
+/// The chip for the countries of a widget; nothing where it has none, or where something else stands in its place. `bound`: the one
+/// country that it follows or holds, if it is one of that kind. `known`: what the campaign said of its group.
+fn country_chip(kinds: dash.kinds.Kinds, catalogue: settings.pages.Catalogue, placement: settings.pages.Placement, bound: Option<settings.pages.BoundCountry>, known: Option<view dash.groups.Known>, name_of: str -> Named) -> Option<widget.core.CountryChip> {
+    if kinds.header_replaces_country(placement.view) { return .None }
+    if bound is .Some(own) {
+        return match own {
+            .Following(tag) => {
+                let named = name_of(tag)
+                .Some(if named.is_there { plain_chip(named.name, named.art) } else { plain_chip("${named.name} · $NOT_THERE", .None) })
+            }
+            .Pinned(tag) => {
+                let named = name_of(tag)
+                .Some(if named.is_there { widget.core.CountryChip { pinned: true, ..plain_chip("${named.name} · $PINNED", named.art) } } else { plain_chip("${named.name} · $NOT_THERE", .None) })
+            }
+            .Gone(tag) => .Some(plain_chip("$tag · $NOT_THERE", .None))
+            .Unset => .Some(plain_chip(value.body.Action.ChooseCountry.label(), .None))
+            .Every => .Some(plain_chip(EVERY_COUNTRY, globe()))
+        }
+    }
+    let .Some(group) = placement.countries.group() else { return chip_of_several(catalogue, placement, name_of) }
+    let has_countries = if catalogue.entry(placement.view) is .Some(entry) { entry.countries_option() is .Some(_) } else { false }
+    if !has_countries { return chip_of_several(catalogue, placement, name_of) }
+    let flag: Option<value.Art> = .None
+    if known is .Some(own) && own.leader is .Some(tag) { flag = name_of(tag).art }
+    .Some(plain_chip(dash.groups.label(group, known, { tag => name_of(tag).name }), flag))
+}
+
+/// What the handle of a picture that the user has stored begins with.
+priv const STORED: str = "stored-image/1/"
+/// The icon of a widget and its colour: the user's own for the kind, if there is one.
+fn icon_of(view: settings.pages.ViewRef, icons: std.BTreeMap<str, settings.look.IconStyle>) -> (Option<value.Art>, Option<draw.marks.Rgba>) {
+    let (art, ink): (value.Art, Option<draw.marks.Rgba>) = (art_of(dash.kinds.icon(view)), .None)
+    let .Some(style) = icons.get_view(view.kind) else { return (.Some(art), .None) }
+    if style.icon is .Some(own) {
+        match own {
+            .Named(name) => if draw.icons.Icon.from_name(name) is .Some(icon) { art = art_of(icon) }
+            .Image(name) => art = value.Art { handle: "$STORED$name", short: view.kind.clone() }
+        }
+    }
+    if style.colour is .Some(text) {
+        let colour = try settings.look.parse_colour(text)
+        if colour is .Ok(own) { ink = .Some(draw.marks.Rgba.from_colour(own)) }
+    }
+    (.Some(art), ink)
+}
+
+/// Everything of a header that hangs on the widget alone. The countries, the time and the way back come later.
+fn plain_frame(kinds: dash.kinds.Kinds, catalogue: settings.pages.Catalogue, placement: settings.pages.Placement, icons: std.BTreeMap<str, settings.look.IconStyle>) -> widget.core.Frame {
+    let title = catalogue.title(placement)
+    let (icon, icon_ink) = icon_of(placement.view, icons)
+    let measure = kinds.measure_label(placement.view, placement.options)
+    if measure is .None { measure = kinds.header_rows_label(placement.view, placement.options, { _ => .None }, .None) }
+    widget.core.Frame {
+        // A short title stands only for the widget's own one, never for one that somebody gave it.
+        short: if catalogue.named_title(placement) is .None && placement.title is .None { dash.kinds.short_title(title) } else { .None }
+        icon, icon_ink, measure, window: kinds.window_label(placement.view, placement.options, placement.time), views: kinds.switch(placement.view, title), title
+    }
+}
+/// Whether the time in the header is only said: the view can show no other.
+fn has_one_time(catalogue: settings.pages.Catalogue, placement: settings.pages.Placement) -> bool { if catalogue.entry(placement.view) is .Some(entry) { entry.times.len() <= 1 } else { false } }
+
+/// How a flow says that it shows what goes now, and what has gone in all.
+priv const RATE: str = "rate"
+priv const TOTAL: str = "total"
+/// The options as they count for the widget's time. What flows is a rate at an hour and a sum over hours; a chart shows the last months only
+/// while it follows the page. `last`: the last hour of the history.
+fn options_in_time(move given: std.BTreeMap<str, settings.widgets.OptionValue>, time: settings.pages.TimeMode, last: i32) -> std.BTreeMap<str, settings.widgets.OptionValue> {
+    let out = given
+    let (since, until): (Option<i64>, Option<i64>) = match time {
+        .Campaign => (.None, .Some(last.to_i64()))
+        .Range(hours) => (.Some(hours.from.to_i64()), .Some(std.num.min(hours.to, last).to_i64()))
+        .Follow | .Pin(_) => (.None, .None)
+    }
+    let is_sum = until is .Some(_)
+    if is_sum || out.contains(views.shared.PERIOD) {
+        out.insert(views.shared.PERIOD.clone(), .Choice(if is_sum { TOTAL.clone() } else { RATE.clone() }))
+        out.insert(views.shared.SINCE.clone(), .Number(since))
+        out.insert(views.shared.UNTIL.clone(), .Number(until))
+    }
+    let has_window = if out.get_view(views.shared.WINDOW) is .Some(held) && held is .Choice(window) { window != views.shared.WHOLE_TIME } else { false }
+    if has_window && !(time is .Follow) { out.insert(views.shared.WINDOW.clone(), .Choice(views.shared.WHOLE_TIME.clone())) }
+    out
+}
+/// Those among them that the view knows. A saved widget may hold others, of a view it showed before.
+fn known_options(sheet: views.shared.Sheet, given: std.BTreeMap<str, settings.widgets.OptionValue>) -> std.BTreeMap<str, settings.widgets.OptionValue> {
+    let out = std.BTreeMap.new<str, settings.widgets.OptionValue>()
+    for list in [sheet.offers.clone(), sheet.looks()] { for offer in list { if given.get_view(offer.name) is .Some(held) { out.insert(offer.name.clone(), held.to_owned()) } } }
+    out
+}
+
+/// The time that a widget says when it can't ask for anything.
+fn time_of(time: settings.pages.TimeMode) -> widget.core.ShownTime {
+    match time {
+        .Follow => .Live { playing: false }
+        .Campaign => .Campaign
+        .Pin(hour) => .Pinned { hour: .Some(hour) }
+        .Range(hours) => .Range { span: .Some(value.body.Span { first: hours.from, last: hours.to }) }
+    }
+}

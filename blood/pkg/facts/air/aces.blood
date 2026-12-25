@@ -1,0 +1,506 @@
+/// `air.aces`: every ace that the recording lists, with its wing, its aircraft and who killed it.
+///
+/// No single hour tells when an ace was seen first, when it died, or what its killer's country was called then. That is a finding
+/// (`Aces`), and the line takes it along into runs that say they go on. The hour of a load counts as the new run read it.
+namespace facts.air
+
+/// The places of the figures: the first hour in which the ace was seen, and the one in which it was read killed.
+pub const ACE_SINCE: u64 = 0
+pub const ACE_KILLED: u64 = 1
+/// The places of the texts.
+pub const ACE_NAME: u64 = 0
+pub const ACE_CALLSIGN: u64 = 1
+pub const ACE_COUNTRY: u64 = 2
+pub const ACE_COUNTRY_TAG: u64 = 3
+pub const ACE_WING: u64 = 4
+pub const ACE_STATUS: u64 = 5
+pub const ACE_KILLER: u64 = 6
+/// The places of the pictures.
+pub const ACE_PORTRAIT: u64 = 0
+pub const ACE_FLAG: u64 = 1
+pub const ACE_AIRCRAFT_ART: u64 = 2
+/// The place of the list: the designs of the wing's aircraft in the order of its equipment.
+pub const ACE_AIRCRAFT: u64 = 0
+
+const OF_COUNTRY: facts.kit.Field = facts.kit.AIR_ACES.field("country")
+const IN_WING: facts.kit.Field = facts.kit.AIR_ACES.field("assigned_wing")
+const IS_ALIVE: facts.kit.Field = facts.kit.AIR_ACES.field("alive")
+const DEATH: facts.kit.Field = facts.kit.AIR_ACES.field("death")
+const GIVEN_NAME: facts.kit.Field = facts.kit.AIR_ACES.field("name")
+const SURNAME: facts.kit.Field = facts.kit.AIR_ACES.field("surname")
+const CALLSIGN: facts.kit.Field = facts.kit.AIR_ACES.field("callsign")
+const PRESENTATION: facts.kit.Field = facts.kit.AIR_ACES.field("presentation")
+const WING_NAME: facts.kit.Field = facts.kit.AIR_WINGS.field("name")
+const WING_VARIANT: facts.kit.Field = facts.kit.WING_EQUIPMENT.field("variant")
+
+const NO_COUNTRY_LINK: str = "This ace's country is not known at this hour"
+const ACES_UNPLACED: str = "Some aces could not be placed on a country at this hour"
+const NO_WING_ROW: str = "Assigned air wing is not recorded at this hour"
+const NO_WING_NAME: str = "Air wing name is not recorded at this hour"
+const FIRST_READ_KILLED: str = "The ace was first read already killed, so the hour of its death is not recorded"
+const NO_KILLER_NAME: str = "Killer country name is not recorded"
+
+/// What a run saw happen to an ace.
+@derive(Copy, Eq, std.arena.Ordinal)
+pub enum AceSight { Listed, Killed, Alive, Gone }
+impl record.rows.Value for AceSight {
+    fn zero() -> AceSight { .Listed }
+    fn put(x: AceSight, mut out: std.bytes.Bytes) fails { record.Invalid } { out.push_byte(std.arena.Ordinal.index(x).to_u8()) }
+    fn take(bytes: [u8], mut at: u64) -> AceSight fails { record.Invalid } {
+        let code = record.codec.take_byte(bytes, mut at)?
+        if code > 3 { fail record.Invalid { why: "a sight of an ace is of no known kind" } }
+        std.arena.Ordinal.of(code.to_u64())
+    }
+}
+/// `dated`: the reading before saw it alive, so the hour is that of its death. `killer`: what the killer's country was called in this
+/// hour, a place in `Aces.texts`: `t:GER`, `u:` where several tags claim its place, or `r:` and why it is not known.
+@derive(Copy, Eq, record.rows.Value)
+pub struct FoundAce { pub hour: i32, pub ace: u64, pub what: AceSight, pub dated: bool, pub killer: Option<u32> }
+/// The finding: by hour, and in an hour by ace. `read`: the first hour of the run in which the list of aces was whole; an ace that an
+/// earlier run knew and that is not in it is gone.
+@derive(Eq, record.rows.Value)
+pub struct Aces { pub read: Option<i32>, pub sights: Vec<FoundAce>, pub texts: Vec<Vec<u8>> }
+impl facts.sweep.Lasting for Aces {
+    fn memory(found: Aces) -> u64 { facts.sweep.list_bytes(found.sights) + facts.sweep.texts_bytes(found.texts) }
+    fn name() -> str { "aces" }
+    fn version() -> u32 { 1 }
+    fn is_sound(found: Aces, first: i32, through: i32) -> bool {
+        let hours: Vec<i32> = [sight.hour for sight in found.sights]
+        facts.sweep.in_hours(hours, first, through) && found.sights.all({ sight => if sight.killer is .Some(place) { place.to_u64() < found.texts.len() } else { true } })
+    }
+}
+
+/// Goes through a run for `Aces`.
+pub struct AceSweep {
+    found: Aces
+    /// The aces of the last whole list, and whether each was alive.
+    listed: Map<u64, bool>
+    /// Deaths in `found` whose killer's country was not told yet.
+    pending: Vec<u32>
+    is_ready: bool
+}
+pub fn AceSweep.new() -> AceSweep { AceSweep { found: Aces { read: .None, sights: [], texts: [] }, listed: Map.new(), pending: [], is_ready: false } }
+pub fn AceSweep.found(mut sweep: AceSweep) -> Aces { std.mem.replace(mut sweep.found, Aces { read: .None, sights: [], texts: [] }) }
+impl facts.sweep.Sweep for AceSweep {
+    fn reads(sweep: AceSweep) -> Vec<facts.kit.Field> {
+        let _ = sweep.is_ready
+        let fields: Vec<facts.kit.Field> = [IS_ALIVE, DEATH]
+        for field in facts.kit.HOLDING_READS { fields.push(field) }
+        for field in facts.kit.COUNTRY_READS { fields.push(field) }
+        fields
+    }
+    fn hour(mut sweep: AceSweep, mut past: facts.sweep.Past) {
+        let table: view facts.kit.TableAt = past.at(facts.kit.AIR_ACES)
+        if !table.complete() { sweep.is_ready = false; return }
+        let moves: view facts.sweep.Moves = past.moves(facts.kit.AIR_ACES)
+        let anew = past.whole || moves.stood || !sweep.is_ready
+        sweep.is_ready = true
+        if sweep.found.read is .None { sweep.found.read = .Some(past.hour) }
+        let holders = past.moved(facts.kit.TAG_HOLDERS) || past.moves(facts.kit.TAG_HOLDERS).stood
+        if !anew && !holders && !past.moved(facts.kit.AIR_ACES) { return }
+        let rows: Vec<u32> = if anew { table.rows() } else { moves.touched.clone() }
+        let gone: Vec<u64> = []
+        if anew { gone = sweep.unlisted(table) } else { for row in moves.died { gone.push(table.key(row).low) } }
+        sweep.look(past.tables, table, rows, gone)
+        sweep.name_killers(past.tables, table)
+    }
+    fn wake(sweep: AceSweep) -> i32 { let _ = sweep.is_ready; std.i32.MAX }
+    fn remembers(sweep: AceSweep) -> i32 { let _ = sweep.is_ready; std.i32.MAX }
+    fn end(mut sweep: AceSweep, _through: i32) { sweep.pending = [] }
+}
+/// Whether an ace is alive. One of which nothing was recorded counts as alive.
+priv fn lives(table: facts.kit.TableAt, row: u32) -> bool { (table.number(IS_ALIVE, row) ?? 1) != 0 }
+/// Aces that were listed and are not in the table any more.
+priv fn AceSweep.unlisted(sweep: AceSweep, table: facts.kit.TableAt) -> Vec<u64> { [ace for ace in sweep.listed.keys_view() if table.find(0, ace) is .None] }
+/// Notes what is another than in the last whole list. `gone`: aces that are not listed any more.
+priv fn AceSweep.look(mut sweep: AceSweep, tables: facts.kit.Tables, table: facts.kit.TableAt, rows: [u32], gone: [u64]) {
+    let news: Vec<FoundAce> = []
+    for ace in gone { if sweep.listed.remove(ace) is .Some(_) { news.push(FoundAce { hour: tables.hour, ace, what: .Gone, dated: false, killer: .None }) } }
+    for row in rows {
+        let (ace, alive) = (table.key(row).low, lives(table, row))
+        let was = sweep.listed.get_cloned(ace)
+        if was == .Some(alive) { continue }
+        let what: AceSight = if !alive { .Killed } else if was is .None { .Listed } else { .Alive }
+        news.push(FoundAce { hour: tables.hour, ace, what, dated: !alive && was == .Some(true), killer: .None })
+        sweep.listed.insert(ace, alive)
+    }
+    news.sort_by_key { sight => sight.ace }
+    for sight in news {
+        if sight.what == .Killed { sweep.pending.push(sweep.found.sights.len().to_u32()) }
+        sweep.found.sights.push(sight)
+    }
+}
+/// Says for each death what the killer's country is called, in the first hour in which that can be told.
+priv fn AceSweep.name_killers(mut sweep: AceSweep, tables: facts.kit.Tables, table: facts.kit.TableAt) {
+    if sweep.pending.is_empty() || !tables.at(facts.kit.TAG_HOLDERS).complete() { return }
+    let left: Vec<u32> = []
+    let killers: Vec<(u32, u32)> = []
+    for place in sweep.pending {
+        let ace = sweep.found.sights[place.to_u64()].ace
+        // One that lives again or is gone has no killer to be named.
+        if sweep.listed.get_cloned(ace) != .Some(false) { continue }
+        let .Some(row) = table.find(0, ace) else { continue }
+        let country: u32 = if death_in(table, row) is .Ok(.Some(death)) { death.killer_country } else { 0 }
+        if country == 0 { left.push(place) } else { killers.push((place, country)) }
+    }
+    sweep.pending = left
+    if killers.is_empty() { return }
+    let holding = facts.kit.Holding.at(tables)
+    let countries = facts.kit.standing_slots(tables)
+    for (place, country) in killers {
+        let word = std.bytes.of_str(killer_word(tables, holding, countries, country))
+        let at: u64 = if sweep.found.texts.find_index({ held => held == word }) is .Some(known) { known } else { sweep.found.texts.push(word); sweep.found.texts.len() - 1 }
+        sweep.found.sights[place.to_u64()].killer = .Some(at.to_u32())
+    }
+}
+priv fn killer_word(tables: facts.kit.Tables, holding: facts.kit.Holding, countries: [u32], country: u32) -> str {
+    match slot_of_ace(tables, countries, country) {
+        .Err(why) => "r:$why"
+        .Ok(slot) => if holding.holder(slot) is .One { tag, .. } { "t:$tag" } else { "u:" }
+    }
+}
+/// The slot of the country with this number, or why nobody can say which it is.
+priv fn slot_of_ace(tables: facts.kit.Tables, countries: [u32], country: u32) -> Result<u32, str> {
+    if country == 0 { return .Err(NO_COUNTRY_LINK) }
+    let slot = facts.shared.country_slot(tables, country)?
+    if has_slot(countries, slot) { .Ok(slot) } else { .Err(NO_COUNTRY_LINK) }
+}
+priv const DEATH_UNREAD: str = "This ace's death could not be read from the recording"
+priv fn death_in(table: facts.kit.TableAt, row: u32) -> Result<Option<record.tables.domains.air.AceDeath>, str> {
+    let .Some(bytes) = table.bytes(DEATH, row) else { return .Ok(.None) }
+    let at: u64 = 0
+    let read: Result<Option<record.tables.domains.air.AceDeath>, record.Invalid> = try record.rows.Value.take(bytes, mut at)
+    if read is .Ok(death) { .Ok(death) } else { .Err(DEATH_UNREAD) }
+}
+
+/// What is known of an ace: since when, whether it is on the list and alive, and when and by whom it was killed. `killer`: a place among
+/// the words of the entry, or that many further among the texts of the finding.
+@derive(Copy, Eq)
+struct AceState { ace: u64, since: i32, listed: bool, alive: bool, died: Option<i32>, dated: bool, killer: Option<u32> }
+/// What a line brings into a run: its first hour there that counts, and by ace what the runs before knew.
+pub struct AceEntry { from: i32, before: Vec<AceState>, words: Vec<str> }
+pub fn AceEntry.first(from: i32) -> AceEntry { AceEntry { from, before: [], words: [] } }
+/// After hours that nobody recorded everything begins anew: an ace may have died in them and come back.
+pub fn AceEntry.handed_on(entry: AceEntry, over: facts.kit.Handover, found: Aces) -> AceEntry {
+    if !over.joined || (over.seam is .Some(seam) && seam.missed()) { return AceEntry.first(over.from) }
+    let words: Vec<str> = []
+    let places: Map<str, u32> = Map.new()
+    let before = entry.states(found, over.at.hour).all
+    for state in mut before {
+        let .Some(place) = state.killer else { continue }
+        let word = entry.word(found, place)
+        if places.get_cloned(word) is .None {
+            places.insert(word.clone(), words.len().to_u32())
+            words.push(word.clone())
+        }
+        state.killer = places.get_cloned(word)
+    }
+    AceEntry { from: over.from, before, words }
+}
+priv fn AceEntry.word(entry: AceEntry, found: Aces, place: u32) -> str {
+    let own = entry.words.len()
+    if place.to_u64() < own { entry.words[place.to_u64()].clone() } else { std.text.from_utf8_lossy(found.texts[place.to_u64() - own]) }
+}
+/// Every ace that the line ever had, and where each stands in the list.
+struct AceStates { all: Vec<AceState>, places: Map<u64, u32> }
+fn AceEntry.states(entry: AceEntry, found: Aces, hour: i32) -> AceStates {
+    let states = AceStates { all: entry.before.clone(), places: Map.new() }
+    for at in 0..states.all.len() { states.places.insert(states.all[at].ace, at.to_u32()) }
+    let .Some(read) = found.read else { return states }
+    if read > hour { return states }
+    let seen: Vec<bool> = [false for _ in states.all]
+    for sight in found.sights {
+        if sight.hour > hour { break }
+        if sight.hour < entry.from { continue }
+        if !states.places.contains(sight.ace) {
+            states.places.insert(sight.ace, states.all.len().to_u32())
+            states.all.push(AceState { ace: sight.ace, since: sight.hour, listed: false, alive: false, died: .None, dated: false, killer: .None })
+            seen.push(false)
+        }
+        let at = (states.places.get_cloned(sight.ace) ?? 0).to_u64()
+        // Not on the run's first list, so it was gone before it came.
+        if !seen[at] && sight.hour > read { states.all[at].leave() }
+        seen[at] = true
+        states.all[at].see(sight, entry.words.len().to_u32())
+    }
+    for at in 0..states.all.len() { if !seen[at] { states.all[at].leave() } }
+    states
+}
+/// The ace is not listed any more. When it was seen first stays known.
+priv fn AceState.leave(mut state: AceState) { state = AceState { listed: false, alive: false, died: .None, dated: false, killer: .None, ..state } }
+priv fn AceState.see(mut state: AceState, sight: FoundAce, words: u32) {
+    match sight.what {
+        .Gone => state.leave()
+        .Listed | .Alive => { state = AceState { listed: true, alive: true, died: .None, dated: false, killer: .None, ..state } }
+        .Killed => {
+            let killer: Option<u32> = if sight.killer is .Some(place) { .Some(place + words) } else { .None }
+            // A death that an earlier run saw stays what it was.
+            if state.died is .None { state.dated = sight.dated || (state.listed && state.alive); state.died = .Some(sight.hour); state.killer = killer } else if state.killer is .None { state.killer = killer }
+            state.listed = true
+            state.alive = false
+        }
+    }
+}
+
+pub fn aces_reads() -> Vec<facts.kit.Field> { [OF_COUNTRY, IS_ALIVE, facts.kit.COUNTRY_READS[0]] }
+pub fn aces_name_reads() -> Vec<facts.kit.Field> { [OF_COUNTRY, IN_WING, IS_ALIVE, DEATH, GIVEN_NAME, SURNAME, CALLSIGN, PRESENTATION, WING_NAME, WING_VARIANT, facts.kit.COUNTRY_READS[0]] }
+pub fn aces_refused(tables: facts.kit.Tables) -> Option<value.missing.Missing> { refused_behind_countries(tables, facts.kit.AIR_ACES, "Aces are") }
+/// How many ids a row has: the ace, whether it lives, what its killer's country was called, when it died, and the slot of its country.
+priv const ACE_IDS: u64 = 5
+/// The slot of the country that an ace flies for, or nothing where that is not known.
+pub fn ace_country(answer: facts.kit.Answer, row: u64) -> Option<u32> { if answer.ids[row * ACE_IDS + 4] is .Number(slot) { .Some(slot.to_u32()) } else { .None } }
+/// All aces that are listed at the hour, by number. `found`: of the run that the tables stand in.
+///
+///     let answer = facts.air.aces(tables, desk, at, found, entry)
+///     answer.figure(facts.air.ACE_KILLED, row)          // nothing while it lives, not recorded when it was first read killed
+///
+/// In a frame: one pass over `AirAces` and one search in what was found for each ace. Nothing is named.
+pub fn aces(tables: facts.kit.Tables, desk: facts.shared.Desk, at: record.file.RunHour, found: Aces, entry: AceEntry) -> facts.kit.Answer {
+    if aces_refused(tables) is .Some(why) { return facts.kit.Answer.refused(at, [0, 0], why) }
+    let answer = facts.kit.Answer.new(at, [0, 0])
+    let table: view facts.kit.TableAt = tables.at(facts.kit.AIR_ACES)
+    let links: view facts.kit.TableAt = tables.at(facts.kit.COUNTRY_LINKS)
+    let countries = country_slots(desk)
+    let states = entry.states(found, at.hour)
+    let unplaced: u32 = 0
+    for row in table.rows() {
+        let ace = table.key(row).low
+        let country = (table.number(OF_COUNTRY, row) ?? 0).to_u32()
+        let slot: Option<u32> = if country == 0 || !links.complete() { .None } else { facts.kit.slot_of(links, country) }
+        if slot is .Some(own) && !has_slot(countries, own) { slot = .None }
+        if slot is .None { unplaced += 1 }
+        let state: Option<AceState> = if states.places.get_cloned(ace) is .Some(place) { .Some(states.all[place.to_u64()]) } else { .None }
+        let alive = lives(table, row)
+        answer.keys.push(facts.kit.RowKey { high: 0, low: ace })
+        answer.push(ACE_SINCE, if state is .Some(known) { .Known(known.since.to_i64()) } else { facts.kit.Figure.missing("First sighting not recorded") })
+        let death: Option<i32> = if state is .Some(known) { known.died } else { .None }
+        let is_dated = state is .Some(known) && known.dated
+        answer.push(ACE_KILLED, if alive { .Nothing } else if death is .Some(hour) && is_dated { .Known(hour.to_i64()) } else { facts.kit.Figure.missing(FIRST_READ_KILLED) })
+        answer.ids.push(.Number(ace))
+        answer.ids.push(.Number(if alive { 1 } else { 0 }))
+        let killer: facts.kit.NameId = if !alive && state is .Some(known) && known.killer is .Some(place) { answer.word(entry.word(found, place)) } else { .Nothing }
+        answer.ids.push(killer)
+        answer.ids.push(if !alive && death is .Some(hour) { .Number(hour.to_u32().to_u64()) } else { .Nothing })
+        answer.ids.push(if slot is .Some(own) { .Number(own.to_u64()) } else { .Nothing })
+    }
+    answer.population.unplaced = unplaced
+    if unplaced > 0 { answer.population.refused = .Some(value.Reason.of(ACES_UNPLACED)) }
+    answer
+}
+
+/// Seven texts, three pictures and a list for each asked row. In a frame: only for rows whose ids are new to the page; each asks for the
+/// name of its wing, a design for each kind of aircraft in it, and up to 257 sprites for a portrait out of a pool.
+pub fn ace_names(tables: facts.kit.Tables, desk: facts.shared.Desk, answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } {
+    let names = facts.kit.Names.with(7, 3, 0, 1)
+    let table: view facts.kit.TableAt = tables.at(facts.kit.AIR_ACES)
+    let countries = country_slots(desk)
+    let pools: Map<str, i64> = Map.new()
+    for place in rows {
+        let at = place.to_u64() * ACE_IDS
+        let ace: u64 = if answer.ids[at] is .Number(number) { number } else { 0 }
+        let alive = answer.ids[at + 1] is .Number(living) && living == 1
+        let .Some(row) = table.find(0, ace) else { push_unlisted(mut names); continue }
+        names.texts[ACE_NAME].push(.Some(ace_name(table, row)))
+        names.texts[ACE_CALLSIGN].push(match recorded_text(table.bytes(CALLSIGN, row) ?? [], "Ace callsign") {
+            .Ok(.Some(text)) => .Some(shown(text))
+            .Ok(.None) => .None
+            .Err(why) => .Some(value.not_recorded(value.Reason.of(why)))
+        })
+        let tag = push_country(tables, desk, countries, (table.number(OF_COUNTRY, row) ?? 0).to_u32(), answer.at.hour, mut names)
+        names.arts[ACE_PORTRAIT].push(if tag is .Some(of) { portrait(table, row, of, mut pools) } else { .None })
+        let wing = (table.number(IN_WING, row) ?? 0).to_u64()
+        names.texts[ACE_WING].push(.Some(wing_name(tables.at(facts.kit.AIR_WINGS), wing)))
+        push_aircraft(tables, desk, wing, mut names)
+        names.texts[ACE_STATUS].push(.Some(shown(if alive { "Alive" } else { "Killed" })))
+        names.texts[ACE_KILLER].push(if alive { .None } else { killer(tables, desk, countries, table, row, answer, at) })
+    }
+    names
+}
+/// An ace whose row went between its figures and its names.
+priv fn push_unlisted(mut names: facts.kit.Names) {
+    for text in mut names.texts { text.push(.None) }
+    for art in mut names.arts { art.push(.None) }
+    names.lists[ACE_AIRCRAFT].push([])
+}
+/// A text out of the recording or of the app.
+fn shown(text: str) -> value.Value<value.Text> { value.text_or(.Some(text.clone()), value.Reason.of("This text is blank in the recording")) }
+/// A text that is not all there is to say, and why.
+fn shown_in_part(text: str, why: str) -> value.Value<value.Text> {
+    let reason = value.Reason.of(why)
+    if (try value.Text.of(text)) is .Ok(said) { .Part { value: said, reason, bound: .Partial } } else { value.not_recorded(reason) }
+}
+/// The name of an ace as the game writes it, out of its given name and its surname.
+priv fn ace_name(table: facts.kit.TableAt, row: u32) -> value.Value<value.Text> needs { facts.kit.Content } {
+    let first = match recorded_text(table.bytes(GIVEN_NAME, row) ?? [], "Ace given name") {
+        .Ok(text) => text
+        .Err(why) => return value.not_recorded(value.Reason.of(why))
+    }
+    let last = match recorded_text(table.bytes(SURNAME, row) ?? [], "Ace surname") {
+        .Ok(text) => text
+        .Err(why) => return value.not_recorded(value.Reason.of(why))
+    }
+    let (given, family): (str, str) = (first ?? "", last ?? "")
+    if given.is_empty() && family.is_empty() { return value.not_recorded(value.Reason.of("Ace name is not recorded")) }
+    let plain: str = if given.is_empty() { family.clone() } else if family.is_empty() { given.clone() } else { "$given $family" }
+    let fills: Vec<facts.rules.Fill> = [facts.rules.Fill { name: "NAME", with: .Text(given) }, facts.rules.Fill { name: "SUR", with: .Text(family) }]
+    match facts.shared.text_found("ACE_FULL_NAME", fills) {
+        .Ok(.Some(written)) => {
+            let trimmed = game.text.trim(written).to_owned()
+            if (try value.Text.of(trimmed)) is .Ok(name) { .Known(name) } else { shown_in_part(plain, "The game wrote this ace's name as blank text") }
+        }
+        .Ok(.None) => shown_in_part(plain, "The recording's names do not hold how the game writes an ace's name")
+        .Err(why) => shown_in_part(plain, why)
+    }
+}
+/// Puts in the name, the key and the flag of the ace's country. Returns its tag, empty where several claim its place, or nothing where the
+/// country is not known.
+priv fn push_country(tables: facts.kit.Tables, desk: facts.shared.Desk, countries: [u32], country: u32, hour: i32, mut names: facts.kit.Names) -> Option<str> needs { facts.kit.Content } {
+    match slot_of_ace(tables, countries, country) {
+        .Err(why) => {
+            names.texts[ACE_COUNTRY].push(.Some(value.not_recorded(value.Reason.of(why))))
+            names.texts[ACE_COUNTRY_TAG].push(.None)
+            names.arts[ACE_FLAG].push(.None)
+            .None
+        }
+        .Ok(slot) => {
+            facts.shared.name_country(desk, .Some(slot), hour, facts.shared.CountrySpots { name: .Some(ACE_COUNTRY), tag: .None, paint: .None, art: .Some(ACE_FLAG) }, mut names)
+            names.texts[ACE_COUNTRY_TAG].push(.Some(shown(facts.shared.country_key(desk.holding(), slot))))
+            if desk.holding().holder(slot) is .One { tag, .. } { .Some(tag.clone()) } else { .Some("") }
+        }
+    }
+}
+
+priv fn is_sprite(name: str) -> Result<bool, str> needs { facts.kit.Content } { if facts.kit.Content.sprite(name)? is .Some(_) { .Ok(true) } else { .Ok(false) } }
+/// The picture that the game has for this very ace, else the one that it drew out of the pool of a culture, else the one that stands in.
+/// `pools`: how many pictures a pool has, or -1 for one that could not be looked through.
+priv fn portrait(table: facts.kit.TableAt, row: u32, tag: str, mut pools: Map<str, i64>) -> Option<value.Art> needs { facts.kit.Content } {
+    let first = (try std.text.from_utf8_slice(table.bytes(GIVEN_NAME, row) ?? [])).ok()?
+    let last = (try std.text.from_utf8_slice(table.bytes(SURNAME, row) ?? [])).ok()?
+    let own = "GFX_${tag}_ace_${first}_$last"
+    match is_sprite(own) {
+        .Ok(true) => return .Some(facts.shared.sprite(own, tag))
+        .Ok(false) => ()
+        .Err(_) => return .None
+    }
+    let at: u64 = 0
+    let read: Result<Option<record.tables.domains.air.AirAcePresentation>, record.Invalid> = try record.rows.Value.take(table.bytes(PRESENTATION, row)?, mut at)
+    let .Ok(.Some(presentation)) = read else { return .None }
+    let .Some(inputs) = presentation.portrait else { return .None }
+    if inputs.cached is .None {
+        let culture = (try std.text.from_utf8_slice(inputs.culture?)).ok()?
+        let pool = "GFX_${culture}_ace_${if presentation.gender == 0 { "m" } else { "f" }}_"
+        if !pools.contains(pool) { pools.insert(pool.clone(), pool_size(pool)) }
+        let count = pools.get_cloned(pool) ?? 0
+        if count < 0 { return .None }
+        if count > 0 {
+            let place = presentation.pool_index.to_i64() % count
+            return if place < 0 { .None } else { .Some(facts.shared.sprite("$pool$place", tag)) }
+        }
+    }
+    let other = if inputs.cached is .Some(_) { inputs.cached } else { inputs.fallback }
+    let name = (try std.text.from_utf8_slice(other?)).ok()?
+    if is_sprite(name) is .Ok(true) { .Some(facts.shared.sprite(name, tag)) } else { .None }
+}
+/// The pictures of a pool are numbered from 0 on, 256 at most.
+priv fn pool_size(pool: str) -> i64 needs { facts.kit.Content } {
+    for place in 0..256i64 {
+        match is_sprite("$pool$place") {
+            .Ok(true) => ()
+            .Ok(false) => return place
+            .Err(_) => return -1
+        }
+    }
+    256
+}
+
+priv fn wing_name(wings: facts.kit.TableAt, wing: u64) -> value.Value<value.Text> {
+    if wing == 0 { return shown("No Wing") }
+    if !wings.complete() { return value.not_recorded(value.Reason.of(wings.refusal().why)) }
+    let .Some(row) = wings.find(0, wing) else { return value.not_recorded(value.Reason.of(NO_WING_ROW)) }
+    let .Some(bytes) = wings.bytes(WING_NAME, row) else { return value.not_recorded(value.Reason.of(NO_WING_NAME)) }
+    let at: u64 = 0
+    let read: Result<Option<Vec<u8>>, record.Invalid> = try record.rows.Value.take(bytes, mut at)
+    let .Ok(held) = read else { return value.not_recorded(value.Reason.of("This air wing's name could not be read from the recording")) }
+    let .Some(name) = held else { return value.not_recorded(value.Reason.of(NO_WING_NAME)) }
+    match recorded_text(name, "Air wing name") {
+        .Ok(.Some(text)) => shown(text)
+        .Ok(.None) => value.not_recorded(value.Reason.of(NO_WING_NAME))
+        .Err(why) => value.not_recorded(value.Reason.of(why))
+    }
+}
+/// Puts in the designs of a wing in the order of its equipment, and the picture of the first.
+priv fn push_aircraft(tables: facts.kit.Tables, desk: facts.shared.Desk, wing: u64, mut names: facts.kit.Names) needs { facts.kit.Content } {
+    let (equipment, wings): (view facts.kit.TableAt, view facts.kit.TableAt) = (tables.at(facts.kit.WING_EQUIPMENT), tables.at(facts.kit.AIR_WINGS))
+    let why: Option<str> = if wing == 0 { .None } else if !equipment.complete() { .Some(equipment.refusal().why) } else if !wings.complete() { .Some(wings.refusal().why) } else if wings.find(0, wing) is .None { .Some(NO_WING_ROW) } else { .None }
+    let designs: Vec<value.Value<value.Text>> = []
+    let art: Option<value.Art> = .None
+    if why is .Some(reason) { designs.push(value.not_recorded(value.Reason.of(reason))) } else if wing != 0 {
+        // A key is the wing times 2^32 and the place in its equipment.
+        let first = record.file.Key { high: wing >> 32, low: wing << 32 }
+        for row in equipment.between(first, record.file.Key { high: wing >> 32, low: (wing << 32) | 0xffff_ffff }) {
+            if !equipment.holds(row) { continue }
+            let design = desk.designs().design(tables, desk.holding(), (equipment.number(WING_VARIANT, row) ?? 0).to_u64())
+            if designs.is_empty() { art = .Some(design.art.clone()) }
+            designs.push(design.name)
+        }
+    }
+    names.lists[ACE_AIRCRAFT].push(designs)
+    names.arts[ACE_AIRCRAFT_ART].push(art)
+}
+
+/// Who killed the ace: "Hans Muster (Germany)", or one of the two with the reason why the other is not known.
+priv fn killer(tables: facts.kit.Tables, desk: facts.shared.Desk, countries: [u32], table: facts.kit.TableAt, row: u32, answer: facts.kit.Answer, at: u64) -> Option<value.Value<value.Text>> needs { facts.kit.Content } {
+    let read = match death_in(table, row) {
+        .Err(why) => return .Some(value.not_recorded(value.Reason.of(why)))
+        .Ok(death) => death
+    }
+    let .Some(death) = read else { return .None }
+    let ace: Option<Result<str, str>> = if death.killer_ace == 0 { .None } else { .Some(name_on_list(table, death.killer_ace)) }
+    let country: Option<Result<str, str>> = if death.killer_country == 0 { .None } else {
+        let word: str = if answer.ids[at + 2] is .Word(place) { answer.words[place.to_u64()].clone() } else { killer_word(tables, desk.holding(), countries, death.killer_country) }
+        let hour: i32 = if answer.ids[at + 3] is .Number(died) { died.to_u32().to_i32() } else { answer.at.hour }
+        .Some(killer_country(word, hour))
+    }
+    let (one, other) = (ace, country)
+    if one is .None && other is .None { return .None }
+    if one is .None && other is .Some(of) { return .Some(match of { .Ok(name) => shown(name), .Err(why) => value.not_recorded(value.Reason.of(why)) }) }
+    let .Some(by) = one else { return .None }
+    let .Some(of) = other else { return .Some(match by { .Ok(name) => shown(name), .Err(why) => value.not_recorded(value.Reason.of(why)) }) }
+    .Some(match by {
+        .Ok(name) => match of { .Ok(land) => shown("$name ($land)"), .Err(why) => shown_in_part(name, why) }
+        .Err(why) => match of { .Ok(land) => shown_in_part(land, why), .Err(_) => value.not_recorded(value.Reason.of(why)) }
+    })
+}
+priv fn name_on_list(table: facts.kit.TableAt, ace: u64) -> Result<str, str> needs { facts.kit.Content } {
+    if table.find(0, ace) is .Some(row) { let name = ace_name(table, row); if name.measured() is .Some(text) { return .Ok(text.text().to_owned()) } }
+    .Err("Killer ace is not on the roster at this hour")
+}
+/// What the killer's country was called when the ace died.
+priv fn killer_country(word: str, died: i32) -> Result<str, str> needs { facts.kit.Content } {
+    if word.starts_with("r:") { return .Err("${word[2..]}") }
+    if !word.starts_with("t:") { return .Err(NO_KILLER_NAME) }
+    let tag: str = "${word[2..]}"
+    let name = facts.kit.Content.country(tag, .None, died).name.clone()
+    if name.measured() is .Some(text) { .Ok(text.text().to_owned()) } else { .Err(NO_KILLER_NAME) }
+}
+/// `ace#4711`
+pub fn ace_key(key: facts.kit.RowKey) -> str { "ace#${key.low}" }
+
+/// A name out of the recording as the app shows it: trimmed, nothing for an empty one, and refused in words that begin with `what` when
+/// it is no text or holds characters that control something.
+pub fn recorded_text(bytes: [u8], what: str) -> Result<Option<str>, str> {
+    if bytes.is_empty() { return .Ok(.None) }
+    let read = try std.text.from_utf8_slice(bytes)
+    let .Ok(text) = read else { return .Err("$what is not UTF-8") }
+    if holds_controls(bytes) { return .Err("$what contains control characters") }
+    let trimmed = game.text.trim(text)
+    if trimmed.is_empty() { .Ok(.None) } else { .Ok(.Some(trimmed.to_owned())) }
+}
+/// Whether a text holds a character of the kind Cc: below a space, 0x7f, or from 0x80 to 0x9f, which take two bytes.
+priv fn holds_controls(bytes: [u8]) -> bool {
+    for at in 0..bytes.len() {
+        if bytes[at] < 0x20 || bytes[at] == 0x7f { return true }
+        if bytes[at] == 0xc2 && at + 1 < bytes.len() && bytes[at + 1] < 0xa0 { return true }
+    }
+    false
+}

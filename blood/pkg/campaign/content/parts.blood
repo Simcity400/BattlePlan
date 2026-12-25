@@ -1,0 +1,251 @@
+/// The parts of the content as they were read, and who holds them. A part is made once and never changes, so every task holds the same one.
+namespace campaign.content
+
+/// What a question is answered with while the part it needs is still being read. It is never the last word: `Content.surprises` tells of it.
+pub const NOT_YET: str = "The game's content is still being read"
+fn refusal(move why: str) -> content.Refused { content.Refused { why } }
+
+/// Folders whose files belong together, by which one asks what a layer that the game did not prove may have changed.
+@derive(Copy, Eq, std.arena.Ordinal)
+enum Folders {
+    Ideas, IdeaTags, IdeasAndCharacters, Characters, Decisions, Focuses, ContinuousFocuses, Factions, Leaders, Operations, Regions, Terrain, States, Weather, Buildings, Agency, Defines, Modifiers, Sprites
+    Interface, Ideologies, Occupation, Balances, Autonomy, Units, Equipment, UnitTags, WarGoals, Events, OnActions, DivisionNames, Medals, Technologies, ResearchFolders, Doctrines, SpecialProjects, Abilities, ProvinceTerrain
+}
+const FOLDER_GROUPS: u64 = 38
+fn Folders.paths(folders: Folders) -> Vec<str> {
+    match folders {
+        .Ideas => ["common/ideas"]
+        .IdeaTags => ["common/idea_tags"]
+        .IdeasAndCharacters => ["common/ideas", "common/characters"]
+        .Characters => ["common/characters"]
+        .Decisions => ["common/decisions"]
+        .Focuses => ["common/national_focus"]
+        .ContinuousFocuses => ["common/continuous_focus"]
+        .Factions => ["common/factions"]
+        .Leaders => ["common/unit_leader"]
+        .Operations => ["common/operations"]
+        .Regions => ["map/strategicregions"]
+        .Terrain => ["common/terrain"]
+        .States => ["history/states"]
+        .Weather => ["map/weatherpositions.txt", "map/seasons.txt", "common/weather"]
+        .Buildings => ["common/buildings"]
+        .Agency => ["common/intelligence_agency_upgrades"]
+        .Defines => ["common/defines"]
+        .Modifiers => ["common/modifiers"]
+        .Sprites => ["interface", "gfx"]
+        .Interface => ["interface"]
+        .Ideologies => ["common/ideologies"]
+        .Occupation => ["common/occupation_laws"]
+        .Balances => ["common/bop"]
+        .Autonomy => ["common/autonomous_states"]
+        .Units => ["common/units"]
+        .Equipment => ["common/units/equipment"]
+        .UnitTags => ["common/unit_tags"]
+        .WarGoals => ["common/wargoals"]
+        .Events => ["events"]
+        .OnActions => ["common/on_actions"]
+        .DivisionNames => ["common/units/names_divisions"]
+        .Medals => ["common/unit_medals"]
+        .Technologies => ["common/technologies", "common/technology_tags", "interface"]
+        .ResearchFolders => ["common/technology_tags"]
+        .Doctrines => ["common/doctrines"]
+        .SpecialProjects => ["common/special_projects"]
+        .Abilities => ["common/abilities"]
+        .ProvinceTerrain => ["map/definition.csv", "map/default.map", "common/terrain"]
+    }
+}
+
+/// What every part rests on: the words of the game's program, and which layers are withheld. Made when the files are opened.
+struct Grounds {
+    /// Why nothing of the content can be told, in the Rust app's words.
+    refused: Option<str>
+    /// The same for texts.
+    nameless: Option<str>
+    words: content.script.Vocabulary
+    rules: Result<Vec<exe.auxiliary.Rule>, content.Refused>
+    numeric: Result<exe.numeric.Tables, content.Refused>
+    dlcs: Result<std.BTreeSet<str>, str>
+    /// By the number of their folders. None when the game proved every layer, which is nearly always so.
+    catalogues: Vec<content.layers.reach.Catalogue>
+}
+fn Grounds.without(why: str) -> Grounds {
+    let withheld = content.Refused { why: why.clone() }
+    Grounds { refused: .Some(why.clone()), nameless: .Some(why.clone()), words: content.script.Vocabulary.none(), rules: .Err(withheld.clone()), numeric: .Err(withheld), dlcs: .Err(why.clone()), catalogues: [] }
+}
+fn Grounds.catalogue(grounds: Grounds, folders: Folders) -> Option<view content.layers.reach.Catalogue> from { grounds } { if grounds.catalogues.is_empty() { .None } else { .Some(grounds.catalogues[folders.index()]) } }
+
+/// The names that keys of scripts can be, with the buildings and the equipment. A failure stands here as the reader gave it, because
+/// each question puts words of its own before it.
+struct Keys {
+    products: Result<content.names.key_name_products.KeyNameProducts, str>
+    /// The place of each type of aircraft among the sub-units, by its name in small letters.
+    air_orders: Result<std.BTreeMap<str, u32>, str>
+}
+struct Sprites {
+    set: content.graphics.gfx.SpriteSet
+    /// Textures that an unproven layer may have changed, and why nobody can tell.
+    withheld: std.BTreeMap<str, str>
+}
+struct Units {
+    all: content.script.sub_units.SubUnits
+    /// By the name in small letters: the place among all, and among the ships if that can be told.
+    orders: std.BTreeMap<str, u32>
+    ships: Option<std.BTreeMap<str, u32>>
+    /// The place of a group, by its key. Empty when some file could not be read to its end.
+    groups: std.BTreeMap<str, u32>
+}
+struct Politics {
+    ideas: content.politics.ideas.StaticIdeas
+    /// What the ideas say of characters. `.Characters` goes on from here, so that no idea is read twice.
+    advisors: content.names.characters.Characters
+    names: Result<content.politics.names.NameLists, str>
+}
+struct Areas {
+    regions: content.map.regions.StrategicRegions
+    of_province: std.BTreeMap<u32, Result<u32, str>>
+}
+struct Lands {
+    states: content.map.states.States
+    of_province: std.BTreeMap<u32, Result<u32, str>>
+}
+struct Scripts {
+    facts: script.triggers.Facts
+    texts: script.texts.Content
+}
+/// An event that somebody asked for.
+struct HeldEvent { event: Result<content.events.Event, str> }
+
+/// What was read of one part. The large ones lie in a box, because a `match` copies what a case holds.
+enum Piece {
+    /// It can't be read.
+    Refused(str)
+    /// Its answers come from the recording (`Countries`, `Tenures`) or from another part.
+    Elsewhere
+    Texts(Box<content.texts.localisation.Localisation>)
+    Defines(Box<Result<content.defines_values.Defines, str>>)
+    Keys(Box<Keys>)
+    Sprites(Box<Sprites>)
+    Scripts(Box<Scripts>)
+    Pictures(Box<DesignPictures>)
+    SubUnits(Box<Units>)
+    UnitNeeds(Box<content.names.unit_leader.sub_unit_needs.DesignerNeeds>)
+    Ideas(Box<Politics>)
+    IdeaTags(Box<content.politics.ideas.IdeaTags>)
+    Characters(Box<content.names.characters.StaticCharacters>)
+    Events(Box<std.BTreeMap<str, HeldEvent>>)
+    AceEvents(Box<content.events.on_actions.AceEvents>)
+    Decisions(Box<content.politics.decisions.Database>)
+    Focuses(Box<content.focus.StaticFocuses>)
+    Technologies(Box<Technologies>)
+    Doctrines(Box<content.military.doctrines.Database>)
+    SpecialProjects(Box<content.military.special_projects.Catalog>)
+    FactionTemplates(Box<content.politics.faction_templates.Catalog>)
+    FactionGoals(Box<content.politics.faction_goals.Catalog>)
+    FactionUpgrades(Box<content.politics.faction_upgrades.Catalog>)
+    Leaders(Box<content.names.unit_leader.Leaders>)
+    Operations(Box<content.military.intelligence.Intelligence>)
+    AgencyUpgrades(Box<Vec<facts.rules.AgencyBranch>>)
+    Regions(Box<Areas>)
+    Provinces(Box<std.BTreeMap<u32, content.map.ProvinceDefinition>>)
+    ProvinceTerrain(Box<std.BTreeMap<u32, Result<str, str>>>)
+    Terrain(Box<content.script.terrain.TerrainDefinitions>)
+    States(Box<Lands>)
+    Ideologies(Box<content.names.ideologies.Ideologies>)
+    OccupationLaws(Box<std.BTreeMap<str, facts.rules.Admission>>)
+    PowerBalances(Box<content.politics.power_balance.Database>)
+    Autonomy(Box<Vec<str>>)
+    Medals(Box<content.military.unit_medals.Medals>)
+    WarNames(Box<content.texts.wargoals.Names>)
+    DivisionNames(Box<content.texts.division_names.Database>)
+    Abilities(Box<content.units.abilities.AbilitySprites>)
+    Temperature(Box<game.weather.temperature.Content>)
+    Windows(Box<std.BTreeMap<str, Result<content.gui.native.Guis, str>>>)
+    StaticModifiers(Box<std.BTreeMap<(str, str), Result<i64, str>>>)
+}
+/// What a result or a field holds, lent.
+fn lent_ok<T, E>(own: Result<T, E>) -> Option<view T> from { own } { if own is .Ok(value) { .Some(value) } else { .None } }
+fn lent_some<T>(own: Option<T>) -> Option<view T> from { own } { if own is .Some(value) { .Some(value) } else { .None } }
+/// Why the piece does not hold what somebody looks for in it.
+fn Piece.refusal(piece: Piece) -> content.Refused { if piece is .Refused(why) { content.Refused { why: why.clone() } } else { content.Refused { why: NOT_YET.clone() } } }
+
+linear struct HeldPart { part: facts.kit.ContentPart, piece: std.sync.Shared<Piece> }
+fn HeldPart.close(move one: HeldPart) {
+    let HeldPart { piece, .. } = move one
+    piece.release()
+}
+/// The parts that somebody holds, each once.
+linear struct Parts { held: Vec<HeldPart> }
+fn Parts.none() -> Parts { Parts { held: Vec.new_linear() } }
+fn Parts.close(move parts: Parts) {
+    let Parts { held } = move parts
+    for one in move held { one.close() }
+}
+fn Parts.place(parts: Parts, part: facts.kit.ContentPart) -> Option<u64> {
+    for at in 0..parts.held.len() { if parts.held[at].part == part { return .Some(at) } }
+    .None
+}
+fn Parts.holds(parts: Parts, part: facts.kit.ContentPart) -> bool { parts.place(part) is .Some(_) }
+/// Puts a part in, for the one of the same name if there is one.
+fn Parts.put(mut parts: Parts, move one: HeldPart) {
+    match parts.place(one.part) {
+        .Some(at) => {
+            let before = std.mem.replace(mut parts.held[at], move one)
+            before.close()
+        }
+        .None => parts.held.push_linear(move one)
+    }
+}
+fn Parts.share(parts: Parts) -> Parts {
+    let held: Vec<HeldPart> = Vec.new_linear()
+    for one in parts.held { held.push_linear(HeldPart { part: one.part, piece: one.piece.share() }) }
+    Parts { held }
+}
+/// Takes over everything that the other holds.
+fn Parts.take(mut parts: Parts, move news: Parts) {
+    let Parts { held } = move news
+    for one in move held { parts.put(move one) }
+}
+/// Looks into a part. One that is not there is a piece without anything.
+fn Parts.look<R: ?Discard>(parts: Parts, part: facts.kit.ContentPart, f: (Piece) -> R) -> R {
+    match parts.place(part) {
+        .Some(at) => parts.held[at].piece.with { piece => f(piece) }
+        .None => {
+            let nothing: Piece = .Refused(NOT_YET.clone())
+            f(nothing)
+        }
+    }
+}
+
+/// The parts that must be read before this one, because it is read out of them.
+fn stands_on(part: facts.kit.ContentPart) -> Vec<facts.kit.ContentPart> {
+    match part {
+        .Keys => [.Defines]
+        .Leaders => [.Keys, .Terrain]
+        .States => [.Defines, .Provinces, .Keys]
+        .Scripts => [.Defines, .Keys, .States]
+        .Ideas => [.Defines, .Keys]
+        .Characters => [.Ideas, .Keys]
+        .OccupationLaws => [.Keys, .Ideologies]
+        .Pictures => [.Defines, .Keys]
+        .UnitNeeds | .Technologies | .Doctrines | .IdeaTags | .Events | .AceEvents | .Decisions | .Focuses | .ContinuousFocuses | .SpecialProjects | .FactionTemplates | .FactionGoals | .FactionUpgrades => [.Keys]
+        .Operations | .AgencyUpgrades | .PowerBalances | .Autonomy | .Medals | .WarNames | .DivisionNames | .Abilities | .Temperature | .StaticModifiers => [.Keys]
+        .Countries | .CountryNames => [.Texts]
+        .Texts | .Defines | .Sprites | .Holders | .SubUnits | .Regions | .Provinces | .ProvinceTerrain | .Terrain | .Ideologies | .Windows => []
+    }
+}
+/// All parts in the order in which they are asked for most likely, and among those that are read side by side the long ones first.
+const ORDER: [facts.kit.ContentPart; 44] = [
+    .Texts, .Sprites, .Defines, .Keys, .Countries, .CountryNames, .Holders, .SubUnits, .UnitNeeds, .Ideas, .IdeaTags, .Characters, .Provinces, .States, .Regions, .Pictures, .Terrain, .Focuses, .Technologies, .Decisions, .Scripts, .Events
+    .AceEvents, .Leaders, .Medals, .DivisionNames, .Ideologies, .OccupationLaws, .PowerBalances, .Autonomy, .WarNames, .Doctrines, .SpecialProjects, .FactionTemplates, .FactionGoals, .FactionUpgrades, .Operations, .AgencyUpgrades
+    .ContinuousFocuses, .Abilities, .ProvinceTerrain, .Windows, .StaticModifiers, .Temperature
+]
+/// These parts and all that they stand on, in the order in which they are best read.
+fn with_below(parts: [facts.kit.ContentPart]) -> Vec<facts.kit.ContentPart> {
+    let wanted: Vec<facts.kit.ContentPart> = parts.to_vec()
+    let at: u64 = 0
+    while at < wanted.len() {
+        for below in stands_on(wanted[at]) { if !wanted.contains(below) { wanted.push(below) } }
+        at += 1
+    }
+    [part for part in ORDER if wanted.contains(part)]
+}

@@ -1,0 +1,133 @@
+/// `intelligence.coverage`: how much of each other country the intel network of a country covers, and how strong it is there.
+///
+/// A row's key: the owner's slot in `high`, the target's in `low`, or `OWNER_ROW` for the row that says how the owner's other pairs stand.
+/// `intelligence.decryption` has the same keys.
+namespace facts.intelligence
+
+/// Stands for the target in the row of a country itself.
+pub const OWNER_ROW: u64 = 4_294_967_295
+
+const LINKED: facts.kit.Field = facts.kit.COUNTRY_LINKS.field("canonical_slot")
+const COVERED_CONTROLLED_STATES: facts.kit.Field = facts.kit.INTEL_NETWORK_SUMMARIES.field("covered_controlled_states")
+const COVERED_CORE_STATES: facts.kit.Field = facts.kit.INTEL_NETWORK_SUMMARIES.field("covered_core_states")
+const CONTROLLED_SUM: facts.kit.Field = facts.kit.INTEL_NETWORK_SUMMARIES.field("controlled_strength_sum")
+const CORE_SUM: facts.kit.Field = facts.kit.INTEL_NETWORK_SUMMARIES.field("core_strength_sum")
+const STRONGEST_STATE: facts.kit.Field = facts.kit.INTEL_NETWORK_SUMMARIES.field("max_state_strength")
+pub fn coverage_reads() -> Vec<facts.kit.Field> { [facts.kit.TAG_HOLDERS.rows(), LINKED, COVERED_CONTROLLED_STATES, COVERED_CORE_STATES, CONTROLLED_SUM, CORE_SUM, STRONGEST_STATE] }
+
+/// The figures of a row: owner, target, the target's controlled and core states that are covered, the mean strength in each of both in
+/// percent, and the strength in the strongest state.
+pub const COVERAGE_FROM: u64 = 0
+pub const COVERAGE_TO: u64 = 1
+pub const COVERED_CONTROLLED: u64 = 2
+pub const COVERED_CORE: u64 = 3
+pub const STRENGTH_CONTROLLED: u64 = 4
+pub const STRENGTH_CORE: u64 = 5
+pub const STRONGEST: u64 = 6
+const COVERAGE_DECIMALS: [u8; 7] = [0, 0, 0, 0, 5, 5, 5]
+/// What a matrix says of a pair that has no row although the owner has one.
+pub const COVERAGE_NOT_READ: str = "Intel networks were not read for this pair at this hour"
+/// Why the row of a country itself has no figures.
+pub const NO_NETWORK: str = "No intel network at this hour"
+priv const NETWORKS_UNPLACED: str = "Some intel networks could not be placed on a country at this hour"
+priv const BELOW_ZERO: str = "This intel network reading is below zero, so it is not shown"
+priv const NONE_COVERED: str = "The network covers none of these states, so it has no mean strength"
+
+pub fn coverage_refused(tables: facts.kit.Tables) -> Option<value.missing.Missing> {
+    if countries_refused(tables) is .Some(why) { return .Some(why) }
+    match tables.at(facts.kit.INTEL_NETWORK_SUMMARIES).stand {
+        .Complete | .InPart => .None
+        _ => .Some(value.missing.Missing.whole("Intel networks are not known at this hour"))
+    }
+}
+/// Where the rows of a table by two countries stand: the slots of both, and the row. Of two with the same slots the later one counts. Rows of
+/// a country with itself are left out, rows without a place are counted.
+struct Placed { pairs: Vec<(facts.kit.RowKey, u32)>, unplaced: u32 }
+fn placed(tables: facts.kit.Tables, table: facts.kit.TableAt, places: Places, rows: [u32]) -> Placed {
+    let links: view facts.kit.TableAt = tables.at(facts.kit.COUNTRY_LINKS)
+    let slots: Map<u32, Option<u32>> = Map.new()
+    let placed = Placed { pairs: [], unplaced: 0 }
+    for row in rows {
+        let pair = table.key(row).low
+        for id in [(pair >> 32).to_u32(), pair.to_u32()] { if !slots.contains(id) { slots.insert(id, places.resolve(links, id)) } }
+        let from: Option<u32> = slots.get_cloned((pair >> 32).to_u32()) ?? .None
+        let to: Option<u32> = slots.get_cloned(pair.to_u32()) ?? .None
+        if from is .Some(own) && to is .Some(other) {
+            if own != other { placed.pairs.push((facts.kit.RowKey { high: own.to_u64(), low: other.to_u64() }, row)) }
+        } else { placed.unplaced += 1 }
+    }
+    placed.pairs.sort_by { a, b => a.0.cmp(b.0) }
+    let kept: u64 = 0
+    for at in 0..placed.pairs.len() {
+        if at + 1 < placed.pairs.len() && placed.pairs[at + 1].0 == placed.pairs[at].0 { continue }
+        placed.pairs[kept] = placed.pairs[at]
+        kept += 1
+    }
+    placed.pairs.truncate(kept)
+    placed
+}
+/// A frame: one row for each network and each held country; the recorder reads the summaries once a day, so 23 of 24 hours cost nothing
+/// unless a slot changed hands. A summary that was read only in part keeps the networks that were seen (`TableAt.witnessed`).
+pub fn coverage(tables: facts.kit.Tables, at: record.file.RunHour) -> facts.kit.Answer {
+    if coverage_refused(tables) is .Some(why) { return facts.kit.Answer.refused(at, COVERAGE_DECIMALS, why) }
+    let answer = facts.kit.Answer.new(at, COVERAGE_DECIMALS)
+    let table: view facts.kit.TableAt = tables.at(facts.kit.INTEL_NETWORK_SUMMARIES)
+    let places = Places.at(tables.at(facts.kit.TAG_HOLDERS))
+    let witnessed: Vec<u32> = [row for row in table.rows() if table.witnessed(row)]
+    let own = placed(tables, table, places, witnessed)
+    let absent = if table.complete() { answer.say(.NotApplicable, value.Reason.of(NO_NETWORK)) } else { answer.say(.NotRecorded, value.Reason.of(table.refusal().why)) }
+    let next: u64 = 0
+    for slot in places.slots() {
+        while next < own.pairs.len() && own.pairs[next].0.high == slot.to_u64() {
+            push_network(table, own.pairs[next], mut answer)
+            next += 1
+        }
+        answer.keys.push(facts.kit.RowKey { high: slot.to_u64(), low: OWNER_ROW })
+        answer.push(COVERAGE_FROM, .Known(slot.to_i64()))
+        answer.push(COVERAGE_TO, .Nothing)
+        for column in COVERED_CONTROLLED..=STRONGEST { answer.push_said(column, 0, absent) }
+    }
+    note_unplaced(mut answer, own.unplaced, NETWORKS_UNPLACED)
+    answer
+}
+priv fn push_network(table: facts.kit.TableAt, placed: (facts.kit.RowKey, u32), mut answer: facts.kit.Answer) {
+    let (key, row) = placed
+    let (controlled, core) = (table.number(COVERED_CONTROLLED_STATES, row), table.number(COVERED_CORE_STATES, row))
+    answer.keys.push(key)
+    answer.push(COVERAGE_FROM, .Known(key.high.to_i64()))
+    answer.push(COVERAGE_TO, .Known(key.low.to_i64()))
+    answer.push(COVERED_CONTROLLED, not_below_zero(controlled))
+    answer.push(COVERED_CORE, not_below_zero(core))
+    answer.push(STRENGTH_CONTROLLED, mean_strength(table.number(CONTROLLED_SUM, row), controlled))
+    answer.push(STRENGTH_CORE, mean_strength(table.number(CORE_SUM, row), core))
+    answer.push(STRONGEST, not_below_zero(table.number(STRONGEST_STATE, row)))
+}
+priv fn not_below_zero(number: Option<i64>) -> facts.kit.Figure {
+    let .Some(units) = number else { return facts.kit.Figure.missing(COVERAGE_NOT_READ) }
+    if units < 0 { facts.kit.Figure.missing(BELOW_ZERO) } else { .Known(units) }
+}
+fn mean_strength(sum: Option<i64>, states: Option<i64>) -> facts.kit.Figure {
+    let (.Some(all), .Some(count)) = (sum, states) else { return facts.kit.Figure.missing(COVERAGE_NOT_READ) }
+    if all < 0 || count < 0 { return facts.kit.Figure.missing(BELOW_ZERO) }
+    if count == 0 { return .None { remark: .NotApplicable, why: NONE_COVERED.clone() } }
+    not_below_zero(.Some(all.wrapping_add(count / 2) / count))
+}
+/// `3` for the row of a country, `3>7` for a pair.
+pub fn pair_key(key: facts.kit.RowKey) -> str { if key.low == OWNER_ROW { "${key.high}" } else { "${key.high}>${key.low}" } }
+
+pub fn coverage_descriptor() -> facts.all.Descriptor {
+    facts.all.Descriptor {
+        name: "intelligence.coverage", version: 2, choices: "", title: "Intel network coverage"
+        key: "A held country's canonical slot (from) for its coverage row, or from>to for a witnessed directed intel network between distinct held slots"
+        missing: "The hour is refused, naming why, while who holds each tag is not known or IntelNetworkSummaries is not recorded or unavailable; when IntelNetworkSummaries is read only in part (truncated), witnessed networks keep their readings and owner coverage rows mark unlisted pairs not recorded naming why; networks whose owner or target no slot holds are counted as not placed"
+        columns: [
+            facts.all.Column { key: "from", label: "Owner", kind: .Figure, meaning: "The network owner's canonical holder slot, matching the #slot suffix in world.countries" }
+            facts.all.Column { key: "to", label: "Target", kind: .Figure, meaning: "The target country's canonical holder slot on a network pair row; empty on an owner coverage row" }
+            facts.all.Column { key: "covered-controlled", label: "Controlled States", kind: .Figure, meaning: "Controlled states of the target covered by the owner's intel network; on an owner coverage row, not applicable when the summaries were read whole and not recorded naming why when read only in part" }
+            facts.all.Column { key: "covered-core", label: "Core States", kind: .Figure, meaning: "Core states of the target covered by the owner's intel network" }
+            facts.all.Column { key: "strength-controlled", label: "Controlled Strength", kind: .Figure, unit: "%", decimals: 5, meaning: "Mean intel network strength over the target's covered controlled states, in percent: the game's strength sum (a strength of 0 to 100 a state, fixed5) over the covered-state count, rounded half away from zero at five decimals; not applicable when no state is covered, not recorded when the count or sum is" }
+            facts.all.Column { key: "strength-core", label: "Core Strength", kind: .Figure, unit: "%", decimals: 5, meaning: "Mean intel network strength over the target's covered core states, in percent, as controlled strength is" }
+            facts.all.Column { key: "strongest", label: "Strongest State", kind: .Figure, unit: "%", decimals: 5, meaning: "The strongest single state's intel network strength in the target, in percent (the game's 0 to 100, fixed5)" }
+        ]
+    }
+}

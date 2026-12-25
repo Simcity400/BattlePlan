@@ -1,0 +1,476 @@
+/// `wars.territory-transfers`: the states that each country won and lost when peace was made.
+///
+/// The recorder writes three lists about peace and never changes a row of them: conferences, what changed hands around them, and what the game
+/// itself settled. A row that comes later may correct an earlier one, so an hour counts with the rows that were there by then. The finding
+/// holds everything that `game.model.peace.fold` asks for but subjects and governments, which this dataset does not count.
+namespace facts.wars
+
+/// The rows of the three lists as they came, each with the hour in which it was seen first.
+@derive(Eq, record.rows.Value)
+pub struct FoundConference {
+    pub hour: i32
+    pub conference: u64
+    pub listed: i32
+    pub first_observed: i32
+    pub last_observed: i32
+    pub first_finalized: Option<i32>
+    pub first_absent: Option<i32>
+    pub comparison: u8
+    pub compared: Option<i32>
+}
+@derive(Copy, Eq, record.rows.Value)
+pub struct FoundOutcome {
+    pub hour: i32
+    pub after: i32
+    pub ordinal: u32
+    pub observation: u8
+    pub conference: Option<u64>
+    pub before: i32
+    pub change: u8
+    pub group: u32
+    pub state: u32
+    pub from_slot: u32
+    pub from_country: u32
+    pub to_slot: u32
+    pub to_country: u32
+    pub victory_points: Option<i64>
+}
+@derive(Copy, Eq, record.rows.Value)
+pub struct FoundPeaceAction { pub country: u32, pub turn: u32, pub ordinal: u32, pub taker: u32, pub giver: u32, pub form: u8, pub state: Option<i32>, pub country_operand: Option<u32>, pub ship: Option<u64> }
+@derive(Copy, Eq, record.rows.Value)
+pub struct FoundPeaceTransfer { pub state: i32, pub taker: u32, pub automatic: bool }
+@derive(Copy, Eq, record.rows.Value)
+pub struct FoundPeaceSubject { pub overlord: u32, pub subject: u32 }
+@derive(Eq, record.rows.Value)
+pub struct FoundSettlement {
+    pub hour: i32
+    pub sequence: u64
+    pub conference: Option<u64>
+    pub settled: Option<i32>
+    pub winners: Vec<u32>
+    pub losers: Vec<u32>
+    pub actions: Vec<FoundPeaceAction>
+    pub transfers: Vec<FoundPeaceTransfer>
+    pub subjects: Vec<FoundPeaceSubject>
+    pub failure: Option<Vec<u8>>
+    pub omitted: u64
+}
+/// The country with this number in the game stood in this slot from when until when.
+@derive(Copy, Eq, record.rows.Value)
+pub struct FoundLink { pub number: u32, pub slot: u32, pub first: i32, pub last: i32 }
+/// A row that was not recorded whole, by its key. `list`: 0 a conference, 1 an outcome, 2 a settlement.
+@derive(Copy, Eq, record.rows.Value)
+pub struct FoundTorn { pub hour: i32, pub list: u8, pub high: u64, pub low: u64 }
+
+/// What one run tells of peace, by hour, and who stood where in it. `holders`: here one for each tag that a country held its slot under, also
+/// where two overlap. `short`: from this hour on something may be missing. `texts`: the tags.
+@derive(Eq, record.rows.Value)
+pub struct PeaceRows {
+    pub conferences: Vec<FoundConference>
+    pub outcomes: Vec<FoundOutcome>
+    pub settlements: Vec<FoundSettlement>
+    pub torn: Vec<FoundTorn>
+    pub holders: Vec<FoundHolder>
+    pub links: Vec<FoundLink>
+    pub short: Option<i32>
+    pub texts: Vec<Vec<u8>>
+}
+pub fn PeaceRows.nothing() -> PeaceRows { PeaceRows { conferences: [], outcomes: [], settlements: [], torn: [], holders: [], links: [], short: .None, texts: [] } }
+impl facts.sweep.Lasting for PeaceRows {
+    fn name() -> str { "peace-rows" }
+    fn version() -> u32 { 1 }
+    fn is_sound(found: PeaceRows, first: i32, through: i32) -> bool {
+        let (listed, changed, settled, torn): (Vec<i32>, Vec<i32>, Vec<i32>, Vec<i32>) = ([row.hour for row in found.conferences], [row.hour for row in found.outcomes], [row.hour for row in found.settlements], [row.hour for row in found.torn])
+        facts.sweep.in_hours(listed, first, through) && facts.sweep.in_hours(changed, first, through) && facts.sweep.in_hours(settled, first, through) && facts.sweep.in_hours(torn, first, through)
+            && found.torn.all({ row => row.list <= OF_SETTLEMENT }) && is_sound_holders(found.holders, found.texts.len(), first, through)
+            && found.links.all({ link => is_stretch(link.first, link.last, first, through) }) && (found.short ?? first) >= first && (found.short ?? first) <= through
+    }
+    fn memory(found: PeaceRows) -> u64 {
+        let bytes = facts.sweep.list_bytes(found.conferences) + facts.sweep.list_bytes(found.outcomes) + facts.sweep.list_bytes(found.settlements) + facts.sweep.list_bytes(found.torn) + facts.sweep.list_bytes(found.holders) + facts.sweep.list_bytes(found.links) + facts.sweep.texts_bytes(found.texts)
+        for own in found.settlements { bytes += facts.sweep.list_bytes(own.winners) + facts.sweep.list_bytes(own.losers) + facts.sweep.list_bytes(own.actions) + facts.sweep.list_bytes(own.transfers) + facts.sweep.list_bytes(own.subjects) }
+        bytes
+    }
+}
+priv const OF_CONFERENCE: u8 = 0
+priv const OF_OUTCOME: u8 = 1
+priv const OF_SETTLEMENT: u8 = 2
+
+/// `holding`: the rows of holders that are there, with their places in `found.holders`. `linked`: by the country's number the place of its
+/// stretch in `found.links`. `tags`: by the number of a tag how it was spelled first. `seen`: the rows of the three lists that were taken.
+pub struct PeaceSweep { found: PeaceRows, holding: Map<record.file.Key, u64>, linked: Map<u32, u64>, tags: Map<u32, u32>, seen: Set<(u8, record.file.Key)> }
+pub fn PeaceSweep.new() -> PeaceSweep { PeaceSweep { found: PeaceRows.nothing(), holding: Map.new(), linked: Map.new(), tags: Map.new(), seen: Set.new() } }
+pub fn PeaceSweep.found(mut sweep: PeaceSweep) -> PeaceRows { std.mem.replace(mut sweep.found, PeaceRows.nothing()) }
+impl facts.sweep.Sweep for PeaceSweep {
+    fn reads(sweep: PeaceSweep) -> Vec<facts.kit.Field> { let _ = sweep.found.short; peace_columns() }
+    fn hour(mut sweep: PeaceSweep, mut past: facts.sweep.Past) {
+        sweep.follow_holders(past)
+        sweep.follow_links(past)
+        let is_whole = past.at(facts.kit.TAG_HOLDERS).complete() && past.at(facts.kit.PEACE_OUTCOMES).complete() && past.at(facts.kit.PEACE_SETTLEMENTS).complete()
+        if !is_whole && sweep.found.short is .None { sweep.found.short = .Some(past.hour) }
+        for row in sweep.new_rows(past, facts.kit.PEACE_CONFERENCE_SPANS, OF_CONFERENCE) { sweep.take_conference(past.at(facts.kit.PEACE_CONFERENCE_SPANS), row, past.hour) }
+        for row in sweep.new_rows(past, facts.kit.PEACE_OUTCOMES, OF_OUTCOME) { sweep.take_outcome(past.at(facts.kit.PEACE_OUTCOMES), row, past.hour) }
+        for row in sweep.new_rows(past, facts.kit.PEACE_SETTLEMENTS, OF_SETTLEMENT) { sweep.take_settlement(past.at(facts.kit.PEACE_SETTLEMENTS), row, past.hour) }
+    }
+    fn wake(sweep: PeaceSweep) -> i32 { let _ = sweep.found.short; std.i32.MAX }
+    fn remembers(sweep: PeaceSweep) -> i32 { let _ = sweep.found.short; std.i32.MAX }
+    fn end(mut sweep: PeaceSweep, through: i32) { let _ = (sweep.found.short, through) }
+}
+priv fn peace_columns() -> Vec<facts.kit.Field> {
+    let fields: Vec<facts.kit.Field> = [facts.kit.HOLDING_READS[0], facts.kit.HOLDING_READS[1], facts.kit.COUNTRY_READS[0]]
+    take_fields(mut fields, CONFERENCE_FIELDS)
+    take_fields(mut fields, OUTCOME_FIELDS)
+    take_fields(mut fields, SETTLEMENT_FIELDS)
+    fields
+}
+priv fn has_moved_or_stood(past: facts.sweep.Past, table: facts.kit.Table) -> bool { past.whole || past.moved(table) || past.moves(table).stood }
+
+/// Each row of the table of holders is a stretch. While that table cannot be told nobody holds anything.
+priv fn PeaceSweep.follow_holders(mut sweep: PeaceSweep, past: facts.sweep.Past) {
+    if !has_moved_or_stood(past, facts.kit.TAG_HOLDERS) { return }
+    let table: view facts.kit.TableAt = past.at(facts.kit.TAG_HOLDERS)
+    let rows: Vec<u32> = if table.complete() { table.rows() } else { [] }
+    let there: Set<record.file.Key> = Set.new()
+    let spelled: Map<u32, u32> = Map.new()
+    for row in rows {
+        let _ = there.insert(table.key(row))
+        let number = (table.key(row).high >> 32).to_u32()
+        if !spelled.contains(number) && !(table.bytes(facts.kit.HOLDING_READS[0], row) ?? []).is_empty() { spelled.insert(number, row) }
+    }
+    let gone: Vec<record.file.Key> = [key for key in sweep.holding.keys_view() if !there.contains(key)]
+    for key in gone { if sweep.holding.remove(key) is .Some(at) { sweep.found.holders[at].last = past.hour.saturating_sub(1) } }
+    for row in rows {
+        let key = table.key(row)
+        let (number, slot) = ((key.high >> 32).to_u32(), (key.low >> 32).to_u32())
+        if sweep.holding.contains(key) || number == NOBODY || slot == NOBODY { continue }
+        let own: Option<[u8]> = if spelled.get_cloned(number) is .Some(by) { table.bytes(facts.kit.HOLDING_READS[0], by) } else { .None }
+        // One that nobody spells is not there.
+        let .Some(tag) = sweep.tag_place(past.at(facts.kit.TAG_NAMES), number, own ?? []) else { continue }
+        sweep.holding.insert(key, sweep.found.holders.len())
+        sweep.found.holders.push(FoundHolder { slot, country: key.low.to_u32(), tag, first: past.hour, last: facts.kit.STILL })
+    }
+}
+priv fn PeaceSweep.tag_place(mut sweep: PeaceSweep, names: facts.kit.TableAt, number: u32, own: [u8]) -> Option<u32> {
+    if sweep.tags.get_cloned(number) is .Some(place) { return .Some(place) }
+    let bytes: Vec<u8> = own.to_vec()
+    if bytes.is_empty() { if names.find(0, number.to_u64()) is .Some(row) { bytes = (names.bytes(facts.kit.HOLDING_READS[1], row) ?? []).to_vec() } }
+    if bytes.is_empty() { return .None }
+    let place = place_of_bytes(mut sweep.found.texts, bytes)
+    sweep.tags.insert(number, place)
+    .Some(place)
+}
+/// Which slot each country's number stands for. In an hour in which the links are not whole those count that were read.
+priv fn PeaceSweep.follow_links(mut sweep: PeaceSweep, past: facts.sweep.Past) {
+    if !has_moved_or_stood(past, facts.kit.COUNTRY_LINKS) { return }
+    let table: view facts.kit.TableAt = past.at(facts.kit.COUNTRY_LINKS)
+    let now: Map<u32, u32> = Map.new()
+    for row in table.rows() {
+        if !table.witnessed(row) { continue }
+        if table.number(facts.kit.COUNTRY_READS[0], row) is .Some(slot) { now.insert(table.key(row).low.to_u32(), slot.to_u32()) }
+    }
+    let gone: Vec<u32> = [number for number in sweep.linked.keys_view() if now.get_cloned(number) != .Some(sweep.found.links[sweep.linked.get_cloned(number) ?? 0].slot)]
+    for number in gone { if sweep.linked.remove(number) is .Some(at) { sweep.found.links[at].last = past.hour.saturating_sub(1) } }
+    for row in table.rows() {
+        let number = table.key(row).low.to_u32()
+        let .Some(slot) = now.get_cloned(number) else { continue }
+        if sweep.linked.contains(number) { continue }
+        sweep.linked.insert(number, sweep.found.links.len())
+        sweep.found.links.push(FoundLink { number, slot, first: past.hour, last: facts.kit.STILL })
+    }
+}
+
+/// The rows of a list that nobody has taken yet, by key.
+priv fn PeaceSweep.new_rows(mut sweep: PeaceSweep, past: facts.sweep.Past, table: facts.kit.Table, list: u8) -> Vec<u32> {
+    if !has_moved_or_stood(past, table) { return [] }
+    let own: view facts.kit.TableAt = past.at(table)
+    let rows: Vec<u32> = if past.whole || past.moves(table).stood || !own.complete() { own.rows() } else { past.moves(table).touched.clone() }
+    rows.sort_by { a, b => own.key(a).cmp(own.key(b)) }
+    [row for row in rows if own.witnessed(row) && sweep.seen.insert((list, own.key(row)))]
+}
+priv fn PeaceSweep.note_torn(mut sweep: PeaceSweep, key: record.file.Key, list: u8, hour: i32) { sweep.found.torn.push(FoundTorn { hour, list, high: key.high, low: key.low }) }
+priv fn PeaceSweep.take_conference(mut sweep: PeaceSweep, table: facts.kit.TableAt, row: u32, hour: i32) {
+    let key = table.key(row)
+    let needed: Vec<i64> = []
+    for at in [0u64, 1, 2, 3, 6] { if table.number(CONFERENCE_FIELDS[at], row) is .Some(number) { needed.push(number) } }
+    if needed.len() < 5 || ![4u64, 5, 7, 8].all({ at => table.recorded(CONFERENCE_FIELDS[at], row) }) { sweep.note_torn(key, OF_CONFERENCE, hour); return }
+    sweep.found.conferences.push(FoundConference {
+        hour, conference: (key.high << 32) | (key.low >> 32), listed: key.low.to_u32().to_i32(), first_observed: needed[0].to_i32(), last_observed: needed[1].to_i32()
+        first_finalized: hour_in(table, CONFERENCE_FIELDS[4], row), first_absent: hour_in(table, CONFERENCE_FIELDS[5], row), comparison: needed[4].to_u8(), compared: hour_in(table, CONFERENCE_FIELDS[8], row)
+    })
+}
+priv fn hour_in(table: facts.kit.TableAt, field: facts.kit.Field, row: u32) -> Option<i32> { if table.number(field, row) is .Some(hour) { .Some(hour.to_i32()) } else { .None } }
+priv fn PeaceSweep.take_outcome(mut sweep: PeaceSweep, table: facts.kit.TableAt, row: u32, hour: i32) {
+    let key = table.key(row)
+    let needed: Vec<i64> = []
+    for at in [0u64, 2, 3, 4, 5, 6, 7, 8, 9] { if table.number(OUTCOME_FIELDS[at], row) is .Some(number) { needed.push(number) } }
+    if needed.len() < 9 { sweep.note_torn(key, OF_OUTCOME, hour); return }
+    let conference: Option<u64> = if table.number(OUTCOME_FIELDS[1], row) is .Some(number) { .Some(number.to_u64()) } else { .None }
+    sweep.found.outcomes.push(FoundOutcome {
+        hour, after: (key.low >> 32).to_u32().to_i32(), ordinal: key.low.to_u32(), observation: needed[0].to_u8(), conference, before: needed[1].to_i32(), change: needed[2].to_u8(), group: needed[3].to_u32()
+        state: needed[4].to_u32(), from_slot: needed[5].to_u32(), from_country: needed[6].to_u32(), to_slot: needed[7].to_u32(), to_country: needed[8].to_u32(), victory_points: table.number(OUTCOME_FIELDS[10], row)
+    })
+}
+priv fn PeaceSweep.take_settlement(mut sweep: PeaceSweep, table: facts.kit.TableAt, row: u32, hour: i32) {
+    if settlement_in(table, row, hour) is .Some(settled) { sweep.found.settlements.push(settled) } else { sweep.note_torn(table.key(row), OF_SETTLEMENT, hour) }
+}
+/// Every part of a settlement has to be there and readable: one that is not says so and does not count.
+priv fn settlement_in(table: facts.kit.TableAt, row: u32, hour: i32) -> Option<FoundSettlement> {
+    for field in SETTLEMENT_FIELDS { if !table.recorded(field, row) { return .None } }
+    let winners = numbers_of(table.bytes(SETTLEMENT_FIELDS[2], row) ?? [])?
+    let losers = numbers_of(table.bytes(SETTLEMENT_FIELDS[3], row) ?? [])?
+    let actions = list_in<record.tables.domains.wars.SettledPeaceAction>(table.bytes(SETTLEMENT_FIELDS[4], row))?
+    let transfers = list_in<record.tables.domains.wars.SettledPeaceTransfer>(table.bytes(SETTLEMENT_FIELDS[5], row))?
+    let subjects = list_in<record.tables.domains.wars.SettledPeaceSubject>(table.bytes(SETTLEMENT_FIELDS[8], row))?
+    let failure: Option<Vec<u8>> = .None
+    if table.bytes(SETTLEMENT_FIELDS[6], row) is .Some(bytes) {
+        let at: u64 = 0
+        let read: Result<Option<Vec<u8>>, record.Invalid> = try record.rows.Value.take(bytes, mut at)
+        let .Ok(why) = read else { return .None }
+        failure = why
+    }
+    let conference: Option<u64> = if table.number(SETTLEMENT_FIELDS[0], row) is .Some(number) { .Some(number.to_u64()) } else { .None }
+    .Some(FoundSettlement {
+        hour, sequence: table.key(row).low, conference, settled: hour_in(table, SETTLEMENT_FIELDS[1], row), winners, losers
+        actions: [FoundPeaceAction { country: one.country, turn: one.turn, ordinal: one.ordinal, taker: one.taker, giver: one.giver, form: one.form, state: one.state, country_operand: one.country_operand, ship: one.ship } for one in actions]
+        transfers: [FoundPeaceTransfer { state: one.state, taker: one.taker, automatic: one.automatic } for one in transfers]
+        subjects: [FoundPeaceSubject { overlord: one.overlord, subject: one.subject } for one in subjects]
+        failure, omitted: table.number(SETTLEMENT_FIELDS[7], row)?.to_u64()
+    })
+}
+/// A list as the recorder writes one of records, empty where it wrote none, or nothing when it cannot be read.
+priv fn list_in<T: record.rows.Value>(bytes: Option<[u8]>) -> Option<Vec<T>> {
+    let .Some(own) = bytes else { return .Some([]) }
+    let at: u64 = 0
+    let read: Result<Vec<T>, record.Invalid> = try record.rows.Value.take(own, mut at)
+    match move read { .Ok(list) => .Some(move list), .Err(_) => .None }
+}
+
+/// Who stood where, for the hours of a line, as peace deals ask for it.
+struct PeaceJoins { holders: Vec<FoundHolder>, tags: Vec<str>, links: Vec<FoundLink>, by_slot: Map<u32, Vec<u32>>, by_number: Map<u32, Vec<u32>> }
+priv fn PeaceJoins.of(rows: PeaceRows) -> PeaceJoins {
+    let joins = PeaceJoins { holders: rows.holders.clone(), tags: [std.text.from_utf8_lossy(tag) for tag in rows.texts], links: rows.links.clone(), by_slot: Map.new(), by_number: Map.new() }
+    for at in 0..rows.holders.len() { joins.by_slot.push_entry(rows.holders[at].slot, at.to_u32()) }
+    for at in 0..rows.links.len() { joins.by_number.push_entry(rows.links[at].number, at.to_u32()) }
+    joins
+}
+/// The least tag under which somebody held a slot at an hour, and who that was. `country`: only this one.
+priv fn PeaceJoins.holder_at(joins: PeaceJoins, slot: u32, country: Option<u32>, hour: i32) -> Option<(u32, u32)> {
+    let best: Option<(u32, u32)> = .None
+    let .Some(places) = joins.by_slot.get_view(slot) else { return .None }
+    for place in places.view_of() {
+        let held = joins.holders[place.to_u64()]
+        if held.first > hour || held.last < hour || (country is .Some(_) && country != .Some(held.country)) { continue }
+        if best is .Some((_, tag)) && !(joins.tags[held.tag.to_u64()].cmp(joins.tags[tag.to_u64()]) is .Less) { continue }
+        best = .Some((held.country, held.tag))
+    }
+    best
+}
+impl game.model.peace.Joins for PeaceJoins {
+    fn tag_at(joins: PeaceJoins, identity: (u32, u32), hour: i32) -> Option<str> {
+        let held = joins.holder_at(identity.0, .Some(identity.1), hour)?
+        .Some(joins.tags[held.1.to_u64()].clone())
+    }
+    fn raw_at(joins: PeaceJoins, raw: u32, hour: i32) -> Option<game.model.peace.RawCountry> {
+        let slot: Option<u32> = .None
+        let .Some(places) = joins.by_number.get_view(raw) else { return .None }
+        for place in places.view_of() {
+            let link = joins.links[place.to_u64()]
+            if link.first <= hour && hour <= link.last { slot = .Some(link.slot) }
+        }
+        let own = slot?
+        let held = joins.holder_at(own, .None, hour)?
+        .Some(game.model.peace.RawCountry { identity: (own, held.0), tag: joins.tags[held.1.to_u64()].clone() })
+    }
+    fn subject_at(joins: PeaceJoins, _overlord: (u32, u32), _subject: (u32, u32), _hour: i32) -> Option<game.model.peace.Subjection> { let _ = joins.links.len(); .None }
+    fn government_at(joins: PeaceJoins, _country: (u32, u32), _hour: i32) -> Option<game.model.peace.PeaceGovernment> { let _ = joins.links.len(); .None }
+}
+
+/// What every country had won and lost by the rows that were there from an hour on, and what could not be told.
+priv struct PeaceState { hour: i32, tallies: Vec<game.model.peace.Tally>, warnings: Vec<game.model.peace.PeaceWarning> }
+/// What the line knows of peace up to the end of a run: for each hour in which a row came, what every country had won and lost by the rows
+/// that were there. Rows come some dozen times in a campaign, so this is worked out once for each run of a line. `rows`: everything the line
+/// has seen, of earlier runs up to the hours in which it left them. `short_from`: from which hour on something may be missing.
+pub struct TransfersEntry { rows: PeaceRows, short_from: i32, states: Vec<PeaceState> }
+/// `found`: what was found in the run that the line comes to.
+pub fn TransfersEntry.first(from: i32, found: Option<view PeaceRows>) -> TransfersEntry { transfers_of(PeaceRows.nothing(), std.i32.MAX, from, found) }
+/// `next`: of the run that the line comes to. After hours that nobody recorded everything is a lower bound.
+pub fn TransfersEntry.handed_on(entry: TransfersEntry, over: facts.kit.Handover, next: Option<view PeaceRows>) -> TransfersEntry {
+    let left = hour_left(over)
+    let is_short = entry.short_from <= left || has_gap(over)
+    transfers_of(entry.rows.up_to(left), if is_short { std.i32.MIN } else { std.i32.MAX }, over.from, next)
+}
+/// Everything that was there by an hour. Who still stood in it stood until then.
+priv fn PeaceRows.up_to(rows: PeaceRows, hour: i32) -> PeaceRows {
+    let left = PeaceRows.nothing()
+    left.conferences = [row.clone() for row in rows.conferences if row.hour <= hour]
+    left.outcomes = [row for row in rows.outcomes if row.hour <= hour]
+    left.settlements = [row.clone() for row in rows.settlements if row.hour <= hour]
+    left.torn = [row for row in rows.torn if row.hour <= hour]
+    left.holders = [FoundHolder { last: std.num.min(held.last, hour), ..held } for held in rows.holders if held.first <= hour]
+    left.links = [FoundLink { last: std.num.min(link.last, hour), ..link } for link in rows.links if link.first <= hour]
+    left.texts = rows.texts.clone()
+    left
+}
+/// Adds the rows of a run that counts from hour `from` on. A row that an earlier run had is the same one.
+priv fn PeaceRows.go_on_with(mut rows: PeaceRows, from: i32, found: PeaceRows) {
+    let listed: Set<(u64, i32)> = Set.new()
+    for row in rows.conferences { let _ = listed.insert((row.conference, row.listed)) }
+    for row in found.conferences { if listed.insert((row.conference, row.listed)) { rows.conferences.push(FoundConference { hour: std.num.max(row.hour, from), ..row.clone() }) } }
+    let changed: Set<(i32, u32)> = Set.new()
+    for row in rows.outcomes { let _ = changed.insert((row.after, row.ordinal)) }
+    for row in found.outcomes { if changed.insert((row.after, row.ordinal)) { rows.outcomes.push(FoundOutcome { hour: std.num.max(row.hour, from), ..row }) } }
+    let settled: Set<u64> = Set.new()
+    for row in rows.settlements { let _ = settled.insert(row.sequence) }
+    for row in found.settlements { if settled.insert(row.sequence) { rows.settlements.push(FoundSettlement { hour: std.num.max(row.hour, from), ..row.clone() }) } }
+    let torn: Set<(u8, u64, u64)> = Set.new()
+    for row in rows.torn { let _ = torn.insert((row.list, row.high, row.low)) }
+    for row in found.torn { if torn.insert((row.list, row.high, row.low)) { rows.torn.push(FoundTorn { hour: std.num.max(row.hour, from), ..row }) } }
+    let texts: Vec<u32> = [place_of_bytes(mut rows.texts, text) for text in found.texts]
+    for held in found.holders { if held.last >= from { rows.holders.push(FoundHolder { tag: texts[held.tag.to_u64()], first: std.num.max(held.first, from), ..held }) } }
+    for link in found.links { if link.last >= from { rows.links.push(FoundLink { first: std.num.max(link.first, from), ..link }) } }
+}
+priv fn transfers_of(move before: PeaceRows, short_before: i32, from: i32, found: Option<view PeaceRows>) -> TransfersEntry {
+    let rows = move before
+    let short_from = short_before
+    // What earlier runs had is there from the first hour on.
+    let hours: Vec<i32> = [std.i32.MIN]
+    if found is .Some(own) {
+        rows.go_on_with(from, own)
+        if own.short is .Some(hour) { short_from = std.num.min(short_from, hour) }
+        for row in rows.conferences { if row.hour >= from { hours.push(row.hour) } }
+        for row in rows.outcomes { if row.hour >= from { hours.push(row.hour) } }
+        for row in rows.settlements { if row.hour >= from { hours.push(row.hour) } }
+    }
+    hours.sort()
+    hours.dedup()
+    let joins = PeaceJoins.of(rows)
+    let states: Vec<PeaceState> = []
+    for at in 0..hours.len() { states.push(state_at(rows, joins, hours[at], if at == 0 { from.saturating_sub(1) } else { hours[at] })) }
+    TransfersEntry { rows, short_from, states }
+}
+/// `through`: the rows that came by this hour count.
+priv fn state_at(rows: PeaceRows, joins: PeaceJoins, hour: i32, through: i32) -> PeaceState {
+    let conferences: Vec<game.model.peace.ConferenceSpan> = [game.model.peace.ConferenceSpan {
+        conference: row.conference, hour: row.listed, first_observed_hour: row.first_observed, last_observed_hour: row.last_observed, first_finalized_hour: row.first_finalized
+        first_absent_hour: row.first_absent, comparison: row.comparison, compared_hour: row.compared
+    } for row in rows.conferences if row.hour <= through]
+    let outcomes: Vec<game.model.peace.Outcome> = [game.model.peace.Outcome {
+        after: row.after, ordinal: row.ordinal, observation: row.observation, conference: row.conference, before: row.before, change: row.change, group: row.group, state: row.state
+        from: (row.from_slot, row.from_country), to: (row.to_slot, row.to_country), victory_points: row.victory_points
+    } for row in rows.outcomes if row.hour <= through]
+    let settled: Vec<game.model.peace.Settlement> = [settlement_of(row) for row in rows.settlements if row.hour <= through]
+    let folded = game.model.peace.fold(game.model.peace.listings(conferences), outcomes, settled, joins)
+    let tallies = game.model.peace.tallies(folded.deals, game.model.peace.moves(folded.deals))
+    // Of the countries that stood in one slot the first to win or lose something comes first.
+    tallies.sort_by { a, b => a.identity.0.cmp(b.identity.0).then(first_step(a).cmp(first_step(b))).then(first_tag(a).cmp(first_tag(b))).then(a.identity.1.cmp(b.identity.1)) }
+    PeaceState { hour, tallies, warnings: folded.warnings.clone() }
+}
+priv fn first_step(tally: game.model.peace.Tally) -> i32 { if tally.steps.is_empty() { std.i32.MAX } else { tally.steps[0].hour } }
+priv fn first_tag(tally: game.model.peace.Tally) -> str { if tally.names.is_empty() { "" } else { tally.names[0].0.clone() } }
+priv fn settlement_of(row: FoundSettlement) -> game.model.peace.Settlement {
+    game.model.peace.Settlement {
+        publication_hour: row.hour, sequence: row.sequence, conference: row.conference, hour: row.settled, winners: row.winners.clone(), losers: row.losers.clone()
+        actions: [game.model.peace.SettledAction { country: one.country, turn: one.turn, ordinal: one.ordinal, taker: one.taker, giver: one.giver, form: one.form, state: one.state, country_operand: one.country_operand, ship: one.ship } for one in row.actions]
+        transfers: [game.model.peace.SettledTransfer { state: one.state, taker: one.taker, automatic: one.automatic } for one in row.transfers]
+        subjects: [game.model.peace.SettledSubject { overlord: one.overlord, subject: one.subject } for one in row.subjects]
+        failure: row.failure.clone(), omitted: row.omitted
+    }
+}
+
+/// What a line reads at an hour: nothing but the names of countries rests on a table, and the finding holds the rest.
+pub fn territory_transfers_reads() -> Vec<facts.kit.Field> { [facts.kit.HOLDING_READS[0]] }
+/// The places of the figures; the texts are the name and the tag.
+pub const TRANSFERS_READ_HOUR: u64 = 0
+pub const TRANSFERS_GAINED: u64 = 1
+pub const TRANSFERS_LOST: u64 = 2
+pub const TRANSFERS_NET: u64 = 3
+pub const TRANSFERS_VICTORY_POINTS: u64 = 4
+priv const PEACE_IN_PART: str = "Peace deals or ownership were not recorded for part of the campaign before this date, so only the transfers seen are counted"
+priv const POINTS_NOT_RECORDED: str = "Victory points of a transferred state are not recorded by this date"
+/// The ids of a row: the slot, the tag, how many countries before it had the same tag in the slot, and the hour of which its name is.
+priv const TRANSFER_IDS: u64 = 4
+
+/// The hours around one, narrowed by those in which something changes.
+priv fn narrow(mut held: record.hour.Held, hour: i32, edge: i32) { if edge <= hour { held.from = std.num.max(held.from, edge) } else { held.until = std.num.min(held.until, edge) } }
+
+/// A row for each country that won or lost a state by this hour: `key.high` its slot, `key.low` its number among those of the slot. In a
+/// frame: a search by halves for the hour and then for each country; the answer holds until the next row about peace.
+pub fn territory_transfers(at: record.file.RunHour, entry: TransfersEntry) -> facts.kit.Answer {
+    let answer = facts.kit.Answer.new(at, [0, 0, 0, 0, 0])
+    let hour = at.hour
+    let next = entry.states.view_of().partition_point({ state => state.hour <= hour })
+    let state: view PeaceState = entry.states[next - 1]
+    let held = record.hour.Held.EVER
+    narrow(mut held, hour, state.hour)
+    if next < entry.states.len() { narrow(mut held, hour, entry.states[next].hour) }
+    narrow(mut held, hour, entry.short_from)
+    let is_short = entry.short_from <= hour
+    let in_slot: Map<u32, u64> = Map.new()
+    let alike: Map<(u32, str), u64> = Map.new()
+    for tally in state.tallies {
+        for step in tally.steps { narrow(mut held, hour, step.hour) }
+        for read in tally.reads { narrow(mut held, hour, read.hour) }
+        let .Some(counted) = tally.at(hour) else { continue }
+        let slot = counted.identity.0
+        let ordinal = in_slot.get_cloned(slot) ?? 0
+        in_slot.insert(slot, ordinal + 1)
+        let same = alike.get_cloned((slot, counted.tag.clone())) ?? 0
+        alike.insert((slot, counted.tag.clone()), same + 1)
+        answer.keys.push(facts.kit.RowKey { high: slot.to_u64(), low: ordinal })
+        answer.ids.push(.Number(slot.to_u64()))
+        let tag = answer.word(counted.tag)
+        answer.ids.push(tag)
+        answer.ids.push(.Number(same))
+        answer.ids.push(.Number(std.num.min(counted.hour, hour).to_u32().to_u64()))
+        answer.push(TRANSFERS_READ_HOUR, .Known(counted.hour.to_i64()))
+        if is_short {
+            answer.push(TRANSFERS_GAINED, .Incomplete { units: counted.gained.to_i64(), remark: .AtLeast, why: PEACE_IN_PART })
+            answer.push(TRANSFERS_LOST, .Incomplete { units: counted.lost.to_i64(), remark: .AtLeast, why: PEACE_IN_PART })
+            answer.push(TRANSFERS_NET, facts.kit.Figure.missing(PEACE_IN_PART))
+            answer.push(TRANSFERS_VICTORY_POINTS, facts.kit.Figure.missing(PEACE_IN_PART))
+        } else {
+            answer.push(TRANSFERS_GAINED, .Known(counted.gained.to_i64()))
+            answer.push(TRANSFERS_LOST, .Known(counted.lost.to_i64()))
+            answer.push(TRANSFERS_NET, .Known(counted.net))
+            answer.push(TRANSFERS_VICTORY_POINTS, if counted.net_victory_points is .Some(points) { facts.kit.Figure.of(points) } else { facts.kit.Figure.missing(POINTS_NOT_RECORDED) })
+        }
+    }
+    let warnings: Vec<str> = []
+    for torn in entry.rows.torn {
+        narrow(mut held, hour, torn.hour)
+        if torn.hour <= hour { say_once(mut warnings, torn_warning(torn)) }
+    }
+    for warning in state.warnings {
+        if warning.hour is .Some(when) {
+            narrow(mut held, hour, when)
+            if when > hour { continue }
+        }
+        say_once(mut warnings, warning.text)
+    }
+    if is_short { answer.population.refused = .Some(value.Reason.of(PEACE_IN_PART)) } else if !warnings.is_empty() { answer.population.refused = .Some(value.Reason.of(std.text.join(warnings, " "))) }
+    answer.held = held
+    answer
+}
+priv fn say_once(mut warnings: Vec<str>, text: str) { if !warnings.contains(text) { warnings.push(text.clone()) } }
+priv fn torn_warning(torn: FoundTorn) -> str {
+    match torn.list {
+        OF_CONFERENCE => "A peace conference's span at hour ${torn.hour} is not recorded in full; it is not shown."
+        OF_OUTCOME => "A peace outcome at hour ${torn.hour} is not recorded in full; it is not shown."
+        _ => "A peace settlement at hour ${torn.hour} is not recorded in full; it is not shown."
+    }
+}
+/// A country is called as in the hour of its last transfer.
+pub fn territory_transfer_names(answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } {
+    let names = facts.kit.Names.with(2, 1, 1, 0)
+    for row in rows {
+        let at = row.to_u64() * TRANSFER_IDS
+        put_noted(number_id(answer, at).to_u32(), word_id(answer, at + 1), false, number_id(answer, at + 3).to_u32().to_i32(), facts.shared.CountrySpots.FIRST, mut names)
+    }
+    names
+}
+/// `GER#1`, `GER#1.2` for the second country under that tag in that slot.
+pub fn territory_transfer_key(answer: facts.kit.Answer, row: u64) -> str {
+    let at = row * TRANSFER_IDS
+    let same = number_id(answer, at + 2)
+    let key = "${word_id(answer, at + 1)}#${number_id(answer, at)}"
+    if same == 0 { key } else { "$key.${same + 1}" }
+}

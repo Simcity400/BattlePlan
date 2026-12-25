@@ -1,0 +1,94 @@
+/// Some effects of a prototype's reward in a few words of ours, with numbers as the game writes them.
+namespace script.effects
+
+/// Whether an option of a prototype's reward does nothing but say something.
+fn changes_nothing(output: content.military.special_projects.output.Output) -> bool {
+    output.sub_unit_bonus.is_empty() && output.equipment_bonus.is_empty() && output.enable_subunits.is_empty() && output.enable_equipments.is_empty() && output.enable_equipment_modules.is_empty()
+        && shows_only(output.country_effects, false) && shows_only(output.scientist_effects, false) && shows_only(output.facility_state_effects, false)
+}
+priv fn shows_only(items: [content.parser.Item], branch: bool) -> bool {
+    for item in items {
+        if item.keyword_is("custom_effect_tooltip") || item.keyword_is("effect_tooltip") || branch && item.keyword_is("limit") { continue }
+        if !item.keyword_is("if") && !item.keyword_is("else_if") && !item.keyword_is("else") { return false }
+        if !shows_only(children(item, []), true) { return false }
+    }
+    true
+}
+
+/// The effect in short words. Nothing: it is told as everywhere else.
+fn Telling.concise_leaf(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes) -> Option<Result<str, content.Refused>> {
+    let .Some(held) = w.concise else { return .None }
+    let own: (u32, u32) = (held.0, held.1)
+    let .Some(keyword) = item.keyword() else { return .None }
+    let word = lossy(content.parser.lower(keyword))
+    let told: Result<str, content.Refused> = match word {
+        "add_tech_bonus" => try telling.concise_research(mut w, item, scopes)
+        "add_project_progress_ratio" => try telling.concise_progress(mut w, item, scopes, own)
+        "add_breakthrough_progress" => try telling.concise_breakthrough(mut w, item, scopes, true)
+        "add_breakthrough_points" => try telling.concise_breakthrough(mut w, item, scopes, false)
+        "add_scientist_xp" => try telling.concise_lesson(mut w, item, scopes)
+        "army_experience" => try telling.concise_number(mut w, item, scopes, "Army experience", "EFFECT_ADD_ARMY_EXPERIENCE")
+        "navy_experience" => try telling.concise_number(mut w, item, scopes, "Navy experience", "EFFECT_ADD_NAVY_EXPERIENCE")
+        "air_experience" => try telling.concise_number(mut w, item, scopes, "Air experience", "EFFECT_ADD_AIR_EXPERIENCE")
+        "add_political_power" => try telling.concise_number(mut w, item, scopes, "Political power", "POLITICS_ADD_POLITICAL_POWER")
+        "add_stability" => try telling.concise_number(mut w, item, scopes, "Stability", "EFFECT_ADD_STABILITY")
+        "add_war_support" => try telling.concise_number(mut w, item, scopes, "War support", "EFFECT_ADD_WAR_SUPPORT")
+        _ => return .None
+    }
+    .Some(told)
+}
+
+/// A number as the game's text for the key writes its argument. `signed`: with a plus before it.
+priv fn Telling.game_number(telling: Telling, key: str, name: str, value: content.texts.localisation.Argument, signed: bool) -> str fails { content.Refused } {
+    let .Some(template) = telling.texts.localisation.get(key) else { fail refused("localisation key $key is not defined") }
+    let .Some(format) = content.texts.localisation.argument_format(template, name) else { fail refused("localisation $key shows no $name") }
+    let shown = if signed && !format.contains("=") { "=$format" } else { format.to_owned() }
+    content.texts.localisation.format_argument(value, shown) catch { cause => fail refused("localisation $key $name: ${cause_word(cause)}") }
+}
+priv fn cause_word(cause: content.texts.localisation.Cause) -> str {
+    match cause {
+        .CutInsideCharacter => "CutInsideCharacter"
+        .NotText => "NotText"
+        .Float32Precision { precision } => "Float32Precision { precision: $precision }"
+        .Withheld(why) => "Withheld(${game.text.quoted(why)})"
+    }
+}
+priv fn Telling.concise_research(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
+    let own = telling.research_facts(mut w, item, scopes)?
+    if own.ahead == 0 && own.bonus == 0 { return "" }
+    let key = if own.ahead == 0 { "EFFECT_ADD_TECH_BONUS_BONUS_ONLY" } else if own.bonus == 0 { "EFFECT_ADD_TECH_BONUS_AHEAD_ONLY" } else { "EFFECT_ADD_TECH_BONUS" }
+    let text = ""
+    if own.bonus != 0 { text.push("Research bonus ${telling.game_number(key, "BONUS", .Fixed5(own.bonus), true)?}") }
+    if own.ahead != 0 {
+        let years = telling.game_number(key, "AHEAD", .Fixed5(own.ahead), false)?
+        text.push("${if text.is_empty() { "Ahead-of-time" } else { " and ahead-of-time" }} penalty reduced by $years years")
+    }
+    if !own.list.is_empty() { text.push(" for ${own.list}") }
+    text.push(if own.uses == 1 { " (1 use)\n" } else { " (${own.uses} uses)\n" })
+    text
+}
+/// `own`: the project whose reward it is.
+priv fn Telling.concise_progress(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes, own: (u32, u32)) -> str fails { content.Refused } {
+    let (amount, owner, id) = telling.progress_facts(mut w, item, scopes)?
+    let shown = telling.game_number("EFFECT_ADD_SPECIAL_PROJECT_PROGRESS", "PROGRESS", .Fixed5(amount), true)?
+    if owner == own.0 && id == own.1 { return "Project progress $shown\n" }
+    "${telling.project_name(mut w, owner, id)?} progress $shown\n"
+}
+priv fn Telling.concise_breakthrough(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes, progress: bool) -> str fails { content.Refused } {
+    let .Some((names, amount)) = telling.breakthrough_facts(mut w, item, scopes, progress)? else { return "" }
+    let text = ""
+    for name in names {
+        let shown = telling.game_number(if progress { "ADD_BREAKTHROUGH_PROGRESS_EFFECT_SPECIALIZATION" } else { "ADD_BREAKTHROUGH_POINTS_EFFECT_SPECIALIZATION" }, "AMOUNT", amount, true)?
+        text.push("$name ${if progress { "breakthrough" } else { "breakthrough points" }} $shown\n")
+    }
+    text
+}
+priv fn Telling.concise_lesson(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
+    let .Some(own) = telling.lesson(mut w, item, scopes, false)? else { return "" }
+    let shown = telling.game_number("SCIENTIST_ADD_XP_SPECIALIZATION_EFFECT", "XP", .Fixed5(own.value), true)?
+    "${telling.character_name(own.who)?}: ${own.field} experience $shown\n"
+}
+priv fn Telling.concise_number(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes, label: str, key: str) -> str fails { content.Refused } {
+    let value: i64 = if operand_of(item) is .Some(_) { 0 } else { telling.scoped_value(mut w, item.value.scalar() ?? b"0", scopes)? }
+    "$label ${telling.game_number(key, "VAL", .Fixed5(value), true)?}\n"
+}

@@ -1,0 +1,264 @@
+/// The economy of a made-up world: Germany has number 1 and slot 5, Italy number 2 and slot 6.
+namespace facts.economy
+
+/// The game's files for tests: what a civilian factory puts out without power and with it.
+layer Speeds(unpowered: i64, powered: i64): facts.kit.Content {
+    fn text(key: str) -> facts.kit.Looked { .Text("The $key") }
+    fn define_fixed5(_group: str, name: str) -> Result<i64, str> { .Ok(if name == "BASE_FACTORY_SPEED" { unpowered } else { powered }) }
+}
+
+fn cells(numbers: [i64]) -> Vec<facts.kit.Made> { [facts.kit.Made.Number(number) for number in numbers] }
+fn low_key(high_half: u64, low_half: u64) -> record.file.Key { facts.kit.key(0, (high_half << 32) | low_half) }
+/// The bytes of a value that is stored as one piece.
+fn piece<T: record.rows.Value>(own: T) -> facts.kit.Made {
+    let bytes = std.bytes.Bytes.new()
+    record.rows.Value.put(own, mut bytes) catch { _ => assert false }
+    .Bytes(bytes.into_vec())
+}
+/// The tables that are given, with the two countries, and empty ones for the rest of the columns.
+fn world_at(hour: i32, fields: [facts.kit.Field], more: [facts.kit.TableAt]) -> facts.kit.Tables {
+    let made = more.to_vec()
+    made.push(facts.kit.made_table([facts.kit.HOLDING_READS[0]], .Complete, [(facts.kit.holder(1, 5, 1), [facts.kit.text("GER")]), (facts.kit.holder(2, 6, 2), [facts.kit.text("ITA")])]))
+    made.push(facts.kit.made_table([CANONICAL_SLOT], .Complete, [(facts.kit.key(0, 1), cells([5])), (facts.kit.key(0, 2), cells([6]))]))
+    let all = fields.to_vec()
+    for field in facts.shared.desk_reads([.Holding, .Vacant, .Resources]) { all.push(field) }
+    facts.kit.standing(hour, all, move made)
+}
+fn desk_at(tables: facts.kit.Tables) -> facts.shared.Desk { facts.shared.Desk.of(tables, [.Holding, .Vacant, .Resources], record.file.RunHour { run: 0, hour: tables.hour }) }
+fn hour_of(hour: i32) -> record.file.RunHour { record.file.RunHour { run: 0, hour } }
+/// A figure and what is said beside it.
+fn read_figure(answer: facts.kit.Answer, column: u64, row: u64) -> (i64, str) {
+    let said = answer.figures[column].said[row]
+    (answer.figures[column].units[row], if said == 0 { "" } else if said == facts.kit.NOTHING { "nothing" } else { answer.sayings[said.to_u64() - 1].reason.text().to_owned() })
+}
+/// Leads a sweep through how things stand from some hours on, with the hours that it asks for in between.
+fn sweep_through<S: facts.sweep.Sweep>(mut sweep: S, scenes: [facts.kit.Tables], through: i32) {
+    let first = scenes[0].hour
+    let past = facts.sweep.Past.starting(scenes[0].held)
+    for at in 0..scenes.len() {
+        let until = if at + 1 < scenes.len() { scenes[at + 1].hour } else { through + 1 }
+        let hour = scenes[at].hour
+        while hour < until {
+            past.becomes(hour, first, scenes[at].held)
+            facts.sweep.Sweep.hour(mut sweep, mut past)
+            past.forget(hour)
+            hour = facts.sweep.Sweep.wake(sweep)
+        }
+    }
+    facts.sweep.Sweep.end(mut sweep, through)
+}
+
+test "fuel is told by the day, and each branch has a row of its own behind the countries" {
+    let made = facts.kit.made_table([REQUESTED, RECEIVED, PRIORITY], .Complete, [(low_key(1, 1), cells([200_000, 50_000, 3])), (low_key(9, 4), cells([1, 1, 1]))])
+    let tables = world_at(10, fuel_consumers_reads(), [made])
+    let answer = fuel_consumers(tables, desk_at(tables), hour_of(10))
+    assert [fuel_consumers_key(key) for key in answer.keys] == ["5/1", "branch#0", "branch#1", "branch#2"]
+    assert read_figure(answer, FUEL_REQUESTED, 0) == (4_800_000i64, "") && read_figure(answer, FUEL_RECEIVED, 0) == (1_200_000i64, "") && read_figure(answer, FUEL_PRIORITY, 1).1 == "nothing"
+    // Nobody holds the slot of country 9.
+    assert answer.population.unplaced == 1
+}
+
+/// Steel and oil; Germany gets two units of steel by other ways, and pays with one of oil.
+priv fn resource_tables(hour: i32) -> facts.kit.Tables {
+    let words = facts.kit.made_table([facts.shared.LITERAL], .Complete, [(facts.kit.key(0, 8), [facts.kit.text("steel")]), (facts.kit.key(0, 9), [facts.kit.text("oil")])])
+    let defined = facts.kit.made_table([RESOURCE_TOKEN], .Complete, [(facts.kit.key(0, 3), cells([8])), (facts.kit.key(0, 4), cells([9]))])
+    let rows = facts.kit.made_table([PRODUCED, ADJUSTMENT, IMPORTED, USED, SPECIAL_TOTAL, PRODUCTION_DEMAND, TO_EXPORT], .Complete, [
+        (low_key(1, 3), cells([1_250_000, 200_000, 300_000, 100_000, 900_000, -400_000, 250_000]))
+        (low_key(1, 4), [.Number(0), .Number(-100_000), .Number(0), .Number(0), .Unrecorded, .Number(0), .Number(0)])
+        (low_key(2, 7), cells([1, 1, 1, 1, 1, 1, 1]))
+    ])
+    world_at(hour, resources_reads(), [words, defined, rows])
+}
+test "resources are rounded as the trade screen does it, and what is gained stands on the side that the country as a whole is on" {
+    let tables = resource_tables(10)
+    let answer = resources(tables, desk_at(tables), hour_of(10), .All)
+    assert [resources_key(key) for key in answer.keys] == ["5/3", "5/4", "r:3", "r:4"]
+    let steel = [answer.figures[figure.place()].units[0] for figure in [ResourceFigure.Produced, .Imported, .Exported, .SpecialProjects, .Production, .Net]]
+    assert steel == [15, 3, -3, 8, -4, 5]
+    assert read_figure(answer, ResourceFigure.Produced.place(), 1) == (-1i64, "") && read_figure(answer, ResourceFigure.Net.place(), 1) == (0i64, OPERAND_MISSING)
+    // Italy has a resource that nobody defined.
+    assert answer.population.unplaced == 1
+    let own = resources(tables, desk_at(tables), hour_of(10), facts.kit.Which.countries([5]))
+    assert [resources_key(key) for key in own.keys] == ["5/3", "5/4"]
+    assert [resources_key(key) for key in resources(tables, desk_at(tables), hour_of(10), facts.kit.Which.countries([NO_SLOT.to_u32()])).keys] == ["r:3", "r:4"]
+}
+
+/// The game's key of a flow, whose places have 24 bits.
+priv fn flow_key(from: (u64, u64), to: (u64, u64), resource: u64) -> record.file.Key { facts.kit.key((from.0 << 40) | (from.1 << 16) | (to.0 >> 8), (to.0 << 56) | (to.1 << 32) | resource) }
+priv fn powers(italian: facts.kit.Made) -> facts.kit.TableAt {
+    let trees: Vec<record.tables.domains.economy.ProductionModifierTree> = [record.tables.domains.economy.ProductionModifierTree { key: game.values.modifier_keys.OUT_OF_POWER_IMPACT_FACTOR, nodes: [], failure: [] }]
+    facts.kit.made_table([POWER, MODIFIER_TREES], .Complete, [(facts.kit.key(0, 2), [italian.clone(), piece(trees)])])
+}
+/// Italy buys steel of Germany for two factories, and oil for `oil`.
+priv fn flows_of(oil: facts.kit.Made, stand: facts.kit.Stand) -> facts.kit.TableAt {
+    facts.kit.made_table([DELIVERED, DEAL_FACTORIES], stand, [
+        (flow_key((5, 1), (6, 2), 3), cells([800_000, 2])), (flow_key((5, 1), (6, 2), 4), [.Unrecorded, oil.clone()]), (flow_key((5, 1), (0xff_ffff, 9), 3), cells([1, 1]))
+    ])
+}
+priv fn trade_tables(hour: i32, italian: facts.kit.Made, oil: facts.kit.Made, stand: facts.kit.Stand) -> facts.kit.Tables { world_at(hour, trade_reads(), [flows_of(oil, stand), powers(italian)]) }
+test "a deal costs what its factories would put out at the power of whoever buys" {
+    let tables = trade_tables(10, .Number(50_000), .Number(0), .Complete)
+    provide { Speeds(200_000, 500_000) } {
+        let answer = trade(tables, desk_at(tables), hour_of(10))
+        assert [trade_key(key) for key in answer.keys] == ["5>6", "5", "6"]
+        // Half the power gives 3.5 a day for each of the two factories.
+        assert read_figure(answer, TRADE_PAID, 0) == (700_000i64, "") && read_figure(answer, TRADE_DELIVERED, 0) == (0i64, DELIVERY_UNREAD)
+        assert [(part.column, part.id) for part in answer.parts] == [(TRADE_UNIT_PARTS, facts.kit.NameId.Number(3)), (TRADE_UNIT_PARTS, .Number(4)), (TRADE_PAID_PARTS, .Number(3)), (TRADE_PAID_PARTS, .Number(4))]
+        assert read_figure(answer, 4, 0) == (800_000i64, "") && read_figure(answer, 6, 0) == (700_000i64, "") && read_figure(answer, 7, 0) == (0i64, "")
+        assert answer.population.unplaced == 1
+    }
+    let dark = trade_tables(10, .Unrecorded, .Number(0), .Complete)
+    provide { Speeds(200_000, 500_000) } { assert read_figure(trade(dark, desk_at(dark), hour_of(10)), TRADE_PAID, 0).1 == "The importer's power share was not recorded at this hour" }
+    // Where power makes no difference nobody has to know it.
+    provide { Speeds(300_000, 300_000) } { assert read_figure(trade(dark, desk_at(dark), hour_of(10)), TRADE_PAID, 0) == (600_000i64, "") }
+}
+
+priv fn trade_found(scenes: [facts.kit.Tables], through: i32) -> TradeRates {
+    let sweep = TradeSweep.new()
+    sweep_through(mut sweep, scenes, through)
+    sweep.found()
+}
+/// Since when the pair pays what it pays, how much a day, and what it had paid by then.
+priv fn trade_total(found: TradeRates, hour: i32) -> (i64, i64, (i64, str)) needs { facts.kit.Content } {
+    let tables = resource_tables(hour)
+    let answer = trade_totals(desk_at(tables), hour_of(hour), found.priced(), facts.shared.RateEntry.nothing())
+    (answer.figures[TOTALS_SINCE].units[0], answer.figures[TOTALS_RATE].units[0], read_figure(answer, TOTALS_BANKED, 0))
+}
+test "what was paid for goods adds up over the changes of the deals and of the power" {
+    let none = facts.kit.without(facts.kit.without(facts.kit.without(flows_of(.Number(0), .Complete), 0), 1), 2)
+    let ended = world_at(120, trade_reads(), [none, powers(.Number(100_000))])
+    let found = trade_found([trade_tables(100, .Number(50_000), .Number(0), .Complete), trade_tables(110, .Number(100_000), .Number(0), .Complete), ended], 130)
+    assert facts.sweep.Lasting.is_sound(found, 100, 130) && !facts.sweep.Lasting.is_sound(found, 101, 130)
+    provide { Speeds(200_000, 500_000) } {
+        assert trade_total(found, 105) == (100i64, 700_000i64, (0i64, ""))
+        assert trade_total(found, 115) == (110i64, 1_000_000i64, (7_000_000i64, ""))
+        assert trade_total(found, 125) == (120i64, 0i64, (17_000_000i64, ""))
+    }
+}
+test "the totals stay as they are until a rate becomes another one or a sum a lower bound, and no longer" {
+    let found = trade_found([trade_tables(100, .Number(50_000), .Number(0), .Complete), trade_tables(110, .Number(100_000), .Number(0), .Complete), trade_tables(120, .Number(100_000), .Number(0), .InPart)], 130)
+    provide { Speeds(200_000, 500_000) } {
+        let rates = found.priced()
+        let first = record.hour.Held { from: 100, until: 110 }
+        assert rates_held(rates, 100) == first && rates_held(rates, 109) == first && rates_held(rates, 99) == record.hour.Held { from: std.i32.MIN, until: 100 }
+        assert rates_held(rates, 110) == record.hour.Held { from: 110, until: 120 } && rates_held(rates, 125) == record.hour.Held { from: 120, until: std.i32.MAX }
+        let tables = resource_tables(105)
+        assert trade_totals(desk_at(tables), hour_of(105), rates, facts.shared.RateEntry.nothing()).held == first
+    }
+}
+test "hours in which nobody can tell trade leave a lower bound behind, and a deal without factories only one of its own" {
+    let blind = trade_found([trade_tables(100, .Number(50_000), .Number(0), .Complete), trade_tables(105, .Number(50_000), .Number(0), .InPart), trade_tables(107, .Number(50_000), .Number(0), .Complete)], 130)
+    provide { Speeds(200_000, 500_000) } {
+        let (since, rate, banked) = trade_total(blind, 110)
+        assert (since, rate, banked.0) == (107i64, 700_000i64, 3_500_000i64) && banked.1.starts_with("Trade flows are")
+        let unread = trade_found([trade_tables(100, .Number(50_000), .Unrecorded, .Complete)], 130)
+        let tables = resource_tables(110)
+        let answer = trade_totals(desk_at(tables), hour_of(110), unread.priced(), facts.shared.RateEntry.nothing())
+        // By the resource's word: oil, then steel; first all rates, then all sums.
+        assert [part.key.clone() for part in answer.parts] == ["ic:oil", "ic:steel", "banked:ic:oil", "banked:ic:steel"]
+        assert read_figure(answer, TOTALS_RATE, 0).1 == FACTORIES_UNREAD && read_figure(answer, 5, 0).1 == FACTORIES_UNREAD && read_figure(answer, 6, 0) == (700_000i64, "") && read_figure(answer, 8, 0) == (0i64, "")
+    }
+}
+
+/// Italy builds design 900 of Germany under a licence that also covers 901, and 777 under none that it holds. `speed`: of the line that builds
+/// 901. `is_told`: whether the recording says of it that it runs on a licence.
+priv fn licence_tables(hour: i32, speed: i64, is_told: bool, more: [facts.kit.Field]) -> facts.kit.Tables {
+    let design: Vec<u8> = []
+    for at in 0..8u64 { design.push(((901u64 >> (at * 8)) & 0xff).to_u8()) }
+    let records = facts.kit.made_table([LICENCE_GIVER, LICENCE_LENT, LICENCE_OWED, LICENCE_PARENT, LICENCE_EQUIPMENT], .Complete, [(low_key(2, 1), [.Number(1), .Number(1), .Number(2), .Number(900), .Bytes(design)])])
+    let lines = facts.kit.made_table([LINE_COUNTRY, LINE_VARIANT, LINE_SPEED], .Complete, [(facts.kit.key(0, 31), cells([2, 901, speed])), (facts.kit.key(0, 32), cells([2, 777, 40])), (facts.kit.key(0, 33), cells([2, 900, 1_000_000]))])
+    let licensed = facts.kit.made_table([LINE_LICENSED], .Complete, [(facts.kit.key(0, 31), [if is_told { facts.kit.Made.Number(1) } else { .Unrecorded }]), (facts.kit.key(0, 32), cells([1])), (facts.kit.key(0, 33), cells([0]))])
+    let fields = licences_reads()
+    for field in more { fields.push(field) }
+    world_at(hour, fields, [records, lines, licensed, powers(.Number(100_000))])
+}
+test "a line is counted for the one licence that names its design, or for none" {
+    let tables = licence_tables(10, 500, true, [])
+    provide { Speeds(200_000, 500_000) } {
+        let answer = licences(tables, desk_at(tables), hour_of(10))
+        assert [licences_key(key) for key in answer.keys] == ["5>6>900", "?>6>777"]
+        assert [column.units[0] for column in answer.figures] == [5, 6, 1, 2, 1, 500_000, 500]
+        assert read_figure(answer, LicenceFigure.Production.place(), 1) == (40i64, "") && read_figure(answer, LicenceFigure.Licences.place(), 1).1 == "nothing"
+        assert licence_sides(answer.keys[1]) == (.None, .Some(6))
+        let unsaid = licence_tables(10, 500, false, [])
+        assert read_figure(licences(unsaid, desk_at(unsaid), hour_of(10)), LicenceFigure.Production.place(), 0) == (0i64, LINES_UNREAD)
+    }
+}
+test "licences are followed by their lines, of which only those that run on one are looked at" {
+    let more = facts.shared.design_reads()
+    let sweep = LicenceSweep.new()
+    sweep_through(mut sweep, [licence_tables(100, 500, true, more), licence_tables(110, 700, true, more), licence_tables(120, 700, false, more)], 130)
+    let found = sweep.found()
+    let made: Vec<(u64, i32, i64)> = [(step.key.of, step.hour, step.count) for step in found.inputs.steps if step.measure == MADE]
+    assert made == [(900u64, 100, 500i64), (900u64, 110, 700i64), (900u64, 120, 0i64), (777u64, 100, 40i64)]
+    provide { Speeds(200_000, 500_000) } {
+        let answer = licence_totals(hour_of(115), found, found.priced(), LicenceEntry.nothing())
+        assert [licences_key(key) for key in answer.keys] == ["5>6>900", "?>6>777"]
+        assert [column.units[0] for column in answer.figures] == [5, 6, 110, 500_000, 700, 5_000_000, 5_000]
+        assert answer.ids[LICENCE_IDS + 1] == facts.kit.NameId.Number(0)
+        assert answer.held == record.hour.Held { from: 110, until: 120 }
+    }
+}
+
+priv const DAY_COLUMNS: [facts.kit.Field; 14] = [
+    DAY_READ, DAY_GAINED, DAY_BURNED, DAY_RECEIVED[0], DAY_RECEIVED[1], DAY_RECEIVED[2], DAY_GAINS[0], DAY_GAINS[1], DAY_GAINS[2], DAY_GAINS[3], DAY_OWN_GAIN, DAY_INCOMING, DAY_OUTGOING, DAY_LEFT_OUT
+]
+test "a fuel day tells what came in and what went out, and what was burned besides" {
+    let fuel = facts.kit.made_table([facts.kit.COUNTRY_FUEL.rows()], .Complete, [(facts.kit.key(0, 1), []), (facts.kit.key(0, 2), []), (facts.kit.key(0, 9), [])])
+    // Five units gained and one lent to the country; two burned, one of them lent on and half a one by the branches.
+    let days = facts.kit.made_table(DAY_COLUMNS, .Complete, [
+        (facts.kit.key(0, 1), cells([24, 500_000, 65_536, 40_000, 10_000, 0, 200_000, 300_000, 0, 0, 163_840, 32_768, 32_768, 0]))
+        (facts.kit.key(0, 2), cells([30, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2]))
+    ])
+    let tables = world_at(31, fuel_day_reads(), [fuel.clone(), days])
+    let answer = fuel_day(tables, desk_at(tables), hour_of(31))
+    assert [fuel_day_key(key) for key in answer.keys] == ["5", "6"] && answer.population.unplaced == 1
+    let german = [read_figure(answer, figure.place(), 0) for figure in [DayFigure.ReadHour, .Gained, .Net, .GainStates, .LentToIt, .ReceivedArmy, .LentByIt, .BurnedOtherwise]]
+    assert german == [(24i64, ""), (500_000i64, ""), (131_072i64, ""), (300_000i64, ""), (32_768i64, ""), (40_000i64, ""), (32_768i64, ""), (500_000_000_000_000i64, "")]
+    assert read_figure(answer, DayFigure.Unidentified.place(), 0).1 == "Every source is named"
+    assert read_figure(answer, DayFigure.ReadHour.place(), 1) == (30i64, "") && read_figure(answer, DayFigure.Gained.place(), 1).1 == "No states owned"
+    // No day was read yet, or nobody knows of any.
+    let early = world_at(31, fuel_day_reads(), [fuel])
+    assert read_figure(fuel_day(early, desk_at(early), hour_of(31)), DayFigure.Gained.place(), 0).1 == "No fuel day read yet"
+}
+
+test "lend-lease adds up over the wars of a country, and one without a history has got and given nothing" {
+    let histories = facts.kit.made_table(HISTORY_READS, .Complete, [
+        (low_key(1, 0), cells([100_000, 0, 5, 7])), (low_key(1, 1), [.Number(50_000), .Unrecorded, .Number(5), .Number(0)]), (low_key(9, 0), cells([1, 1, 1, 1]))
+    ])
+    let tables = world_at(10, lend_lease_balance_reads(), [histories])
+    let answer = lend_lease_balance(tables, desk_at(tables), hour_of(10))
+    assert [key.high for key in answer.keys] == [5, 6] && answer.population.unplaced == 1
+    assert [read_figure(answer, figure.place(), 0) for figure in [AidFigure.IndustryReceived, .IndustrySent, .FuelReceived, .FuelSent]] == [(150_000i64, ""), (0i64, HISTORY_UNREAD), (10i64, ""), (7i64, "")]
+    assert [read_figure(answer, figure, 1) for figure in 0..4u64] == [(0i64, ""), (0i64, ""), (0i64, ""), (0i64, "")]
+}
+
+priv fn brought_nothing() -> facts.all.Entry { facts.all.Entry { brought: .Nothing, lost: false } }
+test "each resource of a country has a line of its own, in whole units" {
+    let drawing = CountryParts.new(.ResourceNet)
+    let answer = facts.sweep.rows_of(resource_tables(10), facts.all.Found.nothing(0), brought_nothing(), mut drawing, [value.number.Scale.Decimal(0)], hour_of(10))
+    assert [(key.high, key.low) for key in answer.keys] == [(5u64, 3u64), (5, 4), (6, 7)]
+    assert [read_figure(answer, 0, row) for row in 0..3u64] == [(5i64, ""), (0, NET_UNREAD), (0, "")]
+}
+/// What Germany's first branch asked for and got; Italy always gets half.
+priv fn branch_tables(hour: i32, requested: i64, received: i64) -> facts.kit.Tables {
+    let consumers = facts.kit.made_table([REQUESTED, RECEIVED], .Complete, [(low_key(1, 0), cells([requested, received])), (low_key(1, 1), cells([0, 0])), (low_key(2, 0), cells([100, 50]))])
+    world_at(hour, CountryPart.FuelShare.reads(), [consumers])
+}
+test "where only one row moves only its line does, and a branch that asks for nothing has none" {
+    let scenes = [branch_tables(100, 400, 100), branch_tables(101, 400, 300), branch_tables(102, 0, 0), branch_tables(103, 400, 400)]
+    let drawing = CountryParts.new(.FuelShare)
+    let out = facts.kit.Points.new(100, 103, .None)
+    let past = facts.sweep.Past.starting(scenes[0].held)
+    for scene in scenes {
+        past.becomes(scene.hour, 100, scene.held)
+        out.hour = scene.hour
+        if past.whole { out.start_over() }
+        facts.sweep.Drawing.put_lines(mut drawing, facts.all.Found.nothing(0), brought_nothing(), mut past, mut out)
+        out.end_hour()
+        past.forget(scene.hour)
+    }
+    let (german, italian) = (out.line(5u64 << 32), out.line(6u64 << 32))
+    assert [out.held_at(german, hour) for hour in [100i32, 101, 102, 103]] == [facts.kit.Reading.Value(250_000), .Value(750_000), .Absent, .Value(1_000_000)]
+    assert [out.held_at(italian, hour) for hour in [100i32, 101, 102, 103]] == [facts.kit.Reading.Value(500_000), .Value(500_000), .Value(500_000), .Value(500_000)]
+}

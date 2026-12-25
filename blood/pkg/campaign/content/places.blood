@@ -1,0 +1,66 @@
+/// States, strategic regions, provinces and the kinds of land, as the game's files have them.
+namespace campaign.content
+
+fn Content.state_name_key(own: Content, id: u32) -> Option<Result<str, str>> fails { content.Refused } {
+    own.check_key(.States, "$id")?
+    let found: Option<Result<str, str>> = own.ask(.States) { piece => match piece { .States(held) => .Ok(if held.view().states.get(id) is .Some(state) { .Some(state.name_key.clone()) } else { .None }), _ => .Err(piece.refusal()) } }?
+    own.known(.States, found)?
+}
+priv fn Content.with_areas<R>(own: Content, f: (Areas) -> Result<R, content.Refused>) -> R fails { content.Refused } {
+    own.ask(.Regions) { piece => match piece { .Regions(held) => f(held.view()), _ => .Err(piece.refusal()) } }?
+}
+fn Content.strategic_region(own: Content, id: u32) -> Option<facts.rules.Area> fails { content.Refused } {
+    own.check_key(.Regions, "$id")?
+    let found = own.area(id)?
+    own.known(.Regions, found)?
+}
+priv fn is_at_sea(all: std.BTreeMap<u32, content.map.ProvinceDefinition>, provinces: [u32]) -> bool {
+    for province in provinces { if all.get_view(province) is .Some(own) { if own.kind == .Sea { return true } } }
+    false
+}
+priv fn Content.area(own: Content, id: u32) -> Option<facts.rules.Area> fails { content.Refused } {
+    let read: Option<(str, Option<str>, Vec<u32>)> = own.with_areas({ areas => .Ok(if areas.regions.regions.get_view(id) is .Some(area) { .Some((area.name_key.clone(), area.naval_terrain.clone(), area.provinces.clone())) } else { .None }) })?
+    let .Some((name_key, naval_terrain, provinces)) = move read else { return .None }
+    let sea = told(try own.ask(.Provinces) { piece => match piece {
+        .Provinces(held) => .Ok(is_at_sea(held.view(), provinces))
+        _ => .Err(piece.refusal())
+    } })
+    .Some(facts.rules.Area { name_key, sea, naval_terrain })
+}
+fn Content.is_region_empty(own: Content, id: u32) -> bool fails { content.Refused } {
+    own.check_key(.Regions, "$id")?
+    let count: Option<u64> = own.with_areas({ areas => .Ok(if areas.regions.regions.get_view(id) is .Some(area) { .Some(area.provinces.len()) } else { .None }) })?
+    // One that nobody knows may still be a withheld layer's.
+    let known = own.known(.Regions, count)?
+    known == .Some(0)
+}
+priv fn owner_of(owners: std.BTreeMap<u32, Result<u32, str>>, province: u32) -> Result<Option<u32>, content.Refused> {
+    match owners.get_cloned(province) { .None => .Ok(.None), .Some(.Ok(id)) => .Ok(.Some(id)), .Some(.Err(why)) => .Err(refusal(why)) }
+}
+fn Content.province_region(own: Content, province: u32) -> Option<u32> fails { content.Refused } {
+    own.check_whole(.Regions)?
+    own.with_areas({ areas => owner_of(areas.of_province, province) })?
+}
+fn Content.province_state(own: Content, province: u32) -> Option<u32> fails { content.Refused } {
+    own.check_whole(.States)?
+    own.ask(.States) { piece => match piece { .States(held) => owner_of(held.view().of_province, province), _ => .Err(piece.refusal()) } }?
+}
+fn Content.province_terrain(own: Content, province: u32) -> Option<str> fails { content.Refused } {
+    own.check_whole(.ProvinceTerrain)?
+    own.ask(.ProvinceTerrain) { piece => match piece {
+        .ProvinceTerrain(held) => match held.view().get_cloned(province) { .None => .Ok(.None), .Some(.Ok(name)) => .Ok(.Some(name)), .Some(.Err(why)) => .Err(refusal(why)) }
+        _ => .Err(piece.refusal())
+    } }?
+}
+fn Content.terrain_dominance(own: Content, terrain: str) -> Option<i64> fails { content.Refused } {
+    own.check_key(.Terrain, terrain)?
+    let found: Option<i64> = own.ask(.Terrain) { piece => match piece {
+        .Terrain(held) => .Ok(if held.view().category(terrain) is .Some(at) { .Some(held.view().categories[at].minimum_seazone_dominance) } else { .None })
+        _ => .Err(piece.refusal())
+    } }?
+    own.known(.Terrain, found)?
+}
+fn Content.temperature_content(own: Content) -> game.weather.temperature.Content fails { content.Refused } {
+    own.check_whole(.Weather)?
+    own.ask(.Temperature) { piece => match piece { .Temperature(held) => .Ok(held.view().to_owned()), _ => .Err(piece.refusal()) } }?
+}

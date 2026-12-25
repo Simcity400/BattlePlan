@@ -1,0 +1,70 @@
+/// For the theme editor: which marks of the widgets use a colour, and which colour is under the pointer. Asked only while it inspects.
+namespace dash.page
+
+/// The marks of a widget with the colours they are drawn in, by the keys they have in its sheet; nothing for one out of sight.
+pub fn Page.painted(page: Page, at: u64) -> Vec<draw.marks.Painted> {
+    if page.is_blank() || at >= page.listed.len() || page.leaves[page.at].tiles[at].is_hidden { return [] }
+    page.leaves[page.at].tiles[at].bodies.own().kept.sheet.painted()
+}
+/// Where such a mark shows in the window, cut to its widget, and how round its corners are.
+pub fn Page.painted_bounds(page: Page, at: u64, key: draw.marks.Key) -> Option<(draw.marks.Rect, f32)> needs { sys.maths.C } {
+    if page.is_blank() || at >= page.listed.len() { return .None }
+    let tile: view Tile = page.leaves[page.at].tiles[at]
+    if tile.is_hidden { return .None }
+    let (rect, radius) = tile.bodies.own().kept.sheet.painted_bounds(key)?
+    let place = rect.moved(tile.spot.x0, tile.spot.y0)
+    if place.clipped(.Some(tile.spot)).is_empty() { .None } else { .Some((place, radius)) }
+}
+/// The marks of a widget that look different with another look: `probe` is the look of the page with the asked colours changed
+/// (`Tokens.probing`), `design` the design it was made of. Builds the widget once more in the other look and then again in its own, so that it
+/// stays as it is: as dear as two first builds, so the editor keeps the answer until the page or the question changes. `live`: the look
+/// of the page.
+pub fn Page.probed(mut page: Page, at: u64, probe: widget.core.Cx, live: widget.core.Cx, design: draw.style.Design) -> Vec<draw.marks.Key> needs { draw.text.Plain, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
+    if page.is_blank() || at >= page.listed.len() { return [] }
+    let own = page.at
+    if page.leaves[own].tiles[at].is_hidden { return [] }
+    let before = page.painted(at)
+    page.leaves[own].tiles[at].draw_as(probe, design)
+    let after = page.painted(at)
+    page.leaves[own].tiles[at].draw_as(live, design)
+    draw.marks.repainted(before, after)
+}
+priv fn Tile.draw_as(mut tile: Tile, cx: widget.core.Cx, design: draw.style.Design) needs { draw.text.Plain, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
+    tile.tell(cx)
+    tile.bodies.build(tile.given, draw.marks.Fades.NONE, cx, design)
+}
+
+/// What was counted of a widget. `asked`: how often its questions had to be put to the recording, because the answers it had did not hold for the
+/// hour or the options; 0 for one that is out of sight, nothing for one whose campaign is not open. `changed`: how often its sheet became another
+/// one. `next`: the hour whose picture lies ready; nothing while time stands or goes faster than the frames, and where that hour shows the same.
+/// `source`: what it reads, in words; widgets that share their answers have the same.
+@derive(Eq)
+pub struct ReadCounts { pub asked: Option<u64> = .None, pub changed: u64 = 0, pub next: Option<i32> = .None, pub source: Option<str> = .None }
+/// For reports, after `build`. `at`: a place in `Page.widgets`.
+pub fn Page.read_counts(page: Page, at: u64) -> ReadCounts {
+    if page.is_blank() || at >= page.leaves[page.at].tiles.len() { return ReadCounts {} }
+    let leaf: view Leaf = page.leaves[page.at]
+    let tile: view Tile = leaf.tiles[at]
+    let counts = ReadCounts { changed: tile.changed }
+    let place = leaf.fields.find_index({ own => own.is_open && tile.role == .Some(own.role) })
+    if place is .Some(of) {
+        let board: view campaign.open.Board = leaf.fields[of].board
+        let shown: view campaign.open.Shown = board.shown(tile.key())
+        counts.asked = .Some(board.asked(tile.key()))
+        if !tile.is_hidden && !tile.is_next_same && shown.next == tile.next_hour { counts.next = shown.next }
+        let source = tile.questions.text()
+        if tile.is_asking && !source.is_empty() { counts.source = .Some(source) }
+    }
+    counts
+}
+/// What the last turn asked of all campaigns of the page, and how many answers were new.
+pub fn Page.turned(page: Page) -> (u64, u64) {
+    let (asked, made): (u64, u64) = (0, 0)
+    if page.is_blank() { return (asked, made) }
+    for field in page.leaves[page.at].fields {
+        if !field.is_open { continue }
+        asked += field.did.asked
+        made += field.did.made
+    }
+    (asked, made)
+}

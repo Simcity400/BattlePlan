@@ -1,0 +1,166 @@
+/// What the datasets of the army read alike: where a country stands, what a template and a division are called, and shares of a whole.
+namespace facts.land
+
+const TEMPLATE_NAME: facts.kit.Field = facts.kit.DIVISION_TEMPLATES.field("name")
+const TEMPLATE_KEY: facts.kit.Field = facts.kit.DIVISION_TEMPLATES.field("name_key")
+const COUNTER_UNIT: facts.kit.Field = facts.kit.DIVISION_TEMPLATE_ICONS.field("priority_unit")
+const COUNTER_NAME: facts.kit.Field = facts.kit.DIVISION_TEMPLATE_ICONS.field("priority_unit_name")
+const COUNTER_CUSTOM: facts.kit.Field = facts.kit.DIVISION_TEMPLATE_ICONS.field("custom_icon")
+/// What `template_name` and `template_counter` look at.
+const TEMPLATE_LOOKS: [facts.kit.Field; 5] = [TEMPLATE_NAME, TEMPLATE_KEY, COUNTER_UNIT, COUNTER_NAME, COUNTER_CUSTOM]
+
+const NO_TEMPLATE: str = "The division's template is not recorded at this hour"
+const UNNAMED_TEMPLATE: str = "The recording holds no name for this division's template"
+
+/// Fields of several lists after each other.
+fn all_of(lists: [Vec<facts.kit.Field>]) -> Vec<facts.kit.Field> {
+    let fields: Vec<facts.kit.Field> = []
+    for list in lists { fields.append_copy(list) }
+    fields
+}
+
+fn absent(why: str) -> value.Value<value.Text> { value.not_recorded(value.Reason.of(why)) }
+fn inapplicable(why: str) -> value.Value<value.Text> { value.not_applicable(value.Reason.of(why)) }
+/// Words of the app itself, or of a key.
+fn plain(text: str) -> value.Value<value.Text> { value.text_or(.Some(text.clone()), value.Reason.of(UNNAMED_TEMPLATE)) }
+fn utf8(bytes: [u8]) -> Option<str> { (try std.text.from_utf8_slice(bytes)).ok() }
+/// The same without texts that are empty.
+fn some_text(bytes: [u8]) -> Option<str> {
+    let text = utf8(bytes)?
+    if text.is_empty() { .None } else { .Some(text) }
+}
+
+/// A value that the recording keeps in bytes of its own. Nothing where none was recorded.
+fn nested<T: record.rows.Value>(table: facts.kit.TableAt, field: facts.kit.Field, row: u32) -> Option<Result<T, record.Invalid>> from {} {
+    let .Some(bytes) = table.bytes(field, row) else { return .None }
+    .Some(value_in(bytes))
+}
+fn value_in<T: record.rows.Value>(bytes: [u8]) -> Result<T, record.Invalid> from {} {
+    let at: u64 = 0
+    let read: Result<T, record.Invalid> = try record.rows.Value.take(bytes, mut at)
+    if at != bytes.len() && read is .Ok(_) { return .Err(record.Invalid { why: "trailing bytes" }) }
+    move read
+}
+/// The rows that are there of a table whose keys are something of 64 bits and a number: the modules of a design, the equipment of a line.
+fn rows_under(table: facts.kit.TableAt, id: u64) -> Vec<u32> {
+    let first = record.file.Key { high: id >> 32, low: id << 32 }
+    [row for row in table.between(first, record.file.Key { high: first.high, low: first.low | std.u32.MAX.to_u64() }) if table.holds(row)]
+}
+/// The numbers of a list that the recorder keeps eight bytes each. Fails when it ends inside one.
+fn long_list(bytes: [u8]) -> Option<Vec<u64>> {
+    if bytes.len() % 8 != 0 { return .None }
+    let numbers: Vec<u64> = Vec.with_capacity(bytes.len() / 8)
+    let at: u64 = 0
+    while at < bytes.len() {
+        numbers.push(std.bytes.load_u64_le(bytes, at))
+        at += 8
+    }
+    .Some(numbers)
+}
+
+/// The tag in a slot that one country holds alone.
+fn tag_in(desk: facts.shared.Desk, slot: u32) -> Option<str> { if desk.holding().holder(slot) is .One { tag, .. } { .Some(tag) } else { .None } }
+/// The tag as people read it, or why there is none: for what has to keep it when the hour is over (`facts.shared.name_country` names the
+/// country of the hour).
+fn tag_said(holding: facts.kit.Holding, slot: u32) -> Result<str, str> {
+    match holding.holder(slot) {
+        .One { tag, shared } => .Ok(if shared { "$tag#$slot" } else { tag })
+        .Many(tags) => .Err("Slot $slot holds ${std.text.join(tags, " and ")} at this hour, so its name and colour cannot be given to one of them")
+        .Nobody => .Err("Slot $slot is held by nobody at this hour")
+    }
+}
+
+/// Where countries stand by their numbers in the game, as the holders of the tags say it. Commanders and divisions are placed so: the
+/// Rust app asks for them who holds a tag, and not the links between countries as it does for templates.
+struct Seats { seats: Vec<Seat> }
+@derive(Copy, Eq, Ord)
+priv struct Seat { id: u32, slot: u32 }
+fn Seats.at(tables: facts.kit.Tables, desk: facts.shared.Desk) -> Seats { Seats.over(tables, desk.holding(), desk.vacant()) }
+/// The same for a sweep, which has no desk. `vacant`: in order.
+fn Seats.over(tables: facts.kit.Tables, holding: facts.kit.Holding, vacant: [u32]) -> Seats {
+    let holders: view facts.kit.TableAt = tables.at(facts.kit.TAG_HOLDERS)
+    let seats: Vec<Seat> = []
+    for row in holders.rows() {
+        let key = holders.key(row)
+        let (number, slot) = ((key.high >> 32).to_u32(), (key.low >> 32).to_u32())
+        if number != std.u32.MAX && slot != std.u32.MAX && stands_in(holding, vacant, slot) { seats.push(Seat { id: key.low.to_u32(), slot }) }
+    }
+    seats.sort()
+    Seats { seats }
+}
+/// `facts.shared.Desk.shows` without a desk.
+priv fn stands_in(holding: facts.kit.Holding, vacant: [u32], slot: u32) -> bool {
+    if !holding.held(slot) { return false }
+    let at = vacant.partition_point({ own => own < slot })
+    at == vacant.len() || vacant[at] != slot || holding.holder(slot) is .Many(_)
+}
+/// The lowest slot in which the country stands.
+fn Seats.of(seats: Seats, id: u32) -> Option<u32> {
+    let at = seats.seats.view_of().partition_point({ seat => seat.id < id })
+    if at < seats.seats.len() && seats.seats[at].id == id { .Some(seats.seats[at].slot) } else { .None }
+}
+
+/// Where a country's tag goes, and its flag if the dataset shows one.
+fn tag_spots(tag: u64, flag: Option<u64>) -> facts.shared.CountrySpots { facts.shared.CountrySpots { name: .None, tag: .Some(tag), paint: .None, art: flag } }
+
+/// The name of a template: its own, or that of its key, the owner's key first. `tag`: the owner's.
+fn template_name(tables: facts.kit.Tables, tag: Option<str>, template: u64) -> value.Value<value.Text> needs { facts.kit.Content } {
+    let roster: view facts.kit.TableAt = tables.at(facts.kit.DIVISION_TEMPLATES)
+    if !roster.complete() { return absent(roster.stand.refused("The division's template is").why) }
+    let .Some(row) = roster.find(0, template) else { return absent(NO_TEMPLATE) }
+    template_called(tag, roster.bytes(TEMPLATE_NAME, row) ?? [], roster.bytes(TEMPLATE_KEY, row) ?? [])
+}
+fn template_called(tag: Option<str>, name: [u8], key: [u8]) -> value.Value<value.Text> needs { facts.kit.Content } {
+    if some_text(name) is .Some(own) { return value.text_or(.Some(own), value.Reason.of(UNNAMED_TEMPLATE)) }
+    let .Some(shared) = some_text(key) else { return absent(UNNAMED_TEMPLATE) }
+    if tag is .Some(of) {
+        let qualified = game.values.country_keys.qualified(of, shared)
+        if facts.kit.Content.holds_text(qualified) { return facts.kit.text_of(qualified) }
+    }
+    facts.kit.text_of(shared)
+}
+fn template_counter(tables: facts.kit.Tables, template: u64) -> Option<value.Art> {
+    let icons: view facts.kit.TableAt = tables.at(facts.kit.DIVISION_TEMPLATE_ICONS)
+    if !icons.complete() { return .None }
+    let row = icons.find(0, template)?
+    counter_of(icons.number(COUNTER_UNIT, row) ?? 0, icons.bytes(COUNTER_NAME, row) ?? [], icons.number(COUNTER_CUSTOM, row) ?? -1)
+}
+/// `custom`: the number of the picture that a player chose, -1 for none.
+fn counter_of(priority_unit: i64, unit: [u8], custom: i64) -> Option<value.Art> {
+    if priority_unit == 0 { return .None }
+    let name = some_text(unit)
+    if facts.shared.custom_icon(custom) is .Some(index) { return .Some(facts.shared.template_picture(index, name, name ?? "custom")) }
+    let own = name?
+    .Some(facts.shared.unit_picture(own, own))
+}
+
+/// The word behind one of the game's numbers, as templates and designs use it.
+fn template_word(tables: facts.kit.Tables, token: u32) -> Result<str, str> {
+    let words: view facts.kit.TableAt = tables.at(facts.kit.LEXICAL_TOKENS)
+    if !words.complete() { return .Err(words.refusal().why) }
+    let literal: [u8] = if words.find(0, token.to_u64()) is .Some(row) { up_to_nul(words.bytes(facts.shared.LITERAL, row) ?? []) } else { [] }
+    if literal.is_empty() { return .Err("A name this template uses was not recorded") }
+    if utf8(literal) is .Some(text) { .Ok(text) } else { .Err("A name this template uses could not be read from the recording") }
+}
+
+// Figures. `label`: the reason is a short one that stands in a cell.
+fn unknown(why: str) -> facts.kit.Figure { .None { remark: .NotRecorded, why: why.clone(), label: false } }
+fn unknown_label(why: str) -> facts.kit.Figure { .None { remark: .NotRecorded, why: why.clone(), label: true } }
+fn not_for(why: str) -> facts.kit.Figure { .None { remark: .NotApplicable, why: why.clone(), label: false } }
+fn figure_or(number: Option<i64>, missing: facts.kit.Figure) -> facts.kit.Figure { if number is .Some(own) { .Known(own) } else { missing.clone() } }
+/// `part` of `whole` in percent, with five decimals: 50 of 200 is 2,500,000.
+fn share(part: Option<i64>, whole: Option<i64>, missing: facts.kit.Figure) -> facts.kit.Figure {
+    let (.Some(own), .Some(all)) = (part, whole) else { return missing.clone() }
+    if all <= 0 { return missing.clone() }
+    if (try game.number.mul_div(std.num.clamp(own, 0, all), 10_000_000, all)) is .Ok(percent) { .Known(percent) } else { missing.clone() }
+}
+/// Whole pieces of an amount in 1/100,000. What is lacking is rounded up: so many it takes.
+fn pieces(raw: Option<i64>, missing: facts.kit.Figure) -> facts.kit.Figure { if raw is .Some(amount) { .Known(amount / 100_000) } else { missing.clone() } }
+fn pieces_short(raw: Option<i64>, missing: facts.kit.Figure) -> facts.kit.Figure {
+    let .Some(amount) = raw else { return missing.clone() }
+    .Known(game.number.div_euclid(amount, 100_000) + (if game.number.rem_euclid(amount, 100_000) != 0 { 1 } else { 0 }))
+}
+/// A known figure as part of the truth, when there is a reason for that.
+fn partly(figure: facts.kit.Figure, why: Option<str>) -> facts.kit.Figure {
+    if why is .Some(reason) && figure is .Known(units) { .Incomplete { units, remark: .Partial, why: reason.clone() } } else { figure.clone() }
+}

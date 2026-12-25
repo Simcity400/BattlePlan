@@ -1,0 +1,249 @@
+/// `politics.idea-names`: what every idea of a line is called, one row that stands for all, and one of its own for a country where it is called
+/// or looks otherwise.
+///
+/// Rows come and stay, across gaps and loads, so the names of ideas that nobody holds any more are still there for timelines. Which rows a
+/// country has rests on the game's files, so it is worked out once when a line is opened (`IdeaNamesEntry`), out of `IdeaNamings`.
+namespace facts.politics
+
+/// A row by what never changes of it. `tag`: empty for the row that stands for all.
+@derive(Eq, Hash)
+struct NamedIdea { tag: str, idea: u32, character: Option<u32> }
+/// What a row says: a look out of the finding of a run, and the hour in whose words it is told. `is_shared`: two ideas have the number, so
+/// neither is named.
+@derive(Copy, Eq)
+struct NamedAs { run: u32, look: u32, hour: i32, is_shared: bool }
+@derive(Copy)
+struct NameStep { hour: i32, row: u32, says: NamedAs }
+/// All rows that there are by the end of a run, in the order in which they are shown, what each said when the run began, and what changed in it.
+pub struct IdeaNamesEntry { rows: Vec<NamedIdea>, start: Vec<Option<NamedAs>>, steps: Vec<NameStep> }
+
+fn namings_of(found: [facts.all.Found], run: u32) -> Option<view IdeaNamings> {
+    let .Some(at) = facts.all.place_of_run(found, run) else { return .None }
+    facts.all.lent(found[at].idea_names)
+}
+/// A line that begins with a run, told from hour `from` on.
+pub fn IdeaNamesEntry.first(run: u32, from: i32, found: [facts.all.Found]) -> IdeaNamesEntry needs { facts.kit.Content } { entry_of_names([], [], run, from, found) }
+/// Everything that was named up to the hour that is handed over goes along, also over a gap.
+pub fn IdeaNamesEntry.handed_on(entry: IdeaNamesEntry, over: facts.kit.Handover, into: u32, found: [facts.all.Found]) -> IdeaNamesEntry needs { facts.kit.Content } {
+    let says = entry.at(over.at.hour)
+    let rows: Vec<NamedIdea> = []
+    let start: Vec<Option<NamedAs>> = []
+    for at in 0..says.len() {
+        if says[at] is .None { continue }
+        rows.push(entry.rows[at].clone())
+        start.push(says[at])
+    }
+    entry_of_names(rows, start, into, over.from, found)
+}
+/// What each row says at an hour, or nothing for one that is not there yet.
+priv fn IdeaNamesEntry.at(entry: IdeaNamesEntry, hour: i32) -> Vec<Option<NamedAs>> {
+    let says = entry.start.clone()
+    for step in entry.steps {
+        if step.hour > hour { break }
+        says[step.row.to_u64()] = .Some(step.says)
+    }
+    says
+}
+/// The hours around one in which no row says anything else.
+priv fn IdeaNamesEntry.held(entry: IdeaNamesEntry, hour: i32) -> record.hour.Held {
+    let after = entry.steps.view_of().partition_point({ step => step.hour <= hour })
+    record.hour.Held { from: if after > 0 { entry.steps[after - 1].hour } else { std.i32.MIN }, until: if after < entry.steps.len() { entry.steps[after].hour } else { std.i32.MAX } }
+}
+
+/// Goes once through the events of a run. `now`: by row, the look that its country has, nothing when it does not hold the idea. `by_idea`:
+/// the rows of an idea that countries hold. `words`: the word that has a number; a second one makes both nameless. `looks`: those that were
+/// compared already, by their places in `compared`.
+priv struct Naming {
+    rows: Vec<NamedIdea>, places: Map<NamedIdea, u64>, start: Vec<Option<NamedAs>>, says: Vec<Option<NamedAs>>, steps: Vec<NameStep>, now: Vec<Option<u32>>
+    by_idea: Map<u32, Vec<u64>>, words: Map<u32, str>, shared: Vec<u32>, compared: Vec<IdeaLook>, looks: Map<(u32, u32), u64>
+}
+priv fn entry_of_names(rows: [NamedIdea], start: [Option<NamedAs>], run: u32, from: i32, found: [facts.all.Found]) -> IdeaNamesEntry needs { facts.kit.Content } {
+    let naming = Naming { rows: [], places: Map.new(), start: [], says: [], steps: [], now: [], by_idea: Map.new(), words: Map.new(), shared: [], compared: [], looks: Map.new() }
+    for at in 0..rows.len() {
+        let place = naming.place_of(rows[at])
+        naming.start[place] = start[at]
+        naming.says[place] = start[at]
+        let .Some(says) = start[at] else { continue }
+        if rows[at].tag.is_empty() && namings_of(found, says.run) is .Some(own) { naming.words.insert(rows[at].idea, own.text(own.looks[says.look.to_u64()].token)) }
+        if says.is_shared && !naming.shared.contains(rows[at].idea) { naming.shared.push(rows[at].idea) }
+    }
+    let .Some(own) = namings_of(found, run) else { return naming.finish() }
+    // Whoever holds an idea is compared with the row that stands for all when that has changed, and when all of the hour is known.
+    let changed: Vec<u32> = []
+    for at in 0..own.events.len() {
+        let event = own.events[at]
+        let hour = std.num.max(event.hour, from)
+        naming.take(own, event, run, hour, found)
+        if event.tag is .None { changed.push(event.idea) }
+        if at + 1 < own.events.len() && own.events[at + 1].hour == event.hour { continue }
+        for idea in changed { naming.compare_holders(idea, run, hour, found) }
+        changed.clear()
+    }
+    naming.finish()
+}
+priv fn Naming.place_of(mut naming: Naming, row: NamedIdea) -> u64 {
+    if naming.places.get_cloned(row) is .Some(place) { return place }
+    let place = naming.rows.len()
+    naming.rows.push(row.clone())
+    naming.places.insert(row.clone(), place)
+    naming.start.push(.None)
+    naming.says.push(.None)
+    naming.now.push(.None)
+    place
+}
+priv fn Naming.take(mut naming: Naming, own: IdeaNamings, event: NameEvent, run: u32, hour: i32, found: [facts.all.Found]) needs { facts.kit.Content } {
+    let place = naming.place_of(NamedIdea { tag: own.text_of(event.tag) ?? "", idea: event.idea, character: event.character })
+    let holding = naming.by_idea.remove(event.idea) ?? []
+    if event.look == NO_LOOK {
+        naming.now[place] = .None
+        holding.retain { held => held != place }
+        naming.by_idea.insert(event.idea, holding)
+        return
+    }
+    naming.meet_word(event.idea, own.text(own.looks[event.look.to_u64()].token))
+    if event.tag is .Some(_) {
+        naming.now[place] = .Some(event.look)
+        if !holding.contains(place) { holding.push(place) }
+        naming.compare(place, event.look, run, hour, found)
+    } else { naming.say(place, event.look, run, hour, found) }
+    naming.by_idea.insert(event.idea, holding)
+}
+priv fn Naming.compare_holders(mut naming: Naming, idea: u32, run: u32, hour: i32, found: [facts.all.Found]) needs { facts.kit.Content } {
+    for held in naming.by_idea.get_cloned(idea) ?? [] { if naming.now[held] is .Some(look) { naming.compare(held, look, run, hour, found) } }
+}
+priv fn Naming.meet_word(mut naming: Naming, idea: u32, word: str) {
+    let held = naming.words.get_cloned(idea) ?? ""
+    if held.is_empty() { naming.words.insert(idea, word.clone()) } else if held != word && !naming.shared.contains(idea) { naming.shared.push(idea) }
+}
+/// A country gets a row of its own when its look follows from the state of the world, has a character, or is another one than all others have.
+/// Once it is there it stays.
+priv fn Naming.compare(mut naming: Naming, place: u64, look: u32, run: u32, hour: i32, found: [facts.all.Found]) needs { facts.kit.Content } {
+    if naming.says[place] is .None && naming.rows[place].character is .None {
+        let own = naming.look_at(run, look, hour, found)
+        let all = naming.places.get_cloned(NamedIdea { tag: "", idea: naming.rows[place].idea, character: .None })
+        let common: Option<NamedAs> = if all is .Some(at) { naming.says[at] } else { .None }
+        let is_other = if common is .Some(says) && !says.is_shared { let other = naming.look_at(says.run, says.look, says.hour, found); naming.compared[other] != naming.compared[own] } else { true }
+        if !is_other && !naming.compared[own].scripted { return }
+    }
+    naming.say(place, look, run, hour, found)
+}
+/// A look that rests on the same as before keeps the hour in whose words it is told.
+priv fn Naming.say(mut naming: Naming, place: u64, look: u32, run: u32, hour: i32, found: [facts.all.Found]) {
+    let is_shared = naming.shared.contains(naming.rows[place].idea)
+    if naming.says[place] is .Some(before) && before.is_shared == is_shared {
+        if is_shared && naming.rows[place].tag.is_empty() { return }
+        if before.run == run && before.look == look { return }
+        if before.run != run && is_same_look(found, before, run, look) { return }
+    }
+    let says = NamedAs { run, look, hour, is_shared }
+    naming.says[place] = .Some(says)
+    naming.steps.push(NameStep { hour, row: place.to_u32(), says })
+}
+/// The place of a look among those that were worked out. One that follows from the state of the world is right for its hour alone, but it
+/// is never compared: it makes a row by itself.
+priv fn Naming.look_at(mut naming: Naming, run: u32, look: u32, hour: i32, found: [facts.all.Found]) -> u64 needs { facts.kit.Content } {
+    if naming.looks.get_cloned((run, look)) is .Some(at) { return at }
+    let at = naming.compared.len()
+    naming.compared.push(if namings_of(found, run) is .Some(own) { found_look(own, look, hour) } else { shared_look() })
+    naming.looks.insert((run, look), at)
+    at
+}
+fn found_look(found: IdeaNamings, look: u32, hour: i32) -> IdeaLook needs { facts.kit.Content } {
+    let own = found.looks[look.to_u64()]
+    idea_look(found.text(own.token), found.text_of(own.seat), found.seen(own), found.country(own), hour)
+}
+/// Whether two looks of different runs rest on the same texts.
+priv fn is_same_look(found: [facts.all.Found], before: NamedAs, run: u32, look: u32) -> bool {
+    let (.Some(old), .Some(new)) = (namings_of(found, before.run), namings_of(found, run)) else { return false }
+    let (a, b) = (old.looks[before.look.to_u64()], new.looks[look.to_u64()])
+    if a.slot != b.slot || old.texts[a.token.to_u64()] != new.texts[b.token.to_u64()] { return false }
+    let of_old = [a.seat, a.own, a.literal, a.no_characters, a.no_words, a.country, a.refused, a.cosmetic, a.name_tag, a.original]
+    let of_new = [b.seat, b.own, b.literal, b.no_characters, b.no_words, b.country, b.refused, b.cosmetic, b.name_tag, b.original]
+    for at in 0..of_old.len() { if old.text_of(of_old[at]) != new.text_of(of_new[at]) { return false } }
+    true
+}
+/// Rows that never came are dropped, and the others stand as they are shown: those for all by idea, then the countries' own by tag, idea and character.
+priv fn Naming.finish(naming: Naming) -> IdeaNamesEntry {
+    let order: Vec<u64> = [at for at in 0..naming.rows.len() if naming.says[at] is .Some(_)]
+    order.sort_by { a, b => row_order(naming.rows[a], naming.rows[b].tag, naming.rows[b].idea, naming.rows[b].character) }
+    let places: Vec<u32> = [0 for _ in 0..naming.rows.len()]
+    for at in 0..order.len() { places[order[at]] = at.to_u32() }
+    IdeaNamesEntry {
+        rows: [naming.rows[at].clone() for at in order], start: [naming.start[at] for at in order]
+        steps: [NameStep { hour: step.hour, row: places[step.row.to_u64()], says: step.says } for step in naming.steps]
+    }
+}
+/// How a row stands to another one. The one that stands for all has an empty tag, so it comes first.
+priv fn row_order(row: NamedIdea, tag: str, idea: u32, character: Option<u32>) -> std.Ordering { row.tag.cmp(tag).then(row.idea.cmp(idea)).then(numbered(row.character).cmp(numbered(character))) }
+/// Nobody comes before everybody.
+priv fn numbered(character: Option<u32>) -> u64 { if character is .Some(id) { id.to_u64() + 1 } else { 0 } }
+
+/// The ids of a row: the run and the place of its look, the hour in whose words it is told, whether two ideas share it, the tag, and the character.
+priv const NAME_IDS: u64 = 6
+/// The rows that a line has gathered up to an hour, whatever can be told of the hour itself. It has no figures. `answer.held` says how long it stays.
+pub fn idea_names(at: record.file.RunHour, entry: IdeaNamesEntry) -> facts.kit.Answer {
+    let answer = facts.kit.Answer.new(at, [])
+    answer.held = entry.held(at.hour)
+    let says = entry.at(at.hour)
+    // The rows of a country come together and share the word of its tag.
+    let last = facts.kit.NameId.Nothing
+    let of = ""
+    for place in 0..says.len() {
+        let .Some(own) = says[place] else { continue }
+        let row: view NamedIdea = entry.rows[place]
+        if row.tag != of {
+            of = row.tag.clone()
+            last = answer.word(of)
+        }
+        answer.keys.push(facts.kit.RowKey { high: if row.tag.is_empty() { 0 } else { numbered(row.character) + 1 }, low: part_key(if row.tag.is_empty() { UNNAMED } else { word_number(row.tag) }, row.idea) })
+        for id in [facts.kit.NameId.Number(own.run.to_u64()), .Number(own.look.to_u64()), .Number(own.hour.to_u32().to_u64()), .Number(if own.is_shared { 1 } else { 0 }), last] { answer.ids.push(id) }
+        answer.ids.push(if row.character is .Some(id) { .Number(id.to_u64()) } else { .Nothing })
+    }
+    answer
+}
+/// The same texts and picture as those of `politics.active-ideas`. `found`: of all runs of the line, because a name may come from an earlier one.
+pub fn idea_names_names(found: [facts.all.Found], answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } {
+    let names = facts.kit.Names.of(7, 1)
+    for row in rows { put_idea_name(found, answer, row.to_u64(), mut names) }
+    names
+}
+priv fn put_idea_name(found: [facts.all.Found], answer: facts.kit.Answer, row: u64, mut names: facts.kit.Names) needs { facts.kit.Content } {
+    let at = row * NAME_IDS
+    let (run, look, hour) = (number_id(answer, at) ?? 0, number_id(answer, at + 1) ?? 0, number_id(answer, at + 2) ?? 0)
+    let is_shared = number_id(answer, at + 3) == .Some(1)
+    let is_common = word_in(answer, at + 4) is .None
+    let .Some(own) = namings_of(found, run.to_u32()) else { push_idea_look(shared_look(), .None, mut names); return }
+    if is_shared && is_common { push_idea_look(shared_look(), .None, mut names); return }
+    let says = found_look(own, look.to_u32(), hour.to_u32().to_i32())
+    if is_shared { says.name = text_missing(SHARED_KEY) }
+    push_idea_look(says, description_of(own.text(own.looks[look].token)), mut names)
+}
+/// `#2166136261`, `GER/2166136261`, `GER/2166136261@412`
+pub fn idea_names_key(answer: facts.kit.Answer, row: u64) -> str {
+    let idea = answer.keys[row].low.to_u32()
+    let .Some(tag) = word_in(answer, row * NAME_IDS + 4) else { return "#$idea" }
+    if number_id(answer, row * NAME_IDS + 5) is .Some(character) { "$tag/$idea@$character" } else { "$tag/$idea" }
+}
+/// The row that names an idea for a country: the one of the character who fills its seat, otherwise the country's, otherwise the one that
+/// stands for all. Three searches by halves at most.
+///
+///     let row = idea_name_row(names, IdeaRun.of(span), "GER")
+pub fn idea_name_row(names: facts.kit.Answer, run: IdeaRun, tag: str) -> Option<u64> {
+    if run.character is .Some(_) && row_with(names, tag, run.idea, run.character) is .Some(row) { return .Some(row) }
+    if row_with(names, tag, run.idea, .None) is .Some(row) { return .Some(row) }
+    row_with(names, "", run.idea, .None)
+}
+priv fn row_with(names: facts.kit.Answer, tag: str, idea: u32, character: Option<u32>) -> Option<u64> {
+    let (from, to) = (0u64, names.keys.len())
+    while from < to {
+        let middle = (from + to) / 2
+        let of: Option<u32> = if number_id(names, middle * NAME_IDS + 5) is .Some(id) { .Some(id.to_u32()) } else { .None }
+        let row = NamedIdea { tag: word_in(names, middle * NAME_IDS + 4) ?? "", idea: names.keys[middle].low.to_u32(), character: of }
+        match row_order(row, tag, idea, character) {
+            .Less => from = middle + 1
+            .Equal => return .Some(middle)
+            .Greater => to = middle
+        }
+    }
+    .None
+}

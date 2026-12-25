@@ -1,0 +1,187 @@
+/// The options that many views offer. A constant is the name by which an option is saved and asked for, the function beside it what is
+/// offered: `[top_option(), follow_option(), countries_option(), legend_option(), hidden_option()]`.
+namespace views.shared
+
+/// The words for an option that is the measure of a widget.
+pub const MEASURE_LABEL: str = "Measure"
+
+priv fn toggle_offer(name: str, label: str, default: bool) -> Offer { Offer { name: name.clone(), label: label.clone(), kind: .Toggle { default } } }
+priv fn choice_offer(name: str, label: str, choices: [(str, str)], default: str) -> Offer { Offer { name: name.clone(), label: label.clone(), kind: .Choice { choices: [(choice.0.clone(), choice.1.clone()) for choice in choices], default: default.clone() } } }
+
+// Which countries.
+pub const TOP: str = "top"
+pub const FOLLOW: str = "follow"
+pub const COUNTRIES: str = "countries"
+pub const COUNTRY: str = "country"
+pub const ONE_COUNTRY: str = "oneCountry"
+pub const SCOPE: str = "scope"
+priv const TOP_AT_FIRST: u32 = 10
+priv const SHOWN_AT_FIRST: u32 = 9
+priv fn count_shown(default: u32) -> Offer { Offer { name: TOP.clone(), label: "Countries Shown", kind: .Count { min: 1, max: 1_500, default: .Some(default) } } }
+/// "Countries Shown": 10, or 9 where they share one bar or one area.
+pub fn top_option() -> Offer { count_shown(TOP_AT_FIRST) }
+pub fn shown_option() -> Offer { count_shown(SHOWN_AT_FIRST) }
+/// The numbers that a menu offers for it.
+pub fn top_choices(offer: Offer) -> Vec<u32> {
+    let at_first: Option<u32> = if offer.kind is .Count { default, .. } { default } else { .None }
+    if at_first == .Some(SHOWN_AT_FIRST) { [5, 9, 15] } else { [5, 10, 15, 20] }
+}
+/// "Always Show"
+pub fn follow_option() -> Offer { Offer { name: FOLLOW.clone(), label: "Always Show", kind: .Country } }
+pub fn countries_option() -> Offer { Offer { name: COUNTRIES.clone(), label: "Countries", kind: .Countries } }
+pub fn country_option() -> Offer { Offer { name: COUNTRY.clone(), label: "Country", kind: .Country } }
+/// "Single Country", and the two options of which it shows one.
+pub fn one_country_option() -> Offer { toggle_offer(ONE_COUNTRY, "Single Country", false) }
+pub fn single_option() -> Offer { country_option().shown(on(ONE_COUNTRY)) }
+pub fn multiple_option() -> Offer { countries_option().shown(off(ONE_COUNTRY)) }
+/// "Countries": the selected one, every one, or chosen ones.
+pub const SELECTED: str = "selected"
+pub const EVERY: str = "every"
+pub const CHOSEN: str = "chosen"
+pub fn scope_option() -> Offer { choice_offer(SCOPE, "Countries", [(SELECTED, "Selected Country"), (EVERY, "Every Country"), (CHOSEN, "Chosen Countries")], SELECTED) }
+
+// How a widget looks: a view gets these by itself where they apply (`Sheet.looks`).
+pub const HIGHLIGHT: str = "highlight"
+pub const RANK_CHANGES: str = "rankChanges"
+pub const COUNTRY_NAMES: str = "countryNames"
+fn highlight_option() -> Offer { toggle_offer(HIGHLIGHT, "Highlight Selected Country", true) }
+fn rank_changes_option() -> Offer { toggle_offer(RANK_CHANGES, "Rank Changes", true) }
+fn country_names_option() -> Offer { toggle_offer(COUNTRY_NAMES, "Country Names", true) }
+
+// Charts and bars.
+pub const LEGEND: str = "legend"
+pub const HIDDEN: str = "hidden"
+pub const SPLIT: str = "split"
+pub const SHOW_AS: str = "showAs"
+pub const BAR_LABELS: str = "barLabels"
+pub const RATIO: str = "ratio"
+pub const ORDER: str = "order"
+pub const MEMBERS: str = "members"
+pub const COLOUR: str = "colour"
+pub const ICONS_ON_BARS: str = "iconsOnBars"
+pub const BY_CATEGORY: str = "byCategory"
+pub const COUNT: str = "count"
+pub const SHARE: str = "share"
+pub const RATIO_DECIMALS: u8 = 2
+const WHEN_NEEDED: str = "when-needed"
+pub fn legend_option() -> Offer { choice_offer(LEGEND, "Legend", [(WHEN_NEEDED, "When Needed"), ("top", "Top"), ("bottom", "Bottom"), ("side", "Side")], WHEN_NEEDED) }
+/// Hidden parts and lines, chosen in the legend.
+pub fn hidden_option() -> Offer { Offer { name: HIDDEN.clone(), label: "Hidden", kind: .Keys } }
+/// "Ratio" beside pairs of bars.
+pub fn ratio_option() -> Offer { toggle_offer(RATIO, "Ratio", true) }
+/// Off at first. `label`: "Split Bars By Type".
+pub fn split_option(label: str) -> Offer { toggle_offer(SPLIT, label, false) }
+/// "Show As": counts or shares. `default`: `COUNT` or `SHARE`.
+pub fn show_as_option(default: str) -> Offer { choice_offer(SHOW_AS, "Show As", [(COUNT, "Count"), (SHARE, "Share")], default) }
+/// What every mix offers: how it is shown, and labels on its bars.
+pub fn mix_options() -> Vec<Offer> { [show_as_option(COUNT), toggle_offer(BAR_LABELS, "Labels On Bars", true)] }
+
+// Charts over time.
+pub const WINDOW: str = "window"
+pub const WHOLE_TIME: str = "start"
+pub const LAST_MONTH: str = "month"
+pub const END_LABELS: str = "endLabels"
+pub const LOG_SCALE: str = "log"
+pub const AXIS: str = "axis"
+pub const AXIS_FROM: str = "from"
+pub const AXIS_TO: str = "to"
+pub const MONTH_COLUMNS: str = "columns"
+pub const MONTH_AXIS: str = "time"
+const LAST_QUARTER: str = "quarter"
+const LAST_YEAR: str = "year"
+priv const AXIS_AUTO: str = "auto"
+priv const AXIS_CUSTOM: str = "custom"
+priv const AXIS_BOUND: i64 = 1_000_000_000
+/// "Live Window": from the start of the campaign, or the last year, three months or month. `default`: which at first.
+pub fn window_option(default: str) -> Offer { choice_offer(WINDOW, "Live Window", [(WHOLE_TIME, "From Campaign Start"), (LAST_YEAR, "Last Year"), (LAST_QUARTER, "Last 3 Months"), (LAST_MONTH, "Last Month")], default) }
+pub fn end_labels_option() -> Offer { toggle_offer(END_LABELS, "End Labels", true) }
+pub fn log_scale_option() -> Offer { toggle_offer(LOG_SCALE, "Log Scale", false) }
+priv fn axis_option() -> Offer { choice_offer(AXIS, "Value Axis", [(AXIS_AUTO, "Auto"), (AXIS_CUSTOM, "Custom")], AXIS_AUTO) }
+priv fn axis_end(name: str, label: str) -> Offer { Offer { name: name.clone(), label: label.clone(), kind: .Number { min: -AXIS_BOUND, max: AXIS_BOUND } } }
+/// The ends of an axis that is set by hand.
+priv fn custom_ends() -> Vec<Offer> { [axis_end(AXIS_FROM, "From").shown(equal(AXIS, AXIS_CUSTOM)), axis_end(AXIS_TO, "To").shown(equal(AXIS, AXIS_CUSTOM))] }
+/// "Value Axis" from and to, always offered: the older charts have them so.
+pub fn plain_axis_options() -> Vec<Offer> { [axis_end(AXIS_FROM, "Value Axis From"), axis_end(AXIS_TO, "Value Axis To")] }
+priv fn chart_offers(move first: Vec<Offer>) -> Vec<Offer> {
+    let all = move first
+    let ends = custom_ends()
+    for end in move ends { all.push(move end) }
+    all
+}
+/// The window, labels, scale and axis of a chart of lines, the axis' ends only while it is set by hand.
+pub fn line_chart_options() -> Vec<Offer> { chart_offers([window_option(WHOLE_TIME), end_labels_option(), log_scale_option(), axis_option()]) }
+/// The same for a chart that can be split into parts: no end labels and no logarithms while it is.
+pub fn split_line_chart_options() -> Vec<Offer> { chart_offers([window_option(WHOLE_TIME), end_labels_option().shown(off(SPLIT)), log_scale_option().shown(off(SPLIT)), axis_option()]) }
+/// A chart of areas with counts or shares, and one of shares alone.
+pub fn area_count_options(default: str) -> Vec<Offer> { chart_offers([window_option(WHOLE_TIME), show_as_option(default), end_labels_option(), axis_option().shown(equal(SHOW_AS, COUNT))]) }
+pub fn area_options() -> Vec<Offer> { [window_option(WHOLE_TIME), end_labels_option()] }
+const BY_YEAR: str = "year"
+const BY_MONTH: str = "month"
+const FOLDED: str = "fold"
+const TRUE_TIME: str = "true"
+/// "Columns" by year or month, and whether months without a recording are folded away.
+pub fn month_columns_option() -> Offer { choice_offer(MONTH_COLUMNS, "Columns", [(BY_YEAR, "By Year"), (BY_MONTH, "By Month")], BY_YEAR) }
+pub fn month_axis_option() -> Offer { choice_offer(MONTH_AXIS, "Time Axis", [(FOLDED, "Fold Unrecorded Months"), (TRUE_TIME, "True Time")], FOLDED) }
+
+// Breakdowns.
+pub const PART_LABELS: str = "labels"
+pub const SHOW_LEGEND: str = "showLegend"
+pub const IC_DECIMALS: str = "icDecimals"
+pub const DECIMALS: str = "decimals"
+pub fn labels_on_bar_option() -> Offer { toggle_offer(PART_LABELS, "Labels On Bar", true) }
+pub fn labels_on_ring_option() -> Offer { toggle_offer(PART_LABELS, "Labels On Ring", true) }
+pub fn show_legend_option() -> Offer { toggle_offer(SHOW_LEGEND, "Show Legend", false) }
+priv fn decimals_offer(name: str, label: str) -> Offer { Offer { name: name.clone(), label: label.clone(), kind: .Count { min: 0, max: value.format.MAX_DISPLAY_DECIMALS.to_u32(), default: .Some(0) } } }
+pub fn ic_decimals_option() -> Offer { decimals_offer(IC_DECIMALS, "IC Decimals") }
+pub fn decimals_option() -> Offer { decimals_offer(DECIMALS, "Decimals") }
+/// The format that such an option asks for.
+pub fn chosen_decimals(options: Options, name: str) -> value.format.Format { .Number(value.format.NumberFormat { decimals: std.num.min(options.count(name) ?? 0, 255).to_u8() }) }
+
+// Flows.
+pub const PERIOD: str = "flow-period"
+pub const SINCE: str = "flow-since"
+pub const UNTIL: str = "flow-until"
+pub const BETWEEN: str = "between"
+const RATE_NOW: str = "rate"
+const TOTAL_SO_FAR: str = "total"
+/// "Period": what goes now, or what has gone in all.
+pub fn period_option() -> Offer { choice_offer(PERIOD, "Period", [(RATE_NOW, "Rate"), (TOTAL_SO_FAR, "Total")], RATE_NOW) }
+priv fn hour_offer(name: str, label: str) -> Offer { Offer { name: name.clone(), label: label.clone(), kind: .Number { min: std.i32.MIN.to_i64(), max: std.i32.MAX.to_i64() } } }
+pub fn since_option() -> Offer { hour_offer(SINCE, "Since") }
+pub fn until_option() -> Offer { hour_offer(UNTIL, "Until") }
+/// "Chosen Countries Show": two choices, the first at first.
+pub fn between_option(choices: [(str, str)]) -> Offer { choice_offer(BETWEEN, "Chosen Countries Show", choices, choices[0].0) }
+
+// Logs.
+pub const SEARCH: str = "search"
+pub const SORT: str = "sort"
+pub const REVERSED: str = "reversed"
+/// The choice of `SORT` by which a log stands as it was written.
+pub const BY_DATE: str = "date"
+pub fn search_option() -> Offer { Offer { name: SEARCH.clone(), label: "Search", kind: .Text { max: 120 } } }
+pub fn reversed_option() -> Offer { toggle_offer(REVERSED, "Reverse Order", false) }
+
+/// "Country Order" of a matrix and "Region Order" of lanes, both set by dragging.
+pub const MATRIX_ORDER: str = "countryOrder"
+pub const LANE_ORDER: str = "laneOrder"
+/// The regions that a widget with lanes shows, unless it shows all.
+pub const PICKED_REGIONS: str = "regions"
+pub fn matrix_order_option() -> Offer {
+    let choices = Choices { dataset: .Countries, label: "name", art: .Some("art"), choose: "Choose Countries", find: "Find A Country", unset: .Every }
+    Offer { name: MATRIX_ORDER.clone(), label: "Country Order", kind: .Rows(Box.new(choices)) }
+}
+pub fn lane_order_option(move choices: Choices) -> Offer { Offer { name: LANE_ORDER.clone(), label: "Region Order", kind: .Rows(Box.new(choices)) } }
+
+priv const CHART_LOOKS: [str; 20] = [
+    LEGEND, SHOW_AS, BAR_LABELS, END_LABELS, LOG_SCALE, AXIS, AXIS_FROM, AXIS_TO, RATIO, ORDER, MEMBERS, COLOUR, ICONS_ON_BARS, BY_CATEGORY, MONTH_COLUMNS, MONTH_AXIS
+    HIGHLIGHT, RANK_CHANGES, COUNTRY_NAMES, "efficiencyBar"
+]
+priv const BREAKDOWN_LOOKS: [str; 4] = [PART_LABELS, SHOW_LEGEND, IC_DECIMALS, DECIMALS]
+/// Options that a section of the settings gathers: what counts as the look of a chart or a table, and in a breakdown also the look of its
+/// parts.
+pub fn is_chart_look(name: str, family: Family) -> bool { CHART_LOOKS.any({ own => own == name }) || (family == .Breakdown && BREAKDOWN_LOOKS.any({ own => own == name })) }
+/// The section of an option that is one of the kinds of events or states a table can show: "War And Peace".
+pub fn kind_section(name: str) -> Option<str> {
+    for kind in every_row_kind() { if kind.option() == name { return .Some(kind.section()) } }
+    .None
+}

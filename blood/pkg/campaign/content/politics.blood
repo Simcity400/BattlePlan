@@ -1,0 +1,557 @@
+/// Ideas, characters, decisions, focuses, events, governments and factions, for whoever knows only their tokens.
+namespace campaign.content
+
+/// The answer with its reason as a plain text, as datasets take it.
+fn told<T>(move answer: Result<T, content.Refused>) -> Result<T, str> { match move answer { .Ok(own) => .Ok(own), .Err(refused) => .Err(refused.why) } }
+/// Whether the sprite is declared: its name if so, otherwise the reason in the words of whoever asks.
+fn Content.declared_or(own: Content, sprite: str, whose: str) -> Result<Option<str>, str> {
+    match (try own.declares_sprite(sprite)) {
+        .Ok(true) => .Ok(.Some(sprite.clone()))
+        .Ok(false) => .Err("$whose: sprite $sprite is not declared in the recording's content")
+        .Err(refused) => .Err(refused.why.clone())
+    }
+}
+
+// Ideas
+
+priv fn Content.with_politics<R>(own: Content, f: (Politics) -> Result<R, content.Refused>) -> R fails { content.Refused } {
+    own.ask(.Ideas) { piece => match piece { .Ideas(held) => f(held.view()), _ => .Err(piece.refusal()) } }?
+}
+/// One idea of the files, if they have it.
+priv fn Content.static_idea(own: Content, token: str) -> Option<content.politics.ideas.StaticIdea> fails { content.Refused } {
+    own.with_politics({ politics => match (try politics.ideas.idea(token)) { .Ok(.Some(idea)) => .Ok(.Some(idea.to_owned())), .Ok(.None) => .Ok(.None), .Err(gap) => .Err(refusal(gap.text())) } })?
+}
+fn Content.idea(own: Content, token: str) -> Option<facts.rules.Idea> fails { content.Refused } {
+    own.check_key(.Ideas, token)?
+    let found: Option<facts.rules.Idea> = own.with_politics({ politics => match (try politics.ideas.idea(token)) {
+        .Ok(.Some(idea)) => {
+            let name_key: Option<str> = if idea.name is .Some(name) && !name.is_empty() { .Some(name.clone()) } else { .None }
+            .Ok(.Some(facts.rules.Idea { name_key, law: idea.law, slot: politics.ideas.group_of(idea) }))
+        }
+        .Ok(.None) => .Ok(.None)
+        .Err(gap) => .Err(refusal(gap.text()))
+    } })?
+    own.known(.Ideas, found)?
+}
+fn Content.idea_name(own: Content, query: facts.rules.IdeaQuery) -> Option<facts.rules.IdeaName> fails { content.Refused } {
+    own.check_key(.IdeasAndCharacters, query.token)?
+    let look = content.politics.idea_names.CountryLook {
+        name_tag: query.name_tag.clone(), original_or_own_tag: .Ok(query.original_or_own_tag.clone()), cosmetic_tag: query.cosmetic_tag.clone()
+        civil_war: if query.civil_war is .Some(fights) { .Ok(fights) } else { .Err("whether the country is in a civil war is not recorded") }
+    }
+    let country = content.politics.idea_names.IdeaCountry { tag: query.tag.clone(), slot: query.slot, look: .Some(look) }
+    let found: Option<facts.rules.IdeaName> = own.with_politics({ politics =>
+        match (try politics.ideas.idea(query.token)) {
+            .Err(gap) => .Err(refusal(gap.text()))
+            .Ok(.None) => .Ok(.None)
+            .Ok(.Some(_)) => match politics.names {
+                .Err(why) => .Err(refusal(why.clone()))
+                .Ok(names) => try own.with_any_texts({ texts => match (try content.politics.idea_names.idea_name_static(politics.ideas, names, texts, query.token, country)) {
+                    .Ok(.Key(key)) => .Ok(.Some(facts.rules.IdeaName.Key(key.clone())))
+                    .Ok(.Generated(name)) => .Ok(.Some(facts.rules.IdeaName.Generated(name.clone())))
+                    .Err(refused) => .Err(refused.clone())
+                } })
+            }
+        }
+    })?
+    own.known(.IdeasAndCharacters, found)?
+}
+fn Content.idea_description_key(own: Content, token: str) -> Option<str> fails { content.Refused } {
+    own.check_key(.Ideas, token)?
+    let idea = own.static_idea(token)?
+    if idea is .None { let _ = own.known<bool>(.Ideas, .None)? }
+    let base = if idea is .Some(held) { held.token.clone() } else { token.clone() }
+    let keys: Vec<str> = ["${base}_desc"]
+    if idea is .Some(held) && held.name is .Some(name) { keys.push("${name}_desc") }
+    let found: Option<str> = own.with_any_texts({ texts => .Ok(first_with_text(texts, keys)) })?
+    own.known(.Ideas, found)?
+}
+priv fn first_with_text(texts: content.texts.localisation.Localisation, keys: [str]) -> Option<str> {
+    for key in keys { if texts.get(key) is .Some(_) { return .Some(key.clone()) } }
+    .None
+}
+fn Content.idea_icon(own: Content, token: str, character: Option<str>, tag: Option<str>) -> Option<facts.rules.IconAsset> fails { content.Refused } {
+    own.check_key(.Ideas, token)?
+    let found = own.icon_of_idea(token, character, tag)?
+    own.known(.Ideas, found)?
+}
+priv fn Content.icon_of_idea(own: Content, token: str, character: Option<str>, tag: Option<str>) -> Option<facts.rules.IconAsset> fails { content.Refused } {
+    if own.static_idea(token)? is .Some(idea) {
+        return if own.first_declared(idea.sprite_candidates(tag))? is .Some(name) { .Some(.Sprite(name)) } else { .None }
+    }
+    let role: Option<facts.rules.AdvisorRole> = own.with_characters({ characters => match characters.advisor(token) {
+        .Ok(.Some(held)) => .Ok(.Some(facts.rules.AdvisorRole { character: held.character.clone(), slot: held.slot.clone() }))
+        _ => .Ok(.None)
+    } })?
+    let whose: Option<str> = .None
+    if role is .Some(advisor) { whose = .Some(advisor.character.clone()) }
+    if character is .Some(named) && !named.is_empty() { whose = .Some(named.clone()) }
+    if whose is .Some(script_token) && own.character_info(script_token)? is .Some(info) {
+        match info.small_portrait {
+            .Ok(.Some(asset)) => return .Some(asset.clone())
+            .Err(why) => fail refusal(why.clone())
+            .Ok(.None) => ()
+        }
+    }
+    let fallback = "GFX_idea_$token"
+    if own.declares_sprite(fallback)? { .Some(.Sprite(fallback)) } else { .None }
+}
+
+priv fn Content.with_tags<R>(own: Content, f: (content.politics.ideas.IdeaTags) -> Result<R, content.Refused>) -> R fails { content.Refused } {
+    own.ask(.IdeaTags) { piece => match piece { .IdeaTags(held) => f(held.view()), _ => .Err(piece.refusal()) } }?
+}
+/// A category with its slots; those of characters are counted together under one name.
+fn category_info(category: content.politics.ideas.IdeaCategory) -> facts.rules.IdeaCategory {
+    let slots: Vec<facts.rules.IdeaSlot> = [facts.rules.IdeaSlot { token: slot.clone(), character: false, seats: 1 } for slot in category.slots]
+    for seat in category.character_slots {
+        match slots.find_index({ slot => slot.character && slot.token == seat }) {
+            .Some(at) => slots[at].seats = slots[at].seats.saturating_add(1)
+            .None => slots.push(facts.rules.IdeaSlot { token: seat.clone(), character: true, seats: 1 })
+        }
+    }
+    facts.rules.IdeaCategory { token: category.name.clone(), kind: category.kind.clone(), hidden: category.hidden, politics_tab: category.politics_tab, slots }
+}
+fn Content.idea_category(own: Content, slot: str) -> Option<str> fails { content.Refused } {
+    own.check_key(.IdeaTags, slot)?
+    let found: Option<str> = own.with_tags({ tags =>
+        let (categories, gap) = tags.categories()
+        match categories.find_index({ category => category.slots.contains(slot) }) {
+            .Some(at) => .Ok(.Some(categories[at].name.clone()))
+            .None => if gap is .Some(unknown) { .Err(refusal(unknown.text())) } else { .Ok(.None) }
+        }
+    })?
+    own.known(.IdeaTags, found)?
+}
+fn Content.idea_categories(own: Content) -> facts.rules.IdeaCategories fails { content.Refused } {
+    own.check_whole(.IdeaTags)?
+    own.with_tags({ tags =>
+        let (categories, gap) = tags.categories()
+        .Ok(facts.rules.IdeaCategories { categories: [category_info(category) for category in categories], gap: if gap is .Some(unknown) { .Some(unknown.text()) } else { .None } })
+    })?
+}
+fn Content.idea_category_info(own: Content, name: str) -> Option<facts.rules.IdeaCategory> fails { content.Refused } {
+    own.check_key(.IdeaTags, name)?
+    let found: Option<facts.rules.IdeaCategory> = own.with_tags({ tags => match (try tags.resolve(name)) { .Ok(.Some(category)) => .Ok(.Some(category_info(category))), .Ok(.None) => .Ok(.None), .Err(gap) => .Err(refusal(gap.text())) } })?
+    own.known(.IdeaTags, found)?
+}
+
+// Characters
+
+priv fn Content.with_characters<R>(own: Content, f: (content.names.characters.StaticCharacters) -> Result<R, content.Refused>) -> R fails { content.Refused } {
+    own.ask(.Characters) { piece => match piece { .Characters(held) => f(held.view()), _ => .Err(piece.refusal()) } }?
+}
+fn Content.character(own: Content, script_token: str) -> Option<facts.rules.CharacterInfo> fails { content.Refused } {
+    own.check_key(.Characters, script_token)?
+    let found = own.character_info(script_token)?
+    own.known(.Characters, found)?
+}
+/// A portrait as the files name it: the first of the roles that has one.
+priv enum Portrait { Nothing, Named(str), Unsure(str) }
+priv fn Content.character_info(own: Content, token: str) -> Option<facts.rules.CharacterInfo> fails { content.Refused } {
+    let read: Option<(Result<Option<str>, str>, Portrait)> = own.with_characters({ characters =>
+        let name = characters.name(token)
+        let portraits = characters.small_portraits(token)
+        if name is .Ok(.None) && portraits is .Ok(.None) { .Ok(.None) } else { .Ok(.Some((name_key_of(token, name), portrait_of(token, portraits)))) }
+    })?
+    let .Some((name_key, portrait)) = move read else { return .None }
+    let small_portrait: Result<Option<facts.rules.IconAsset>, str> = match portrait {
+        .Nothing => .Ok(.None)
+        .Unsure(why) => .Err(why.clone())
+        .Named(name) => match (try own.declares_sprite(name)) {
+            .Ok(true) => .Ok(.Some(.Sprite(name.clone())))
+            .Ok(false) => if name.starts_with("GFX_") { .Err("character $token: portrait sprite $name is not declared in the recording's content") } else { .Ok(.Some(.Texture(name.clone()))) }
+            .Err(refused) => .Err(refused.why.clone())
+        }
+    }
+    .Some(facts.rules.CharacterInfo { name_key, small_portrait })
+}
+priv fn name_key_of(token: str, found: Result<Option<view content.names.characters.Authored>, content.parser.Gap>) -> Result<Option<str>, str> {
+    match found {
+        .Err(gap) => .Err(gap.text())
+        .Ok(.None) => .Ok(.None)
+        .Ok(.Some(authored)) => match authored {
+            .Missing => .Ok(.None)
+            .Asset(key) => .Ok(.Some(key.clone()))
+            .Unknown(cause) => .Err(cause.clone())
+            .Ambiguous(keys) => .Err("character $token: alternatives name different keys (${std.text.join(keys.to_vec_cloned(), ", ")})")
+        }
+    }
+}
+priv fn portrait_of(token: str, found: Result<Option<[(u8, content.names.characters.Authored)]>, content.parser.Gap>) -> Portrait {
+    match found {
+        .Err(gap) => .Unsure(gap.text())
+        .Ok(.None) => .Nothing
+        .Ok(.Some(roles)) => {
+            for (number, authored) in roles {
+                let role = if number.to_u64() < content.names.characters.PORTRAIT_ROLES.len() { content.names.characters.PORTRAIT_ROLES[number.to_u64()].clone() } else { "" }
+                match authored {
+                    .Asset(name) => return .Named(name.clone())
+                    .Ambiguous(names) => return .Unsure("character $token: small portrait ($role) is ambiguous: ${quoted_set(names)}")
+                    .Unknown(cause) => return .Unsure("character $token: small portrait ($role) is unknown: $cause")
+                    .Missing => ()
+                }
+            }
+            .Nothing
+        }
+    }
+}
+/// A set of texts as Rust's `{:?}` writes it.
+fn quoted_set(names: std.BTreeSet<str>) -> str { "{${std.text.join([game.text.quoted(name) for name in names.to_vec_cloned()], ", ")}}" }
+fn Content.advisor(own: Content, idea_token: str) -> Option<facts.rules.AdvisorRole> fails { content.Refused } {
+    own.check_key(.IdeasAndCharacters, idea_token)?
+    let found: Option<facts.rules.AdvisorRole> = own.with_characters({ characters => match characters.advisor(idea_token) {
+        .Ok(.Some(role)) => .Ok(.Some(facts.rules.AdvisorRole { character: role.character.clone(), slot: role.slot.clone() }))
+        .Ok(.None) => .Ok(.None)
+        .Err(gap) => .Err(refusal(gap.text()))
+    } })?
+    own.known(.IdeasAndCharacters, found)?
+}
+
+// Decisions
+
+priv fn Content.with_decision<R>(own: Content, token: str, f: (content.politics.decisions.Decision) -> Result<R, content.Refused>) -> Option<R> fails { content.Refused } {
+    own.ask(.Decisions) { piece => match piece {
+        .Decisions(held) => match (try held.view().decision(token)) {
+            .Ok(.Some(decision)) => match f(decision) { .Ok(answer) => .Ok(.Some(answer)), .Err(refused) => .Err(refused) }
+            .Ok(.None) => .Ok(.None)
+            .Err(refused) => .Err(refused.clone())
+        }
+        _ => .Err(piece.refusal())
+    } }?
+}
+fn Content.decision(own: Content, token: str) -> Option<facts.rules.Decision> fails { content.Refused } {
+    own.check_key(.Decisions, token)?
+    let found: Option<facts.rules.Decision> = own.with_decision(token, { decision => match (try utf8(decision.category, "The decision's category")) {
+        .Ok(category) => .Ok(facts.rules.Decision { category: category.clone(), state_in_title: decision.has_state_targets || !decision.highlight_conditions.is_empty(), cost: cost_of(decision.cost) })
+        .Err(refused) => .Err(refused.clone())
+    } })?
+    own.known(.Decisions, found)?
+}
+/// Nothing when the cost is worked out by a script.
+fn cost_of(raw: [u8]) -> Option<value.number.Fixed> {
+    let text = std.text.from_utf8_slice(raw) catch { std.Malformed { .. } => return .None }
+    (try value.number.Fixed.parse(game.text.trim(text))).ok()
+}
+fn Content.decision_name_key(own: Content, token: str, tag: str, cosmetic: str, ruling_group: str) -> Option<str> fails { content.Refused } {
+    own.check_key(.Decisions, token)?
+    let found: Option<str> = own.with_decision(token, { decision => try own.with_any_texts({ texts => try decision.name_key(tag, cosmetic, ruling_group, { key => texts.defines(key) }) }) })?
+    own.known(.Decisions, found)?
+}
+fn Content.decision_icon(own: Content, token: str) -> Option<str> fails { content.Refused } {
+    own.check_key(.Decisions, token)?
+    // The sprites to look for, and why the first choice is not known if so.
+    let read: Option<(Vec<str>, Option<str>)> = own.with_decision(token, { decision => try icon_candidates(decision) })?
+    let .Some((candidates, unsure)) = own.known(.Decisions, move read)? else { return .None }
+    if own.first_declared(candidates)? is .Some(name) { return .Some(name) }
+    fail refusal(unsure ?? "no sprite of ${std.text.join(candidates, ", ")} is declared in the recording's content")
+}
+priv fn icon_candidates(decision: content.politics.decisions.Decision) -> (Vec<str>, Option<str>) fails { content.Refused } {
+    let unsure: Option<str> = if decision.icon_refusal is .Some(why) { .Some(why.clone()) } else if decision.icons.len() > 1 { .Some("its icon is chosen by triggers whose historical inputs the recording does not hold") } else { .None }
+    if unsure is .Some(_) {
+        let all = decision.sprite_candidates(.None)?
+        all.truncate(1)
+        return (all, unsure)
+    }
+    let chosen: Option<str> = if decision.icons.len() == 1 { .Some(decision.icons[0].text.clone()) } else { .None }
+    (decision.sprite_candidates(chosen)?, unsure)
+}
+
+// Focuses
+
+priv fn Content.with_focus<R>(own: Content, token: str, is_continuous: bool, f: (content.focus.StaticFocus) -> Result<R, content.Refused>) -> Option<R> fails { content.Refused } {
+    own.ask(if is_continuous { .ContinuousFocuses } else { .Focuses }) { piece => match piece {
+        .Focuses(held) => match (try held.view().get(token)) {
+            .Ok(.Some(focus)) => match f(focus) { .Ok(answer) => .Ok(.Some(answer)), .Err(refused) => .Err(refused) }
+            .Ok(.None) => .Ok(.None)
+            .Err(gap) => .Err(refusal("focus $token: ${gap.text()}"))
+        }
+        _ => .Err(piece.refusal())
+    } }?
+}
+fn Content.focus_name_key(own: Content, token: str) -> Option<str> fails { content.Refused } {
+    own.check_key(.Focuses, token)?
+    let found: Option<str> = own.with_focus(token, false, { focus => .Ok(focus.localisation(token).to_owned()) })?
+    own.known(.Focuses, found)?
+}
+fn Content.focus_details(own: Content, token: str, is_continuous: bool, tag: Option<str>) -> Option<facts.rules.FocusDetails> fails { content.Refused } {
+    let folders: Folders = if is_continuous { .ContinuousFocuses } else { .Focuses }
+    own.check_key(folders, token)?
+    let read: Option<(str, Option<f64>, Vec<str>, content.focus.StaticIcon)> = own.with_focus(token, is_continuous, { focus => .Ok((focus.localisation(token).to_owned(), focus.cost, focus.button_sprite_overrides(token, tag), focus.icon.clone())) })?
+    let .Some((name_key, cost, overrides, icon)) = own.known(folders, move read)? else { return .None }
+    let days: Result<Option<i64>, str> = .Ok(.None)
+    if !is_continuous && cost is .Some(points) {
+        days = match (try own.with_defines({ defines => try defines.number("NFocus", "FOCUS_POINT_DAYS") })) { .Ok(each) => .Ok(focus_duration(points, each)), .Err(refused) => .Err(refused.why.clone()) }
+    }
+    .Some(facts.rules.FocusDetails { name_key, days, icon: told(try own.icon_of_focus(token, overrides, icon)) })
+}
+/// The days that a focus takes, in hundred thousandths.
+fn focus_duration(cost: f64, point_days: f64) -> Option<i64> {
+    if !cost.is_finite() || cost <= 0.0 || !point_days.is_finite() || point_days <= 0.0 { return .None }
+    let days = cost * point_days
+    if !days.is_finite() || days <= 0.0 { return .None }
+    let scaled = (days * 100000.0).round()
+    if !scaled.is_finite() || scaled <= 0.0 || scaled > std.i64.MAX.to_f64() { return .None }
+    let raw = scaled.to_i64()
+    if raw > 0 { .Some(raw) } else { .None }
+}
+priv fn Content.icon_of_focus(own: Content, token: str, overrides: Vec<str>, icon: content.focus.StaticIcon) -> facts.rules.FocusIcon fails { content.Refused } {
+    if own.first_declared(overrides)? is .Some(name) { return .Sprite(name) }
+    match icon {
+        .Chosen(chosen) => {
+            let name = chosen.clone() ?? content.focus.UNKNOWN_ICON.clone()
+            if !own.declares_sprite(name)? { fail refusal("focus $token: sprite $name is not declared in the recording's content") }
+            .Sprite(name)
+        }
+        .TriggerDependent(icons) => {
+            let fallback: Option<str> = .None
+            for one in icons.cases {
+                let is_open = if one.trigger is .Some(items) { items.is_empty() } else { true }
+                if is_open && fallback is .None { fallback = .Some(one.key.clone()) }
+            }
+            .Scripted { fallback }
+        }
+        .Error(why) => fail refusal(why.clone())
+    }
+}
+/// The pictures that triggers choose from, for `Telling`.
+fn Content.focus_choices(own: Content, token: str, is_continuous: bool) -> content.script.scripted_keys.ScriptedKey fails { content.Refused } {
+    let found: Option<content.script.scripted_keys.ScriptedKey> = own.with_focus(token, is_continuous, { focus => if focus.icon is .TriggerDependent(icons) { .Ok(icons.clone()) } else { .Err(refusal("focus $token has no scripted icon")) } })?
+    found ?? fail refusal("focus $token has no scripted icon")
+}
+
+// Events
+
+/// Looks at an event. One that nobody read yet is noted for `surprises`.
+priv fn Content.with_event<R>(own: Content, token: str, f: (HeldEvent) -> Result<R, content.Refused>) -> R fails { content.Refused } {
+    let found: Option<R> = own.ask(.Events) { piece => match piece {
+        .Events(held) => match held.view().get_view(token) { .None => .Ok(.None), .Some(event) => match f(event) { .Ok(answer) => .Ok(.Some(answer)), .Err(refused) => .Err(refused) } }
+        _ => .Err(piece.refusal())
+    } }?
+    if move found is .Some(answer) { return answer }
+    own.asked.with { mut asked => if !asked.events.contains(token) { asked.events.push(token.clone()) } }
+    fail refusal(NOT_YET.clone())
+}
+priv fn usable(held: HeldEvent) -> view content.events.Event from { held } fails { content.Refused } {
+    if lent_ok(held.event) is .Some(event) {
+        if event.refused is .Some(why) { fail refusal(why.clone()) }
+        return event
+    }
+    fail refusal(if held.event is .Err(why) { why.clone() } else { "" })
+}
+priv fn key_text(found: Result<Option<[u8]>, content.Refused>, what: str) -> Result<Option<str>, str> {
+    match found {
+        .Ok(.None) => .Ok(.None)
+        .Ok(.Some(bytes)) => match (try utf8(bytes, what)) { .Ok(text) => .Ok(.Some(text.clone())), .Err(refused) => .Err(refused.why.clone()) }
+        .Err(refused) => .Err(refused.why.clone())
+    }
+}
+fn Content.event(own: Content, token: str) -> Option<facts.rules.Event> fails { content.Refused } {
+    own.check_key(.Events, token)?
+    let texts: facts.rules.Event = own.with_event(token, { held => match (try usable(held)) { .Ok(event) => .Ok(texts_of(token, event)), .Err(refused) => .Err(refused.clone()) } })?
+    if texts.picture is .Ok(.Some(name)) {
+        let picture: Result<Option<str>, str> = match (try own.declares_sprite(name)) { .Ok(true) => .Ok(.Some(name.clone())), .Ok(false) => .Err("Event $token: picture $name is undeclared"), .Err(refused) => .Err(refused.why.clone()) }
+        texts.picture = picture
+    }
+    .Some(texts)
+}
+/// The keys of an event's texts. The picture is named here, not yet looked for.
+priv fn texts_of(token: str, event: content.events.Event) -> facts.rules.Event {
+    let option_keys: Vec<Result<Option<str>, str>> = []
+    for at in 0..event.option_names.len() {
+        let name: [u8] = event.option_names[at]
+        option_keys.push(key_text(.Ok(if name.len() == 0 { .None } else { .Some(name) }), "Event $token option $at localisation key"))
+    }
+    let picture: [u8] = event.picture
+    facts.rules.Event {
+        title_key: key_text(try event.sole_title_key(), "Event $token title localisation key"), description_key: key_text(try event.sole_description_key(), "Event $token description localisation key")
+        picture: key_text(.Ok(if picture.len() == 0 { .None } else { .Some(picture) }), "Event $token picture key"), option_keys, hidden: event.hidden
+    }
+}
+fn Content.is_ace_event(own: Content, token: str) -> bool fails { content.Refused } {
+    own.check_key(.OnActions, token)?
+    let is_one: bool = own.ask(.AceEvents) { piece => match piece {
+        .AceEvents(held) => if held.view().refusals.len() > 0 { .Err(refusal("The recording's air ace on_actions are refused: ${held.view().refusals[0]}")) } else { .Ok(held.view().holds(token)) }
+        _ => .Err(piece.refusal())
+    } }?
+    if !is_one { let _ = own.known<bool>(.OnActions, .None)? }
+    is_one
+}
+
+// Governments
+
+fn Content.ideology(own: Content, token: str) -> Option<facts.rules.Ideology> fails { content.Refused } {
+    own.check_key(.Ideologies, token)?
+    let found: Option<facts.rules.Ideology> = own.ask(.Ideologies) { piece => match piece { .Ideologies(held) => try ideology_of(held.view(), token), _ => .Err(piece.refusal()) } }?
+    own.known(.Ideologies, found)?
+}
+priv fn ideology_of(all: content.names.ideologies.Ideologies, token: str) -> Option<facts.rules.Ideology> fails { content.Refused } {
+    let found = all.get(token) catch { gap => fail refusal("Ideology $token: ${gap.text()}") }
+    let .Some(group) = found else { return .None }
+    let (groups, _) = all.groups()
+    let order: u32 = if groups.find_index({ one => std.text.eq_ignore_ascii_case(one.token, group.token) }) is .Some(at) { at.to_u32() } else { std.u32.MAX }
+    let colour: Result<facts.kit.Rgb, str> = match group.color { .Ok(rgba) => .Ok(facts.kit.Rgb { red: channel(rgba[0]), green: channel(rgba[1]), blue: channel(rgba[2]) }), .Err(why) => .Err(why.clone()) }
+    .Some(facts.rules.Ideology { name_key: group.token.clone(), colour, order })
+}
+/// A part of a colour as the byte that is drawn.
+fn channel(part: f32) -> u8 {
+    if part != part { return 0 }
+    let held = if part < 0.0f32 { 0.0f32 } else if part > 1.0f32 { 1.0f32 } else { part }
+    (held * 255.0f32).round().to_u8()
+}
+fn Content.occupation_law(own: Content, token: str) -> Option<facts.rules.Admission> fails { content.Refused } {
+    own.check_key(.Occupation, token)?
+    let found: Option<facts.rules.Admission> = own.ask(.OccupationLaws) { piece => match piece { .OccupationLaws(held) => .Ok(held.view().get_cloned(token)), _ => .Err(piece.refusal()) } }?
+    own.known(.Occupation, found)?
+}
+fn Content.power_balance(own: Content, token: str) -> Option<facts.rules.PowerBalance> fails { content.Refused } {
+    own.check_key(.Balances, token)?
+    let found: Option<facts.rules.PowerBalance> = own.ask(.PowerBalances) { piece => match piece { .PowerBalances(held) => try balance_of(held.view(), token), _ => .Err(piece.refusal()) } }?
+    own.known(.Balances, found)?
+}
+priv fn balance_of(all: content.politics.power_balance.Database, token: str) -> Option<facts.rules.PowerBalance> fails { content.Refused } {
+    let .Some(definition) = all.definition(token) else { return .None }
+    let left: Option<str> = if definition.left.is_empty() { .None } else { .Some(utf8(definition.left, "The power balance's left side")?) }
+    let right: Option<str> = if definition.right.is_empty() { .None } else { .Some(utf8(definition.right, "The power balance's right side")?) }
+    let ranges: Vec<facts.rules.PowerRange> = []
+    if all.ranges(token) is .Some(held) {
+        for range in held.view_of() { ranges.push(facts.rules.PowerRange { id: if range.id.is_empty() { "" } else { utf8(range.id, "The power balance range's id")? }, min: range.min, max: range.max }) }
+    }
+    .Some(facts.rules.PowerBalance { left, right, ranges })
+}
+fn Content.autonomy_tiers(own: Content) -> Vec<str> fails { content.Refused } {
+    own.check_whole(.Autonomy)?
+    own.ask(.Autonomy) { piece => match piece { .Autonomy(held) => .Ok(held.view().to_owned()), _ => .Err(piece.refusal()) } }?
+}
+fn Content.war_goal_prefix(own: Content, goal_type: str) -> str fails { content.Refused } {
+    own.check_key(.WarGoals, goal_type)?
+    own.ask(.WarNames) { piece => match piece { .WarNames(held) => match (try held.view().prefix(goal_type)) { .Ok(prefix) => .Ok(prefix.to_owned()), .Err(refused) => .Err(refused.clone()) }, _ => .Err(piece.refusal()) } }?
+}
+fn Content.ability_name_key(own: Content, token: str) -> Option<str> fails { content.Refused } {
+    own.check_key(.Abilities, token)?
+    let found: Option<str> = own.ask(.Abilities) { piece => match piece { .Abilities(held) => .Ok(if held.view().name_key(token) is .Some(key) && !key.is_empty() { .Some(key.clone()) } else { .None }), _ => .Err(piece.refusal()) } }?
+    own.known(.Abilities, found)?
+}
+
+// Factions and intelligence
+
+/// What a text bound to gaps says. `token_of` knows the numbers of the game's words at the hour that is asked for.
+priv fn bound_text(texts: content.texts.localisation.Localisation, bound: content.script.localization_binding.BoundLocalization, words: game.values.lexicon.Spellings) -> str fails { content.Refused } {
+    if bound.is_empty() { return "" }
+    content.politics.faction_templates.bound_name(bound, texts, { name => words.token_of(name)? }) catch {
+        content.Refused { why } => fail refusal(why)
+        game.Refused { why } => fail refusal(why)
+    }
+}
+/// The same as a person reads it. What a script would have to work out is refused.
+priv fn bound_name(texts: content.texts.localisation.Localisation, bound: content.script.localization_binding.BoundLocalization, words: game.values.lexicon.Spellings) -> str fails { content.Refused } {
+    let text = bound_text(texts, bound, words)?
+    let open = std.bytes.find_byte(text, 0, text.len(), '[')
+    if open < text.len() {
+        let close = std.bytes.find_byte(text, open, text.len(), ']')
+        let end = if close < text.len() { close + 1 } else { text.len() }
+        fail refusal("the name holds the scripted expression ${game.text.quoted(text[open..end])}, which the game evaluates for the faction and the country viewing it at the hour")
+    }
+    content.texts.localisation.plain_text(text)?
+}
+fn Content.faction_template(own: Content, template: str, words: game.values.lexicon.Spellings) -> Option<str> fails { content.Refused } {
+    own.check_key(.Factions, template)?
+    let found: Option<str> = own.ask(.FactionTemplates) { piece => match piece {
+        .FactionTemplates(held) => match (try held.view().get(template)) {
+            .Ok(.Some(bound)) => match (try own.with_any_texts({ texts => try bound_name(texts, bound, words) })) { .Ok(name) => .Ok(.Some(name.clone())), .Err(refused) => .Err(refusal("Faction template ${game.text.quoted(template)}: ${refused.why}")) }
+            .Ok(.None) => .Ok(.None)
+            .Err(refused) => .Err(refused.clone())
+        }
+        _ => .Err(piece.refusal())
+    } }?
+    own.known(.Factions, found)?
+}
+priv fn Content.with_goal<R>(own: Content, goal: str, f: (content.politics.faction_goals.Definition) -> Result<R, content.Refused>) -> Option<R> fails { content.Refused } {
+    own.ask(.FactionGoals) { piece => match piece {
+        .FactionGoals(held) => match (try held.view().get(goal)) {
+            .Ok(.Some(definition)) => match f(definition) { .Ok(answer) => .Ok(.Some(answer)), .Err(refused) => .Err(refused) }
+            .Ok(.None) => .Ok(.None)
+            .Err(refused) => .Err(refused.clone())
+        }
+        _ => .Err(piece.refusal())
+    } }?
+}
+/// The name and the term alone, for lists.
+fn Content.faction_goal(own: Content, goal: str, words: game.values.lexicon.Spellings) -> Option<facts.rules.Goal> fails { content.Refused } {
+    own.check_key(.Factions, goal)?
+    let found: Option<facts.rules.Goal> = own.with_goal(goal, { definition => try own.with_any_texts({ texts => try short_goal(texts, goal, definition, words) }) })?
+    own.known(.Factions, found)?
+}
+priv fn goal_name(texts: content.texts.localisation.Localisation, goal: str, definition: content.politics.faction_goals.Definition, words: game.values.lexicon.Spellings) -> Result<str, str> {
+    match (try bound_name(texts, definition.name, words)) { .Ok(own) => .Ok(own.clone()), .Err(refused) => .Err("Faction goal ${game.text.quoted(goal)}: ${refused.why}") }
+}
+priv fn short_goal(texts: content.texts.localisation.Localisation, goal: str, definition: content.politics.faction_goals.Definition, words: game.values.lexicon.Spellings) -> facts.rules.Goal fails { content.Refused } {
+    let term: Option<str> = .None
+    if definition.category is .Some(category) { term = .Some(utf8(category, "The faction goal's term")?) }
+    facts.rules.Goal { name: goal_name(texts, goal, definition, words), term }
+}
+fn Content.faction_goal_details(own: Content, goal: str, words: game.values.lexicon.Spellings) -> Option<facts.rules.GoalDetails> fails { content.Refused } {
+    own.check_key(.Factions, goal)?
+    let found: Option<facts.rules.GoalDetails> = own.with_goal(goal, { definition => try own.with_any_texts({ texts => try goal_of(texts, goal, definition, words) }) })?
+    own.known(.Factions, found)?
+}
+priv fn goal_of(texts: content.texts.localisation.Localisation, goal: str, definition: content.politics.faction_goals.Definition, words: game.values.lexicon.Spellings) -> facts.rules.GoalDetails fails { content.Refused } {
+    let whose = "Faction goal ${game.text.quoted(goal)}"
+    let raw = try bound_text(texts, definition.description, words)
+    let description_scripted = if raw is .Ok(text) { is_scripted(text) } else { false }
+    let description: Result<Option<str>, str> = match raw {
+        .Err(refused) => .Err("$whose description: ${refused.why}")
+        .Ok(text) => if description_scripted { .Ok(.Some(text.clone())) } else {
+            match (try content.texts.localisation.plain_text(text)) { .Ok(plain) => .Ok(if plain.is_empty() { .None } else { .Some(plain.clone()) }), .Err(refused) => .Err("$whose description: the text holds ${refused.why}") }
+        }
+    }
+    let term: Option<str> = .None
+    let term_name: Option<str> = .None
+    if definition.category is .Some(category) {
+        let word = utf8(category, "The faction goal's term")?
+        let key = std.text.ascii_upper_str(word)
+        if texts.get(key) is .Some(_) && (try content.texts.localisation.localised(texts, key, .Plain)) is .Ok(shown) && !shown.is_empty() { term_name = .Some(shown.clone()) }
+        term = .Some(word)
+    }
+    facts.rules.GoalDetails { name: goal_name(texts, goal, definition, words), description, description_scripted, term, term_name }
+}
+fn Content.faction_goal_icon(own: Content, goal: str) -> Option<str> fails { content.Refused } {
+    own.check_key(.Factions, goal)?
+    let whose = "Faction goal ${game.text.quoted(goal)} artwork"
+    let group: Option<str> = own.with_goal(goal, { definition => if definition.group is .Some(bytes) { try utf8(bytes, "Faction goal artwork group") } else { .Err(refusal("$whose: group is not authored")) } })?
+    let .Some(held) = own.known(.Factions, group)? else { return .None }
+    let sprite = "GFX_$held"
+    if own.declares_sprite(sprite)? { .Some(sprite) } else { fail refusal("$whose: sprite $sprite is not declared in the recording's content") }
+}
+priv fn Content.with_upgrades<R>(own: Content, f: (content.politics.faction_upgrades.Catalog) -> Result<R, content.Refused>) -> R fails { content.Refused } {
+    own.ask(.FactionUpgrades) { piece => match piece { .FactionUpgrades(held) => f(held.view()), _ => .Err(piece.refusal()) } }?
+}
+priv fn upgrade_key(catalog: content.politics.faction_upgrades.Catalog, token: str) -> str fails { content.Refused } { utf8(catalog.screen_name(token)?, "The faction upgrade's name key")? }
+priv fn upgrade_group_key(catalog: content.politics.faction_upgrades.Catalog, token: str) -> str fails { content.Refused } {
+    let group = catalog.group(token)?
+    let .Some(key) = group.name else { fail refusal("Faction upgrade group $token: authored name is unavailable") }
+    utf8(key, "The faction upgrade group's name key")?
+}
+fn Content.faction_upgrade_name_key(own: Content, token: str) -> Option<str> fails { content.Refused } {
+    own.check_key(.Factions, token)?
+    .Some(own.with_upgrades({ catalog => try upgrade_key(catalog, token) })?)
+}
+fn Content.faction_upgrade_group_name_key(own: Content, token: str) -> Option<str> fails { content.Refused } {
+    own.check_key(.Factions, token)?
+    .Some(own.with_upgrades({ catalog => try upgrade_group_key(catalog, token) })?)
+}
+fn Content.operation(own: Content, token: str) -> Option<facts.rules.Operation> fails { content.Refused } {
+    own.check_key(.Operations, token)?
+    let found: Option<facts.rules.Operation> = own.ask(.Operations) { piece => match piece {
+        .Operations(held) => match (try held.view().operation(token)) {
+            .Ok(.Some(one)) => .Ok(.Some(facts.rules.Operation { name_key: one.name.clone(), icon: if one.map_icon.is_empty() { .None } else { .Some(one.map_icon.clone()) } }))
+            .Ok(.None) => .Ok(.None)
+            .Err(refused) => .Err(refused.clone())
+        }
+        _ => .Err(piece.refusal())
+    } }?
+    own.known(.Operations, found)?
+}
+fn Content.agency_upgrades(own: Content) -> Vec<facts.rules.AgencyBranch> fails { content.Refused } {
+    own.check_whole(.Agency)?
+    own.ask(.AgencyUpgrades) { piece => match piece { .AgencyUpgrades(held) => .Ok(held.view().to_owned()), _ => .Err(piece.refusal()) } }?
+}

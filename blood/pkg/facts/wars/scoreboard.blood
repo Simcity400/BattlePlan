@@ -1,0 +1,126 @@
+/// `wars.scoreboard`: ten measures of every country side by side.
+///
+/// Nine of them stand in the tables of the hour. The recorder counts the equipment that was produced anew in every run, so what earlier runs
+/// had counted comes with the entry, by the country's number in the game, and is added.
+namespace facts.wars
+
+pub fn scoreboard_reads() -> Vec<facts.kit.Field> {
+    let fields = holder_reads()
+    take_fields(mut fields, BOARD_FIELDS)
+    fields
+}
+/// The measures in the order of the columns. A measure's place among the figures is its number. The texts are the name and the tag.
+///
+///     answer.figure(std.arena.Ordinal.index(facts.wars.BoardMeasure.Planes), row)
+@derive(Copy, Eq, Hash, std.arena.Ordinal)
+pub enum BoardMeasure { Manpower, States, Planes, Ships, Produced, PoliticalPower, CommandPower, Stability, WarSupport, Nukes }
+priv const BOARD_DECIMALS: [u8; 10] = [0, 0, 0, 0, 0, 5, 5, 3, 3, 0]
+/// The first measures stand in tables by slot, and a country that one of them has is on the board. The rest are by the country's number.
+priv const BY_SLOT: u64 = 4
+priv const PRODUCED: u64 = 4
+priv const BOARD_TABLES: [facts.kit.Table; 10] = [
+    facts.kit.ARMY_TOTALS, facts.kit.TERRITORY_TOTALS, facts.kit.AIR_FORCE_TOTALS, facts.kit.NAVY_TOTALS, facts.kit.PRODUCED_VALUES
+    facts.kit.COUNTRIES, facts.kit.COUNTRIES, facts.kit.COUNTRY_STABILITY, facts.kit.COUNTRY_STABILITY, facts.kit.COUNTRY_NUKE_TOTALS
+]
+priv const BOARD_MISSING: [str; 10] = [
+    "The fielded manpower was not recorded at this hour", "The count of states owned was not recorded at this hour", "The count of aircraft was not recorded at this hour"
+    "The count of ships was not recorded at this hour", "The count of equipment produced was not recorded at this hour", "Political power was not recorded at this hour"
+    "Command power was not recorded at this hour", "Stability was not recorded at this hour", "War support was not recorded at this hour", "The nuclear weapon count was not recorded at this hour"
+]
+priv const MISSED_AT_LOAD: str = "Production in hours the recording missed at a load is not counted"
+priv const BANKED_UNKNOWN: str = "Production before a load was not recorded"
+
+/// For each country two counts: the units of earlier runs, and in how many of these runs they could not be told.
+pub fn scoreboard_entry() -> facts.kit.Banked<u32> { facts.kit.Banked.nothing(2) }
+/// What the next run goes on from.
+pub fn scoreboard_handed_on(before: facts.kit.Banked<u32>, tables: facts.kit.Tables, over: facts.kit.Handover) -> facts.kit.Banked<u32> {
+    let table: view facts.kit.TableAt = tables.at(facts.kit.PRODUCED_VALUES)
+    let countries: Vec<u32> = []
+    let counts: Vec<i64> = []
+    for row in table.rows() {
+        let .Some(country) = whole_of(table.key(row)) else { continue }
+        let units = table.number(BOARD_FIELDS[PRODUCED], row)
+        countries.push(country)
+        counts.push(units ?? 0)
+        counts.push(if units is .Some(_) { 0 } else { 1 })
+    }
+    before.handed_on(countries, counts, over, !table.complete())
+}
+/// `record.tables`' `ProducedValueRow.WHOLE` in the place of a kind of equipment, and its `CLOCK` in that of a country.
+priv const WHOLE_COUNTRY: u32 = std.u32.MAX
+priv const CLOCK_ROW: u32 = std.u32.MAX
+/// The country whose whole production a row of `ProducedValues` counts, or nothing for a row that counts one kind of equipment.
+priv fn whole_of(key: record.file.Key) -> Option<u32> { if key.low.to_u32() == WHOLE_COUNTRY && (key.low >> 32).to_u32() != CLOCK_ROW { .Some((key.low >> 32).to_u32()) } else { .None } }
+
+/// A row for each country that an army, a territory, an air force or a navy is recorded for: `key.high` its slot. In a frame: some hundred
+/// countries with ten searches for each. Everything of an hour in which none of these tables changed is taken over by `held`.
+pub fn scoreboard(tables: facts.kit.Tables, desk: facts.shared.Desk, at: record.file.RunHour, before: facts.kit.Banked<u32>) -> facts.kit.Answer {
+    let answer = facts.kit.Answer.new(at, BOARD_DECIMALS)
+    if desk.holding().refused is .Some(missing) {
+        answer.missing = .Some(missing.clone())
+        return answer
+    }
+    let slots: Vec<u32> = []
+    let is_told_at_all = false
+    for measure in 0..BY_SLOT {
+        let table: view facts.kit.TableAt = tables.at(BOARD_TABLES[measure])
+        if !table.complete() { continue }
+        is_told_at_all = true
+        for row in table.rows() { if table.key(row).high == 0 && table.key(row).low <= std.u32.MAX.to_u64() { slots.push(table.key(row).low.to_u32()) } }
+    }
+    if !is_told_at_all {
+        answer.missing = .Some(value.missing.Missing.whole("No scoreboard measure is known at this hour"))
+        return answer
+    }
+    slots.sort()
+    slots.dedup()
+    // A table that is not whole gives every row the same reason.
+    let refused: Vec<u16> = []
+    for table in BOARD_TABLES { refused.push(if tables.at(table).complete() { 0 } else { answer.say(.NotRecorded, value.Reason.of(tables.at(table).refusal().why)) }) }
+    let numbers = slot_numbers(tables)
+    for slot in slots {
+        if !is_told(desk, slot) { continue }
+        answer.keys.push(facts.kit.RowKey { high: slot.to_u64(), low: 0 })
+        answer.ids.push(.Number(slot.to_u64()))
+        // What was produced also counts for numbers that only the links lead to the slot. The other tables are asked for its holders alone.
+        let holders = numbers_in(numbers, slot)
+        let ids = desk.ids_of(tables, slot)
+        for measure in 0..refused.len() {
+            if refused[measure] != 0 { answer.push_said(measure, 0, refused[measure]); continue }
+            if measure == PRODUCED { answer.push(measure, produced(tables.at(facts.kit.PRODUCED_VALUES), ids, before)); continue }
+            let table: view facts.kit.TableAt = tables.at(BOARD_TABLES[measure])
+            let row: Option<u32> = if measure < BY_SLOT { table.find(0, slot.to_u64()) } else { row_of_holder(table, holders) }
+            answer.push(measure, if row is .Some(own) { if table.number(BOARD_FIELDS[measure], own) is .Some(units) { .Known(units) } else { facts.kit.Figure.missing(BOARD_MISSING[measure]) } } else { .Nothing })
+        }
+    }
+    note_unplaced(desk, mut answer)
+    answer
+}
+priv fn row_of_holder(table: facts.kit.TableAt, holders: [(u32, u32)]) -> Option<u32> {
+    for held in holders { if table.find(0, held.1.to_u64()) is .Some(row) { return .Some(row) } }
+    .None
+}
+/// What the countries that stood in a slot have produced, in this run and before.
+priv fn produced(table: facts.kit.TableAt, ids: [u32], before: facts.kit.Banked<u32>) -> facts.kit.Figure {
+    let sum: Option<i64> = .None
+    let banked = before.keys()
+    for id in ids {
+        let place = banked.partition_point({ held => held < id })
+        if place < banked.len() && banked[place] == id {
+            if before.before(id, 1) > 0 { return facts.kit.Figure.missing(BANKED_UNKNOWN) }
+            sum = .Some((sum ?? 0).saturating_add(before.before(id, 0)))
+        }
+        if table.find(0, (id.to_u64() << 32) | WHOLE_COUNTRY.to_u64()) is .Some(row) {
+            let .Some(units) = table.number(BOARD_FIELDS[PRODUCED], row) else { return facts.kit.Figure.missing(BOARD_MISSING[PRODUCED]) }
+            sum = .Some((sum ?? 0).saturating_add(units))
+        }
+    }
+    if sum is .Some(units) { before.figure(units, MISSED_AT_LOAD) } else { .Nothing }
+}
+pub fn scoreboard_names(desk: facts.shared.Desk, answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } {
+    let names = facts.kit.Names.with(2, 1, 1, 0)
+    for row in rows { facts.shared.name_country(desk, .Some(number_id(answer, row.to_u64()).to_u32()), answer.at.hour, facts.shared.CountrySpots.FIRST, mut names) }
+    names
+}
+/// `GER#1`
+pub fn scoreboard_key(desk: facts.shared.Desk, key: facts.kit.RowKey) -> str { facts.shared.country_key(desk.holding(), key.high.to_u32()) }

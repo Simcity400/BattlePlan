@@ -1,0 +1,61 @@
+/// How sure it is that the game's files are those the recording was made with, in the words a person reads.
+namespace campaign.content
+
+/// Stands before the reasons why nothing of a recording's content is shown.
+pub const WITHHELD: str = "The game content this recording was made with could not be verified, so names and definitions read from it are withheld"
+
+/// Refuses content that nobody verified, or notes it in `warnings` when the user allowed it. `context`: `recording` or `session`.
+///
+///     check_verification("recording", identity.verification, true, mut warnings)?      // warnings: "UNVERIFIED CONTENT — recording: .."
+pub fn check_verification(context: str, state: record.identity.Verification, allow_unverified: bool, mut warnings: Vec<str>) fails { content.Failure } {
+    if state is .Partial { reason, .. } {
+        warnings.push("PARTLY VERIFIED CONTENT — $context: $reason")
+        return
+    }
+    let .Some(reason) = state.whole_stack_reason() else { return }
+    if !allow_unverified { fail content.Failure.invalid("$context has unverified content: $reason; --allow-unverified-content permits viewing with a persistent warning") }
+    warnings.push("UNVERIFIED CONTENT — $context: $reason")
+}
+/// Why all of the content is withheld, if it is: the recording and each of its sessions that says so.
+pub fn unverified(recording: record.identity.Identity, sessions: [record.identity.Identity]) -> Option<str> {
+    let warnings: Vec<str> = []
+    if recording.verification.whole_stack_reason() is .Some(reason) { warnings.push("UNVERIFIED CONTENT — recording: $reason") }
+    for session in sessions { if session.verification.whole_stack_reason() is .Some(reason) { warnings.push("UNVERIFIED CONTENT — session: $reason") } }
+    if warnings.is_empty() { .None } else { .Some("$WITHHELD: ${std.text.join(warnings, "; ")}") }
+}
+
+/// Which DLC and mods are withheld, or that the notes of the check withhold nothing.
+pub fn partly_withheld(recording: record.identity.Identity, sessions: [record.identity.Identity]) -> Option<str> {
+    let names: Vec<str> = []
+    let reasons: Vec<str> = []
+    note_withheld(recording, mut names, mut reasons)
+    for session in sessions { note_withheld(session, mut names, mut reasons) }
+    if reasons.is_empty() { return .None }
+    let why = std.text.join(reasons, "; ")
+    .Some(if names.is_empty() { "The game's content was checked with notes, and nothing is withheld: $why" } else { "Names and definitions from ${std.text.join(names, ", ")} are withheld: $why" })
+}
+priv fn note_withheld(identity: record.identity.Identity, mut names: Vec<str>, mut reasons: Vec<str>) {
+    if identity.verification is .Partial { reason, loaded, .. } {
+        for id in loaded.unproven.dlc { note(mut names, "DLC $id") }
+        for id in loaded.unproven.mods {
+            let named = identity.mods.find_index({ layer => record.identity.same_mod_id(layer.id, id) })
+            if named is .Some(at) { note(mut names, "mod ${identity.mods[at].display_name}") }
+        }
+        let unread: [u8] = std.bytes.of_str(record.identity.WITHHELD_LAYER_HASH)
+        for layer in identity.mods { if layer.hash[..] == unread[..] && !loaded.is_absent(false, layer.id) { note(mut names, "mod ${layer.display_name}") } }
+        note(mut reasons, reason)
+    }
+}
+priv fn note(mut lines: Vec<str>, line: str) { if !lines.contains(line) { lines.push(line.clone()) } }
+
+/// The identity as the reader of layers takes it (C1).
+pub fn mounted_as(identity: record.identity.Identity) -> content.layers.Identity {
+    let loaded = identity.verification.loaded() ?? record.identity.Loaded.nothing()
+    content.layers.Identity {
+        exe_hash: identity.exe_hash, vanilla_hash: identity.vanilla_hash
+        dlc: [content.layers.Dlc { id: layer.id.clone(), hash: layer.hash, declared_checksum: layer.declared_checksum.clone() } for layer in identity.dlc]
+        mods: [content.layers.Mod { id: layer.id.clone(), display_name: layer.display_name.clone(), declared_version: layer.declared_version.clone(), hash: layer.hash } for layer in identity.mods]
+        loaded: content.layers.Loaded { unproven: roster_as(loaded.unproven), absent: roster_as(loaded.absent), order: roster_as(loaded.order), shadowed: roster_as(loaded.shadowed) }
+    }
+}
+priv fn roster_as(roster: record.identity.Roster) -> content.layers.Roster { content.layers.Roster { dlc: roster.dlc.clone(), mods: roster.mods.clone() } }

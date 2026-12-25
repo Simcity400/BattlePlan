@@ -121,6 +121,27 @@ test "into a run that does not say it goes on passes only what was shown" {
     assert [own_from(way, here) for way in WAYS] == [101i32, 101, 100, 100, 101]
 }
 
+priv fn column(table: u16, field: record.file.Field) -> record.file.Column { record.file.Column { table: .Recorded(table), field } }
+test "a column counts as held only when it is there for every run" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/following.recording")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
+        std.sys.Fs.write("r", file)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let opened = opened_with(facts.kit.CAMPAIGN_START, mut unpacker)?
+        defer opened.close()
+        let (one, other, rows) = (column(7, .Value(0)), column(7, .Value(3)), column(9, .Alive))
+        // As after an opening behind one that had two of them: none of it is there for these runs yet.
+        opened.shelf = Shelf { columns: [one, rows], runs: [] }
+        let due = opened.columns_due([one, other])
+        assert due.len() == 2 && due[0].columns == [other] && due[1].columns == [one] && due.all({ own => own.runs == opened.run_numbers() })
+        for own in due { opened.put_on_shelf(own.columns) }
+        assert opened.shelf.columns == [one, other] && opened.columns_due([one, other]).is_empty()
+        // The third belongs to the page before, and nobody made it.
+        assert opened.columns_due([rows]).len() == 1
+    }
+}
+
 test "a run follows when it reads the parent's last hour again or the next one" {
     assert follows(100, 100) && follows(100, 101) && !follows(100, 102)
 }
@@ -215,8 +236,9 @@ test "a count that could not be told in the hour of the join is taken from the l
         let before = lines.begins(3, 0, false, [])
         // The recording has none of the tables, so nothing is counted at any hour, and the directory says where to look.
         for parent in [with_tables(90, 60), directory(0, 0, 90)] {
-            let leaving = Leaving { wanted: facts.kit.wanted(lines.reads()), read: [], unsure: [] }
-            assert opened.handed_on(lines, over, 4, parent, before.brought, mut leaving)? is .Some(_) && leaving.unsure.is_empty()
+            let leaving = Leaving.nothing([lines])
+            let ground = Ground { on: opened.recording, kept: opened.kept, lines: opened.lines, found: opened.found }
+            assert ground.handed_on(lines, over, 4, parent, before.brought, mut leaving)? is .Some(_) && leaving.unsure.is_empty()
             let hours: Vec<i32> = [held.0.hour for held in leaving.read]
             assert hours == (if parent.tables.is_empty() { [90] } else { [90, 60] })
         }
@@ -226,10 +248,11 @@ test "a count that could not be told in the hour of the join is taken from the l
         made.joins[0] = record.hour.Join { hour: run.first + 1, parent: run.run, child: run.run, carried: true, rereads: false }
         opened.lines = [made.clone()]
         for lost in [false, true] {
-            opened.entries.push(lines.begins(3, 0, lost, []))
-            opened.places.insert(EntryKey { line: made.id, stretch: 0, dataset: lines }, opened.entries.len() - 1)
-            let leaving = Leaving { wanted: facts.kit.wanted(lines.reads()), read: [], unsure: [] }
-            assert opened.entry_made(0, 1, lines, mut leaving)?.lost == lost
+            let entries = Entries { of: [lines.begins(3, 0, lost, [])], places: Map.new() }
+            entries.places.insert(EntryKey { line: made.id, stretch: 0, dataset: lines }, 0)
+            let leaving = Leaving.nothing([lines])
+            let ground = Ground { on: opened.recording, kept: opened.kept, lines: opened.lines, found: opened.found }
+            assert ground.entry_made(entries, 0, 1, lines, mut leaving)?.lost == lost
         }
     }
 }
@@ -382,8 +405,9 @@ test "a count is taken over from the last hour in which its own table is whole, 
         for (hour, last, is_damaged, hours, said) in [(7_005i32, 7_005i32, false, [7_005i32, 6_999], "7 hours"), (10_000, 10_050, true, [10_000, 9_999], "2 hours"), (7_005, 7_005, true, [7_005, 6_999], "2 hours")] {
             if is_damaged { write_over(damaged(opened, facts.kit.PRODUCTION_LINE_OUTPUT.id, file))? }
             let over = facts.kit.Handover { at: record.file.RunHour { run: 1, hour }, from: hour + 1, whole: true, joined: true, seam: .Some(facts.kit.Seam { last, first: hour + 1, handed: hour }) }
-            let leaving = Leaving { wanted: facts.kit.wanted(lines.reads()), read: [], unsure: [] }
-            let brought = opened.handed_on(lines, over, 4, opened.recording.runs[0].directory, nothing, mut leaving)?
+            let leaving = Leaving.nothing([lines])
+            let ground = Ground { on: opened.recording, kept: opened.kept, lines: opened.lines, found: opened.found }
+            let brought = ground.handed_on(lines, over, 4, opened.recording.runs[0].directory, nothing, mut leaving)?
             assert [held.0.hour for held in leaving.read] == hours.to_vec() && leaving.unsure.is_empty() == !is_damaged
             let .Some(.Lines(totals)) = brought else { assert false; return }
             assert (totals.view().not_counted() ?? "nothing").starts_with(said)

@@ -1,0 +1,123 @@
+/// What an hour's tables say of made-up countries: who votes, whose government lives abroad, what stability is made of, and which parties
+/// there are. Germany is country 1 in slot 5, Italy 2 in 6, the Soviet Union 3 in 7, the United States 4 in 8; country 9 has no slot.
+namespace facts.politics
+
+priv const AN_HOUR: i32 = 43_808_760
+priv fn made_holders() -> facts.kit.TableAt {
+    facts.kit.made_table([facts.kit.HOLDING_READS[0]], .Complete, [
+        (facts.kit.holder(1, 5, 1), [facts.kit.text("GER")]), (facts.kit.holder(2, 6, 2), [facts.kit.text("ITA")]), (facts.kit.holder(3, 7, 3), [facts.kit.text("SOV")]), (facts.kit.holder(4, 8, 4), [facts.kit.text("USA")])
+    ])
+}
+/// The tables of an hour with those that are given and the holders; whatever else is read is whole and empty.
+priv fn made_hour(fields: [facts.kit.Field], own: [facts.kit.TableAt]) -> facts.kit.Tables {
+    let read: Vec<facts.kit.Field> = fields.to_vec()
+    for field in facts.shared.desk_reads([.Holding, .Vacant]) { if !read.contains(field) { read.push(field) } }
+    let made: Vec<facts.kit.TableAt> = [made_holders()]
+    for table in own { made.push(table.clone()) }
+    facts.kit.standing(AN_HOUR, read, move made)
+}
+priv fn at_the_hour() -> record.file.RunHour { record.file.RunHour { run: 0, hour: AN_HOUR } }
+/// The number of a figure, or why there is none.
+priv fn figure_words(answer: facts.kit.Answer, column: u64, row: u64) -> str {
+    let own = answer.figure(column, row)
+    if own.figure() is .Some(amount) { "$amount" } else if own.reason() is .Some(why) { why.text().to_owned() } else { "" }
+}
+
+test "a country votes when it holds elections and has land, and says why that is not known" {
+    let politics = facts.kit.made_table([LAST_VOTE, VOTES, VOTE_INTERVAL, NEXT_VOTE], .Complete, [
+        (facts.kit.key(0, 1), [.Number(AN_HOUR.to_i64() - 1_000), .Number(1), .Number(48), .Missing]), (facts.kit.key(0, 2), [.Number(AN_HOUR.to_i64()), .Number(0), .Number(48), .Missing])
+        (facts.kit.key(0, 3), [.Number(AN_HOUR.to_i64()), .Number(1), .Number(48), .Missing]), (facts.kit.key(0, 4), [.Number(AN_HOUR.to_i64()), .Unrecorded, .Number(48), .Missing])
+        (facts.kit.key(0, 9), [.Number(AN_HOUR.to_i64()), .Number(1), .Number(48), .Missing])
+    ])
+    let counters = facts.kit.made_table([OWNED_STATES], .Complete, [(facts.kit.key(0, 1), [.Number(30)]), (facts.kit.key(0, 3), [.Number(0)]), (facts.kit.key(0, 4), [.Number(48)]), (facts.kit.key(0, 9), [.Number(2)])])
+    let tables = made_hour(elections_reads(), [politics, counters])
+    let answer = elections(tables, facts.shared.Desk.of(tables, [.Holding, .Vacant], at_the_hour()), at_the_hour())
+    // Italy holds no elections and the Soviet Union has no land; the one without a slot is only counted.
+    assert answer.missing is .None && [key.high for key in answer.keys] == [5u64, 8] && answer.population.unplaced == 1
+    assert figure_words(answer, ELECTION_LAST, 0) == "${AN_HOUR - 1_000}" && figure_words(answer, ELECTION_INTERVAL, 0) == "48"
+    assert figure_words(answer, ELECTION_NEXT, 0) == "${game.model.elections.next_election(AN_HOUR - 1_000, .Some(48), .None) ?? 0}"
+    assert figure_words(answer, ELECTION_LAST, 1) == VOTES_UNRECORDED && figure_words(answer, ELECTION_NEXT, 1) == VOTES_UNRECORDED
+}
+test "a last election that was never set is told by the game's own next one" {
+    let politics = facts.kit.made_table([LAST_VOTE, VOTES, VOTE_INTERVAL, NEXT_VOTE], .Complete, [(facts.kit.key(0, 1), [.Number(game.model.elections.RESET_LAST_ELECTION.to_i64()), .Number(1), .Number(48), .Number(AN_HOUR.to_i64() + 240)])])
+    let counters = facts.kit.made_table([OWNED_STATES], .Complete, [(facts.kit.key(0, 1), [.Number(30)])])
+    let tables = made_hour(elections_reads(), [politics.clone(), counters])
+    let answer = elections(tables, facts.shared.Desk.of(tables, [.Holding, .Vacant], at_the_hour()), at_the_hour())
+    assert answer.keys.len() == 1 && figure_words(answer, ELECTION_LAST, 0) == LAST_UNSET && figure_words(answer, ELECTION_NEXT, 0) == "${AN_HOUR + 240}"
+    // Without the counters nobody knows whether it has land, so the reason of that table stands there.
+    let untold = made_hour(elections_reads(), [politics, facts.kit.made_table([OWNED_STATES], .Unavailable, [])])
+    let refused = elections(untold, facts.shared.Desk.of(untold, [.Holding, .Vacant], at_the_hour()), at_the_hour())
+    assert refused.keys.len() == 1 && figure_words(refused, ELECTION_NEXT, 0) == untold.at(facts.kit.COUNTRY_COUNTER_INPUTS).refusal().why
+}
+
+test "a government abroad stands beside its host, by slot where the host has one" {
+    let status = facts.kit.made_table([EXILE_HOST, EXILE_RIGHTFUL, EXILE_MEN, EXILE_MOST_MEN, EXILE_GENERALS], .Complete, [
+        (facts.kit.key(0, 1), [.Number(0), .Number(0), .Number(0), .Number(0), .Number(0)]), (facts.kit.key(0, 2), [.Number(1), .Number(5_550_000), .Number(1_200), .Number(9_000), .Missing])
+        (facts.kit.key(0, 3), [.Number(77), .Number(100_000), .Number(3), .Number(4), .Number(5)]), (facts.kit.key(0, 4), [.Unrecorded, .Number(0), .Number(0), .Number(0), .Number(0)])
+    ])
+    let air = facts.kit.made_table([EXILE_AIR], .Complete, [(facts.kit.key(0, 6), [.Number(40)])])
+    let reads = facts.kit.made_table([READ_STAMP], .Complete, [(facts.kit.key(0, (facts.kit.COUNTRY_STABILITY_INPUTS.id.to_u64() << 32) | 2), [.Number(AN_HOUR.to_i64() - 5)])])
+    let tables = made_hour(exiles_reads(), [status, air, reads])
+    let answer = exiles(tables, facts.shared.Desk.of(tables, [.Holding, .Vacant], at_the_hour()), at_the_hour())
+    assert [key.high for key in answer.keys] == [6u64, 7]
+    // Italy lives in Germany; the Soviet Union with somebody who has no slot, of whom only the number is known.
+    assert number_id(answer, 1) == .Some(5) && number_id(answer, 2) is .None && number_id(answer, 4) is .None && number_id(answer, 5) == .Some(77)
+    assert figure_words(answer, EXILE_LEGITIMACY, 0) == "55.5" && figure_words(answer, EXILE_AIR_CREWS, 0) == "40" && figure_words(answer, EXILE_READ_HOUR, 0) == "${AN_HOUR - 5}"
+    assert figure_words(answer, EXILE_LEADERS, 0) == "Exile army leaders were not recorded at this hour" && figure_words(answer, EXILE_AIR_CREWS, 1) == "Exile deployed air crews were not recorded at this hour"
+    assert answer.population.refused is .Some(why) && why.text() == "1 countries' exile hosts are not recorded at this hour"
+}
+
+priv const A_TERM_KIND: i64 = 9
+priv const A_TOTAL_KIND: i64 = 12
+priv fn factor_place(country: u64, measure: u64, handle: u64) -> record.file.Key { facts.kit.key(0, (country << 40) | (measure << 32) | handle) }
+priv fn named_part(word: str, kind: i64) -> Vec<facts.kit.Made> { [.Number(kind), facts.kit.text(word), .Missing, .Number(0), .Missing, .Missing] }
+test "parts of one source are one, one that was not recorded leaves the sum open, and a country's measure stands together" {
+    let parts = facts.kit.made_table([FACTOR_UNITS], .Complete, [
+        (factor_place(1, 0, 1), [.Number(10)]), (factor_place(1, 0, 2), [.Number(-4)]), (factor_place(1, 0, 3), [.Missing]), (factor_place(1, 0, 4), [.Number(50_000)]), (factor_place(1, 1, 4), [.Number(60_000)]), (factor_place(9, 0, 1), [.Number(1)])
+    ])
+    let keys = facts.kit.made_table([FACTOR_KIND_OF, FACTOR_IDENTITY, FACTOR_NUMBER, FACTOR_SECOND, FACTOR_SCRIPT, FACTOR_SAVED], .Complete, [(facts.kit.key(0, 1), named_part("base", A_TERM_KIND)), (facts.kit.key(0, 2), named_part("base", A_TERM_KIND)), (facts.kit.key(0, 3), named_part("war", A_TERM_KIND)), (facts.kit.key(0, 4), named_part("", A_TOTAL_KIND))])
+    let tables = made_hour(stability_parts_reads(), [parts, keys])
+    let answer = stability_parts(tables, at_the_hour(), .All)
+    assert [stability_parts_key(answer, row) for row in 0..answer.keys.len()] == ["5/0/term:base", "5/0/term:war", "5/0/total", "5/1/total"]
+    assert answer.figures[FACTOR_VALUE].units[0] == 6 && figure_words(answer, FACTOR_VALUE, 1) == FACTORS_UNRECORDED && figure_words(answer, FACTOR_VALUE, 2) == "0.5"
+    assert factors_of(answer, 5, .Stability) == (0, 3) && factors_of(answer, 5, .WarSupport) == (3, 4) && factors_of(answer, 6, .Stability) == (4, 4)
+    // Country 9 stands nowhere. A widget of another country gets nothing of these.
+    assert answer.population.unplaced == 1 && stability_parts(tables, at_the_hour(), facts.kit.Which.countries([6])).keys.is_empty()
+}
+
+test "a party has one row for all countries, and its lines are found by its word" {
+    let table = facts.kit.made_table([POPULARITY, PARTY_TOKEN], .Complete, [
+        (facts.kit.key(0, 1u64 << 32), [.Number(100), facts.kit.text("fascism")]), (facts.kit.key(0, (1u64 << 32) | 1), [.Number(200), facts.kit.text("democratic")])
+        (facts.kit.key(0, 2u64 << 32), [.Number(300), facts.kit.text("fascism")]), (facts.kit.key(0, (2u64 << 32) | 1), [.Number(400), .Unrecorded])
+    ])
+    let tables = made_hour(parties_reads(), [table])
+    provide { facts.kit.Plain(.Ok(12)) } {
+        let answer = parties(tables, at_the_hour())
+        // The game's files have none of them, so each has the number that the app makes of its word; the nameless one comes first.
+        assert answer.keys.len() == 3 && answer.keys[0].low == 0 && answer.keys[1].low < answer.keys[2].low
+        for word in ["fascism", "democratic"] {
+            let line = part_key(5, word_number(word))
+            assert party_row(answer, line) is .Some(row) && (word_in(answer, row * PARTY_IDS) ?? "") == word && party_line(answer, row, 5) == line && answer.keys[row].low == party_part(word).to_u64()
+            assert ruling_row(answer, part_key(7, party_part(word))) == party_row(answer, line)
+        }
+        assert party_row(answer, part_key(5, word_number("communism"))) is .None && party_row(answer, part_key(5, UNNAMED)) == .Some(0)
+    }
+}
+
+test "the ranges of a balance come out of their text, and a line of another form is passed over" {
+    let ranges = balance_ranges("-100000..-20000=Left Side\nno range\n-20000..20000=Even = Good\n20000..x=Broken\n20000..100000=")
+    assert ranges == [BalanceRange { first: -100_000, last: -20_000, name: "Left Side" }, BalanceRange { first: -20_000, last: 20_000, name: "Even = Good" }, BalanceRange { first: 20_000, last: 100_000, name: "" }]
+}
+
+test "a change of government keeps the word of the ideology or why there is none" {
+    let found = GovernmentFound {
+        log: facts.kit.LogRows.nothing(), texts: [std.bytes.of_str(""), std.bytes.of_str("fascism"), std.bytes.of_str("not read then")]
+        changes: [GovernmentChange { hour: AN_HOUR, slot: .Some(5), no_slot: 0, ideology: 1, is_known: true }, GovernmentChange { hour: AN_HOUR + 1, slot: .None, no_slot: 2, ideology: 2, is_known: false }]
+    }
+    let answer = facts.kit.Answer.new(at_the_hour(), [0, 0])
+    for row in 0..2u32 { assert put_government_change(found, 3, facts.kit.LogRowAt { run: 0, row, changes: [] }, mut answer) == 1 }
+    assert answer.keys[1] == (facts.kit.RowKey { high: (3u64 << 32) | 1, low: 0 }) && figure_words(answer, GOVERNMENT_SLOT, 0) == "5" && figure_words(answer, GOVERNMENT_SLOT, 1) == "not read then"
+    let names = government_changes_names(answer, [0, 1])
+    assert names.texts[0][0] is .Some(.Known(word)) && word.text() == "fascism"
+    assert names.texts[0][1] is .Some(told) && told.reason() is .Some(why) && why.text() == "not read then"
+}

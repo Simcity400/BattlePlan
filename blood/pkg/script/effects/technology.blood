@@ -1,0 +1,563 @@
+/// Technologies and doctrines: the effects that give them, and what a technology brings.
+namespace script.effects
+
+fn Telling.doctrines(telling: Telling, mut w: Work) -> view content.military.doctrines.Database from { telling } fails { content.Refused } { w.need(.Doctrines, telling.lent.content.doctrines)? }
+fn Telling.technologies(telling: Telling, mut w: Work) -> view content.military.technology.descriptions.Catalog from { telling } fails { content.Refused } {
+    let database = telling.doctrines(mut w)?
+    let .Some(catalog) = lent(database.technologies) else { fail refused("technology description catalogue unavailable") }
+    catalog
+}
+fn Telling.equipment(telling: Telling) -> view content.names.equipment.Database from { telling } { telling.lent.products.equipment }
+fn Telling.buildings(telling: Telling) -> view content.names.buildings.Buildings from { telling } fails { content.Refused } {
+    let .Some(all) = lent(telling.lent.products.buildings) else { fail refused("buildings content unavailable") }
+    all
+}
+fn Telling.sub_units(telling: Telling, missing: str) -> view content.script.sub_units.SubUnits from { telling } fails { content.Refused } {
+    let .Some(all) = lent(telling.lent.products.names.sub_units) else { fail refused(missing) }
+    all
+}
+
+/// Whether it worked. If not, the reason goes to the others.
+fn noted<T>(result: Result<T, content.Refused>, mut lost: Vec<str>) -> bool {
+    match result {
+        .Ok(_) => true
+        .Err(own) => {
+            lost.push(own.why.clone())
+            false
+        }
+    }
+}
+/// Refuses every reason under one heading, and the one that ended the work.
+fn Telling.refuse_all(telling: Telling, mut w: Work, key: str, lost: [str], end: Result<(), content.Refused>) {
+    for why in lost { telling.refuse(mut w, key, why) }
+    if end is .Err(own) { telling.refuse(mut w, key, own.why) }
+}
+
+/// A technology that an effect names, and the number of its recorded definition if a variable gave it.
+priv struct NamedTechnology { own: view content.military.technology.descriptions.Definition, index: Option<i32> }
+priv fn Telling.named_technology(telling: Telling, mut w: Work, operand: [u8], scopes: script.triggers.Scopes) -> Option<NamedTechnology> from { telling } fails { content.Refused } {
+    let catalog = telling.technologies(mut w)?
+    telling.proven(mut w, "technologies", operand)?
+    if catalog.get(operand)? is .Some(own) { return .Some(NamedTechnology { own, index: .None }) }
+    if !std.bytes.starts_with(operand, "var:") {
+        telling.proven_absent(mut w, "technologies")?
+        return .None
+    }
+    let handle = (telling.scoped_value(mut w, operand, scopes)? / 100_000).to_u32()
+    telling.whole(mut w, .TechnologyDefinitions)?
+    let rows = telling.texts.rows().technology_definitions
+    let .Some(at) = rows.find_index({ row => row.technology_handle == handle }) else { return .None }
+    telling.proven(mut w, "technologies", rows[at].id)?
+    let number = rows[at].database_index
+    let .Some(own) = catalog.template(number, rows[at].id)? else { fail refused("technology ${lossy(rows[at].id)}: recorded template $number is absent from the content") }
+    .Some(NamedTechnology { own, index: .Some(number) })
+}
+
+/// What a country calls a technology, equipment or a kind of units. `runtime`: the country as it is now, which can go by another tag.
+fn Telling.thing_name(telling: Telling, mut w: Work, key: [u8], country: u32, runtime: bool, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
+    let candidate: Vec<u8> = std.bytes.of_str(telling.tag(mut w, country)?)
+    if runtime && country > 0 {
+        telling.whole(mut w, .CountryAppearance)?
+        let rows = telling.texts.rows().country_appearance
+        let .Some(at) = telling.country_place(rows, country) else { fail refused("country appearance lacks technology owner") }
+        if !rows[at].name_tag.is_empty() { candidate = rows[at].name_tag.clone() }
+    }
+    candidate.push('_')
+    for byte in key { candidate.push(byte) }
+    let own = (try std.text.from_utf8_slice(candidate)).ok()
+    let defined = if own is .Some(text) { telling.texts.localisation.defines(text) } else { false }
+    if defined { telling.localised(mut w, candidate, [], scopes, false)? } else { telling.localised(mut w, key, [], scopes, false)? }
+}
+/// A technology that allows a single kind of equipment is called like that.
+priv fn Telling.technology_name(telling: Telling, mut w: Work, own: content.military.technology.descriptions.Definition, country: u32, scopes: script.triggers.Scopes, runtime: bool) -> str fails { content.Refused } {
+    if runtime && !own.small_layout {
+        let equipment = telling.allowed_equipment(mut w, own)?
+        if equipment.len() == 1 { return telling.thing_name(mut w, telling.equipment().equipment[equipment[0]].name, country, runtime, scopes)? }
+    }
+    telling.thing_name(mut w, if own.parent.is_empty() { own.id } else { own.parent }, country, runtime, scopes)?
+}
+/// The name with its marks, if somebody wants them.
+fn Telling.marked(telling: Telling, kind: EntityKind, token: [u8], index: Option<i32>, move name: str) -> str fails { content.Refused } {
+    if !telling.links { return name }
+    let own = utf8(content.parser.c_string(token), "the ${kind.word()} link token ${lossy(token)} is not UTF-8")?
+    mark_at(kind, own, index, name)
+}
+/// A text of the game with marked names in it. Fails if the game's own formatting changes them.
+fn Telling.linked(telling: Telling, mut w: Work, key: str, argument: str, names: str, more: [(str, content.texts.localisation.Argument)], scopes: script.triggers.Scopes) -> str fails { content.Refused } {
+    let text = telling.native(mut w, key, with_names(argument, names, more), scopes, false)?
+    if !telling.links { return text }
+    let bare = telling.native(mut w, key, with_names(argument, unmark(names), more), scopes, false)?
+    if unmark(text) != bare { fail refused("the game's formatting changes the linked names in this line, so their links are not reproduced") }
+    text
+}
+priv fn with_names(argument: str, names: str, more: [(str, content.texts.localisation.Argument)]) -> Vec<(str, content.texts.localisation.Argument)> {
+    let all: Vec<(str, content.texts.localisation.Argument)> = [(argument.clone(), .Text(names.clone()))]
+    for (name, value) in more { all.push((name.clone(), value.clone())) }
+    all
+}
+
+fn Telling.set_technology(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
+    let country = telling.scoped_country(mut w, "THIS", scopes)? ?? 0
+    let text = ""
+    for own in children(item, []) {
+        if own.keyword_is("popup") { continue }
+        let .Some(technology) = telling.named_technology(mut w, key_bytes(own), scopes)? else { continue }
+        let name = telling.technology_name(mut w, technology.own, country, scopes, false)?
+        let shown = telling.marked(.Technology, technology.own.id, technology.index, name)?
+        text.push(telling.linked(mut w, "EFFECT_GIVE_TECHNOLOGY", "NAME", shown, [], scopes)?)
+        text.push("\n")
+    }
+    text
+}
+
+struct ResearchBonus { list: str, ahead: i64, bonus: i64, uses: i32 }
+fn Telling.technology_bonus(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
+    let own = telling.research_facts(mut w, item, scopes)?
+    if own.ahead == 0 && own.bonus == 0 { return "" }
+    let uses = telling.native(mut w, "EFFECT_TECH_BONUS_USES", [("USES", .Int32(own.uses))], scopes, false)?
+    let text = if own.ahead == 0 {
+        telling.linked(mut w, "EFFECT_ADD_TECH_BONUS_BONUS_ONLY", "LIST", own.list, [("BONUS", .Fixed5(own.bonus)), ("USES", .Text(uses))], scopes)?
+    } else if own.bonus == 0 {
+        telling.linked(mut w, "EFFECT_ADD_TECH_BONUS_AHEAD_ONLY", "LIST", own.list, [("AHEAD", .Fixed5(own.ahead)), ("USES", .Text(uses))], scopes)?
+    } else {
+        telling.linked(mut w, "EFFECT_ADD_TECH_BONUS", "LIST", own.list, [("AHEAD", .Fixed5(own.ahead)), ("BONUS", .Fixed5(own.bonus)), ("USES", .Int32(own.uses))], scopes)?
+    }
+    text.push("\n")
+    text
+}
+/// What a research bonus counts for, and how much it is.
+fn Telling.research_facts(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes) -> ResearchBonus fails { content.Refused } {
+    let fields = children(item, [])
+    let technologies: Vec<u64> = []
+    let categories: Vec<u64> = []
+    let seen: Vec<content.parser.Token> = []
+    for at in 0..fields.len() {
+        if fields[at].keyword_is("technology") { technologies.push(at) }
+        if !fields[at].keyword_is("category") { continue }
+        let token = content.parser.Token.c_str(fields[at].value.scalar() ?? b"")
+        if seen.contains(token) { continue }
+        seen.push(token)
+        categories.push(at)
+    }
+    let country = country_in(scopes.this) ?? 0
+    let list = ""
+    for at in 0..technologies.len() {
+        let .Some(technology) = telling.named_technology(mut w, fields[technologies[at]].value.scalar() ?? b"", scopes)? else { continue }
+        let name = telling.technology_name(mut w, technology.own, country, scopes, true)?
+        list.push(telling.marked(.Technology, technology.own.id, technology.index, name)?)
+        if at + 1 < technologies.len() || !categories.is_empty() { list.push(", ") }
+    }
+    for at in 0..categories.len() {
+        let .Some(name) = telling.technologies(mut w)?.category(fields[categories[at]].value.scalar() ?? b"")? else { continue }
+        list.push(telling.thing_name(mut w, name, country, false, scopes)?)
+        if at + 1 < categories.len() { list.push(", ") }
+    }
+    if std.bytes.rfind(list, ", ") is .Some(at) {
+        let and = telling.native(mut w, "AND", [], scopes, false)?
+        list = "${list[..at]} $and${list[at + 2..]}"
+    }
+    ResearchBonus { list, ahead: stored_field(fields, "ahead_reduction"), bonus: stored_field(fields, "bonus"), uses: if scalar_field(fields, "uses") is .Some(value) { integer(value) } else { 1 } }
+}
+/// The number in the last field of the name; 0 without one.
+fn stored_field(fields: [content.parser.Item], name: str) -> i64 { if field(fields, name) is .Some(own) { content.script.modifiers.stored(own) } else { 0 } }
+
+/// The name of a grand doctrine (0), a sub-doctrine (1) or a track (2).
+priv fn Telling.doctrine_name(telling: Telling, mut w: Work, kind: u8, operand: [u8], scopes: script.triggers.Scopes) -> Option<str> fails { content.Refused } {
+    let database = telling.doctrines(mut w)?
+    telling.proven(mut w, "doctrines", operand)?
+    let .Some(name) = database.name(kind, operand)? else {
+        telling.proven_absent(mut w, "doctrines")?
+        return .None
+    }
+    .Some(telling.localised(mut w, name.value, [], scopes, false)?)
+}
+fn Telling.set_doctrine(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes, sub: bool) -> str fails { content.Refused } {
+    let .Some(name) = telling.doctrine_name(mut w, if sub { 1 } else { 0 }, scalar_or(item, "sub_doctrine") ?? b"", scopes)? else { return "" }
+    telling.native(mut w, if sub { "SET_SUB_DOCTRINE_EFFECT" } else { "SET_GRAND_DOCTRINE_EFFECT" }, [("NAME", .Text(name))], scopes, false)?
+}
+
+/// The fields that say for which doctrines mastery counts: the kind of the name, and the texts for one alone and for one of several.
+priv const MASTERY_FIELDS: [(str, u8, str, str); 4] = [
+    ("folder", 3, "TRACK_EFFECT_ONLY_FOLDER", "TRACK_EFFECT_CONDITION_FOLDER"), ("grand_doctrine", 0, "TRACK_EFFECT_ONLY_GRAND_DOCTRINE", "TRACK_EFFECT_CONDITION_GRAND_DOCTRINE")
+    ("sub_doctrine", 1, "TRACK_EFFECT_ONLY_SUBDOCTRINE", "TRACK_EFFECT_CONDITION_SUBDOCTRINE"), ("track", 2, "TRACK_EFFECT_ONLY_TRACK", "TRACK_EFFECT_CONDITION_TRACK_TYPE")
+]
+fn Telling.mastery_bonus(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes, daily: bool) -> str fails { content.Refused } {
+    let fields = children(item, [])
+    let amount = stored_field(fields, if daily { "amount" } else { "bonus" })
+    let days = if scalar_field(fields, "days") is .Some(value) { integer(value) } else { 0 }
+    let inner = telling.native(mut w, if daily { "ADD_DAILY_MASTERY_EFFECT" } else { "ADD_MASTERY_BONUS_EFFECT" }, [(if daily { "AMOUNT" } else { "BONUS" }, .Fixed5(amount)), ("DAYS", .Int32(days))], scopes, false)?
+    let names: Vec<(str, str, str)> = []
+    for (selector, kind, only, condition) in MASTERY_FIELDS {
+        let .Some(operand) = scalar_field(fields, selector) else { continue }
+        let name = if kind == 3 { telling.folder_label(mut w, operand, scopes)? } else { telling.doctrine_name(mut w, kind, operand, scopes)? }
+        if name is .Some(own) { names.push((only.clone(), condition.clone(), own.clone())) }
+    }
+    let index = if scalar_field(fields, "track_index") is .Some(value) { integer(value) } else { -1 }
+    if names.is_empty() && index < 0 { return telling.native(mut w, "TRACK_EFFECT_ALL_TRACKS", [("TRACK_EFFECT_DESC", .Text(inner))], scopes, false)? }
+    if names.len() == 1 && index < 0 { return telling.native(mut w, names[0].0, [("TRACK_EFFECT_DESC", .Text(inner)), ("NAME", .Text(names[0].2.clone()))], scopes, false)? }
+    let text = telling.native(mut w, "TRACK_EFFECT_COMPLEX_HEADER", [("TRACK_EFFECT_DESC", .Text(inner))], scopes, false)?
+    for (_, condition, name) in names { append_description(mut text, telling.native(mut w, condition, [("NAME", .Text(name.clone()))], scopes, false)?) }
+    if index >= 0 { append_description(mut text, telling.native(mut w, "TRACK_EFFECT_CONDITION_TRACK_INDEX", [("INDEX", .Int32(index))], scopes, false)?) }
+    text
+}
+priv fn Telling.folder_label(telling: Telling, mut w: Work, operand: [u8], scopes: script.triggers.Scopes) -> Option<str> fails { content.Refused } {
+    let database = telling.doctrines(mut w)?
+    telling.proven(mut w, "doctrines", operand)?
+    let .Some(folder) = database.folder_exact(operand)? else {
+        telling.proven_absent(mut w, "doctrines")?
+        return .None
+    }
+    .Some(telling.localised(mut w, folder.name, [], scopes, false)?)
+}
+fn Telling.mastery(telling: Telling, mut w: Work, item: content.parser.Item) -> str fails { content.Refused } {
+    let fields = children(item, [])
+    for own in fields {
+        let key = key_of(own)
+        if !content.parser.same_word(key, "amount") && !content.parser.same_word(key, "folder") { fail refused("mastery filter $key is outside reached folder form") }
+    }
+    let .Some(operand) = scalar_field(fields, "folder") else { fail refused("mastery folder form absent") }
+    let database = telling.doctrines(mut w)?
+    telling.proven(mut w, "doctrines", operand)?
+    let .Some(folder) = database.folder_exact(operand)? else { fail refused("mastery folder is absent") }
+    let name = telling.texts.localised(folder.name)?
+    let effect = telling.texts.localised_with("ADD_MASTERY_EFFECT", [("AMOUNT", .Fixed5(stored_field(fields, "amount")))])?
+    telling.texts.localised_with("TRACK_EFFECT_ONLY_FOLDER", [("TRACK_EFFECT_DESC", .Text(effect)), ("NAME", .Text(name))])?
+}
+fn Telling.doctrine_reduction(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
+    let fields = children(item, [])
+    if field(fields, "technology") is .Some(own) { fail refused("technology ${lossy(own.value.scalar() ?? b"")} doctrine reduction description is unavailable") }
+    let reduction = stored_field(fields, "cost_reduction")
+    let count = if scalar_field(fields, "uses") is .Some(value) { content.parser.decimal_i32(value) } else { 1 }
+    let folders: Vec<str> = []
+    for own in fields {
+        if !own.keyword_is("category") { continue }
+        let name = own.value.scalar() ?? b""
+        let database = telling.doctrines(mut w)?
+        telling.proven(mut w, "doctrines", name)?
+        let .Some(folder) = database.folder(name)? else { fail refused("doctrine folder ${lossy(name)} is absent") }
+        folders.push(telling.texts.localised(folder.name)?)
+    }
+    let .Some(last) = folders.try_pop() else { fail refused("non-folder doctrine reduction is outside reached form") }
+    let list = if folders.is_empty() { last } else { "${std.text.join(folders, ", ")} ${telling.texts.localised("AND")?} $last" }
+    let uses = telling.localised(mut w, "EFFECT_TECH_BONUS_USES", [("USES", .Int32(count))], scopes, false)?
+    telling.line(mut w, "EFFECT_ADD_DOCTRINE_COST_REDUCTION", [("LIST", .Text(list)), ("REDUCTION", .Fixed5(reduction)), ("USES", .Text(uses))], scopes, false)?
+}
+
+fn Telling.research_slots(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes, set: bool) -> str fails { content.Refused } {
+    let count = (telling.scoped_value(mut w, scalar_operand(item)?, scopes)? / 100_000).to_i32()
+    if set { return telling.native(mut w, "EFFECT_SET_RESEARCH_SLOTS", [("COUNT", .Int32(count))], scopes, false)? }
+    telling.native_line(mut w, if count > 0 { "EFFECT_ADD_RESEARCH_SLOT" } else { "EFFECT_REMOVE_RESEARCH_SLOT" }, [("COUNT", .Int32(if count > 0 { count } else { (0i32).wrapping_sub(count) }))], scopes, false)?
+}
+fn Telling.inherit_technology(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
+    let .Some(country) = telling.country_target(mut w, item, scopes)? else { return "" }
+    if country == 0 { return "" }
+    let name = telling.country_name(mut w, country, false)?
+    telling.native(mut w, "EFFECT_INHERIT_TECHNOLOGY", [("COUNTRY", .Text(name))], scopes, false)?
+}
+fn Telling.organisation_research(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes, set: bool) -> str fails { content.Refused } {
+    let value = telling.scoped_value(mut w, scalar_operand(item)?, scopes)?
+    telling.native_line(mut w, if set { "EFFECT_MIO_SET_RESEARCH_BONUS" } else { "EFFECT_MIO_ADD_RESEARCH_BONUS" }, [("VAL", .Fixed5(value))], scopes, true)?
+}
+fn Telling.steal_technology(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
+    let instant = if field(children(item, []), "instant") is .Some(own) { own.value_keyword() == .Some("yes") } else { false }
+    telling.native(mut w, if instant { "EFFECT_STEAL_RANDOM_TECH_INSTANT" } else { "EFFECT_STEAL_RANDOM_TECH" }, [], scopes, true)?
+}
+fn Telling.faction_research(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
+    let name = telling.native(mut w, "FACTION_ACCESS_TAB_REASEARCH", [], scopes, false)?
+    telling.native(mut w, if content.parser.c_string(scalar_operand(item)?) == b"yes" { "FACTION_ACCESS_TAB_UNLOCK" } else { "FACTION_ACCESS_TAB_LOCK" }, [("NAME", .Text(name))], scopes, true)?
+}
+fn Telling.power_projection(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
+    let amount = telling.scoped_value(mut w, scalar_operand(item)?, scopes)?
+    let faction: Option<u64> = .None
+    if country_in(scopes.this) is .Some(country) && country > 0 { faction = telling.texts.given.world.faction(mut w.e.notes, country) catch { why => fail told(why) } }
+    let text = if faction is .Some(id) {
+        let name = telling.texts.faction_name(mut w.x, id)?
+        telling.native(mut w, "ADD_FACTION_POWER_PROJECTION_EFFECT", [("VAL", .Fixed5(amount)), ("FACTION", .Text(name))], scopes, false)?
+    } else { telling.native(mut w, "ADD_FACTION_POWER_PROJECTION_EFFECT_NO_FACTION", [("VAL", .Fixed5(amount))], scopes, false)? }
+    telling.expanded_for(mut w, text, scopes, .Some(faction))?
+}
+
+/// What a technology brings, told for the country of the scope. Nothing if it is none.
+fn Telling.technology_effect(telling: Telling, mut w: Work, token: str, index: Option<i32>, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
+    let catalog = telling.technologies(mut w)?
+    telling.proven(mut w, "technologies", token)?
+    let found: Option<view content.military.technology.descriptions.Definition> = if index is .Some(number) { catalog.template(number, token)? } else { catalog.get(token)? }
+    let .Some(own) = found else {
+        if index is .Some(number) { fail refused("technology $token: recorded template $number is absent from the content") }
+        telling.proven_absent(mut w, "technologies")?
+        return ""
+    }
+    let country = country_in(scopes.this) ?? 0
+    if country == 0 { return "" }
+    telling.whole(mut w, .TechnologyDefinitions)?
+    let rows = telling.texts.rows().technology_definitions
+    let id = content.parser.c_string(own.id)
+    let place: Option<u64> = .None
+    for at in 0..rows.len() {
+        if index is .Some(number) && rows[at].database_index != number { continue }
+        if !content.parser.same_word(content.parser.c_string(rows[at].id), id) { continue }
+        place = .Some(at)
+        break
+    }
+    let .Some(at) = place else { fail refused("technology definitions lacks bound technology identity") }
+    let has_status = telling.texts.given.world.research_status(mut w.e.notes, country, rows[at].database_index) catch { why => fail told(why) }
+    if !has_status { fail refused("research technologies lacks bound country's technology status") }
+    if catalog.effect_refusal is .Some(why) { fail refused(why.clone()) }
+
+    let text = ""
+    match (try telling.unit_bonuses(mut w, own.unit_bonus, scopes)) { .Ok(bonuses) => text.push(bonuses), .Err(lost) => telling.refuse(mut w, "technology unit bonus", lost.why) }
+    telling.technology_unlocks(mut w, mut text, own, country, scopes)
+    if !own.on_research_complete.is_empty() {
+        match (try telling.on_completion(mut w, own, country)) {
+            .Ok(.Some(selected)) => {
+                text.push(telling.group(mut w, own.on_research_complete, selected, 0))
+                text.push("\n")
+            }
+            .Ok(.None) => ()
+            .Err(lost) => telling.refuse(mut w, "technology research completion", lost.why)
+        }
+    }
+    let tactics = try telling.tactic_unlocks(mut w, mut text, own, scopes)
+    if tactics is .Err(lost) { telling.refuse(mut w, "technology tactics", lost.why) }
+    if !own.modifiers.listed().is_empty() || !own.modifiers.tooltips().is_empty() || own.modifiers.unheld.cause() is .Some(_) {
+        match (try telling.modifier_lines(mut w, own.modifiers, "", Listing.every())) {
+            .Ok(lines) => if lines.len() > 1 { text.push("$lines\n") }
+            .Err(lost) => telling.refuse(mut w, "technology modifiers", lost.why)
+        }
+    }
+    text
+}
+/// The scope in which the technology's own effects happen, if they do.
+priv fn Telling.on_completion(telling: Telling, mut w: Work, own: content.military.technology.descriptions.Definition, country: u32) -> Option<script.triggers.Scopes> fails { content.Refused } {
+    let selected = telling.fresh_country(mut w, country, .None)?
+    if telling.holds(mut w, own.on_research_complete_limit, selected)? { .Some(selected) } else { .None }
+}
+/// A country's scope with nothing before it, or with `source` as its FROM.
+fn Telling.fresh_country(telling: Telling, mut w: Work, country: u32, source: Option<script.triggers.Scopes>) -> script.triggers.Scopes fails { content.Refused } {
+    telling.wake(mut w)?
+    w.e.fresh_country_scope(.Some(country), source) catch { why => fail told(why) }
+}
+
+/// The equipment that a technology allows, by its places in the database.
+priv fn Telling.allowed_equipment(telling: Telling, mut w: Work, own: content.military.technology.descriptions.Definition) -> Vec<u64> fails { content.Refused } {
+    let lost: Vec<str> = []
+    let places = telling.equipment_allowed(mut w, own, mut lost)?
+    if !lost.is_empty() { fail refused(lost[0].clone()) }
+    places
+}
+/// The same with everything that can be said; `lost` takes the reasons for the rest.
+priv fn Telling.equipment_allowed(telling: Telling, mut w: Work, own: content.military.technology.descriptions.Definition, mut lost: Vec<str>) -> Vec<u64> fails { content.Refused } {
+    let all = telling.equipment()
+    let places: Vec<u64> = []
+    for entry in own.equipment {
+        if entry.keyword_is("limit") {
+            if telling.holds(mut w, children(entry, []), script.triggers.Scopes.empty())? { continue }
+            break
+        }
+        let .Some(name) = entry.value.scalar() else { fail refused("technology equipment reader is unsettled") }
+        if !noted((try telling.proven(mut w, "equipment", name)), mut lost) { continue }
+        let .Some(at) = all.get(name) else {
+            let _ = noted((try telling.proven_absent(mut w, "equipment")), mut lost)
+            continue
+        }
+        if all.category(all.equipment[at]) & 0x200 != 0 {
+            let .Some(features) = telling.features(mut w)? else { fail refused("simulation features absent") }
+            if features.dlc_mask & 0x80 == 0 { continue }
+        }
+        if !places.contains(at) { places.push(at) }
+    }
+    places
+}
+
+/// Everything that a technology unlocks, a line for each kind.
+priv fn Telling.technology_unlocks(telling: Telling, mut w: Work, mut text: str, own: content.military.technology.descriptions.Definition, country: u32, scopes: script.triggers.Scopes) {
+    let lost: Vec<str> = []
+    let equipment = try telling.equipment_unlocks(mut w, mut text, own, scopes, mut lost)
+    telling.refuse_all(mut w, "technology equipment unlocks", lost, equipment)
+    lost.clear()
+    let modules = try telling.module_unlocks(mut w, mut text, own, country, scopes, mut lost)
+    telling.refuse_all(mut w, "technology module unlocks", lost, modules)
+    lost.clear()
+    let buildings = try telling.building_unlocks(mut w, mut text, own, scopes, mut lost)
+    telling.refuse_all(mut w, "technology building unlocks", lost, buildings)
+    lost.clear()
+    let sub_units = try telling.sub_unit_unlocks(mut w, mut text, own, scopes, mut lost)
+    telling.refuse_all(mut w, "technology sub-unit unlocks", lost, sub_units)
+}
+/// Puts the names behind each other. Something without a name is left out, but it still counts for which is the last.
+priv fn Telling.joined_names(telling: Telling, mut w: Work, names: [Option<str>], scopes: script.triggers.Scopes) -> str fails { content.Refused } {
+    let text = ""
+    for at in 0..names.len() { if names[at] is .Some(name) { telling.join_name(mut w, mut text, "\u{11}H$name\u{11}!", at + 1 == names.len(), scopes)? } }
+    text
+}
+priv fn Telling.join_name(telling: Telling, mut w: Work, mut text: str, name: str, last: bool, scopes: script.triggers.Scopes) fails { content.Refused } {
+    if !text.is_empty() {
+        text.push(if last { " " } else { ", " })
+        if last { text.push(telling.localised(mut w, "AND", [], scopes, false)?) }
+    }
+    text.push(name)
+}
+priv fn Telling.unlock_line(telling: Telling, mut w: Work, mut text: str, key: str, argument: str, names: str, scopes: script.triggers.Scopes) fails { content.Refused } {
+    text.push(telling.linked(mut w, key, argument, names, [], scopes)?)
+    text.push("\n")
+}
+/// The marked name of a thing that is unlocked; empty if it can't be said.
+priv fn Telling.unlocked_name(telling: Telling, mut w: Work, kind: EntityKind, token: [u8], country: u32, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
+    telling.marked(kind, token, .None, telling.thing_name(mut w, token, country, false, scopes)?)?
+}
+priv fn Telling.equipment_unlocks(telling: Telling, mut w: Work, mut text: str, own: content.military.technology.descriptions.Definition, scopes: script.triggers.Scopes, mut lost: Vec<str>) fails { content.Refused } {
+    let _ = telling.technologies(mut w)?
+    let all = telling.equipment()
+    let places = telling.equipment_allowed(mut w, own, mut lost)?
+    let shown: Vec<Option<str>> = []
+    let any = false
+    for at in places {
+        if all.equipment[at].duplicate {
+            shown.push(.None)
+            continue
+        }
+        match (try telling.unlocked_name(mut w, .Equipment, all.equipment[at].name, telling.perspective, scopes)) {
+            .Ok(name) => {
+                shown.push(.Some(name))
+                any = true
+            }
+            .Err(why) => lost.push(why.why.clone())
+        }
+    }
+    if !any { return }
+    let names = telling.joined_names(mut w, shown, scopes)?
+    telling.unlock_line(mut w, mut text, "RESEARCH_UNLOCKS_EQUIPMENT_HEADER", "EQUIPMENTS", names, scopes)?
+}
+priv fn Telling.module_unlocks(telling: Telling, mut w: Work, mut text: str, own: content.military.technology.descriptions.Definition, country: u32, scopes: script.triggers.Scopes, mut lost: Vec<str>) fails { content.Refused } {
+    let _ = telling.technologies(mut w)?
+    let all = telling.equipment()
+    let modules: Vec<[u8]> = []
+    for at in 0..own.modules.len() {
+        let .Some(operand) = own.modules[at].value.scalar() else { fail refused("technology module unlock is not scalar") }
+        if !noted((try telling.proven(mut w, "equipment", operand)), mut lost) { continue }
+        let .Some(name) = all.module(operand) else {
+            let _ = noted((try telling.proven_absent(mut w, "equipment")), mut lost)
+            continue
+        }
+        if !std.slice.any(modules, { held => content.parser.Token.c_str(held) == content.parser.Token.c_str(name) }) { modules.push(name) }
+    }
+    let shown: Vec<Option<str>> = []
+    for token in modules {
+        match (try telling.module_allowed(mut w, token, country)) {
+            .Ok(true) => ()
+            .Ok(false) => {
+                shown.push(.None)
+                continue
+            }
+            .Err(why) => {
+                lost.push(why.why.clone())
+                continue
+            }
+        }
+        match (try telling.unlocked_name(mut w, .Module, token, 0, scopes)) { .Ok(name) => shown.push(.Some(name)),.Err(why) => lost.push(why.why.clone()) }
+    }
+    let names = telling.joined_names(mut w, shown, scopes)?
+    if !names.is_empty() { telling.unlock_line(mut w, mut text, "RESEARCH_UNLOCKS_EQUIPMENT_MODULES_HEADER", "MODULES", names, scopes)? }
+}
+/// Whether the country may build the module.
+fn Telling.module_allowed(telling: Telling, mut w: Work, token: [u8], country: u32) -> bool fails { content.Refused } {
+    let .Some(conditions) = telling.equipment().module_conditions(token) else { fail refused("module admission projection is unavailable") }
+    let selected = telling.fresh_country(mut w, country, .None)?
+    if conditions.limit is .Some(limit) && !telling.holds(mut w, limit, selected)? { return false }
+    telling.holds(mut w, conditions.allowed, selected)?
+}
+priv fn Telling.building_unlocks(telling: Telling, mut w: Work, mut text: str, own: content.military.technology.descriptions.Definition, scopes: script.triggers.Scopes, mut lost: Vec<str>) fails { content.Refused } {
+    if own.buildings.is_empty() { return }
+    let database = telling.buildings()?
+    let shown: Vec<(str, str)> = []
+    for (operand, level) in own.buildings {
+        let token = utf8(content.parser.c_string(operand), "technology building token is not UTF-8")?
+        if !noted((try telling.proven(mut w, "buildings", token)), mut lost) { continue }
+        match (try database.by_token(token)) {
+            .Err(why) => lost.push(why.why.clone())
+            .Ok(.None) => { let _ = noted((try telling.proven_absent(mut w, "buildings")), mut lost) }
+            .Ok(.Some(building)) => {
+                match (try telling.building_level(mut w, building.name, level, scopes)) { .Ok(name) => shown.push((building.name.clone(), name)), .Err(why) => lost.push(why.why.clone()) }
+            }
+        }
+    }
+    if shown.is_empty() { return }
+    let names = ""
+    for (building, name) in shown { telling.join_name(mut w, mut names, name, building == shown[shown.len() - 1].0, scopes)? }
+    telling.unlock_line(mut w, mut text, "RESEARCH_UNLOCKS_BUILDINGS_HEADER", "BUILDINGS", names, scopes)?
+}
+priv fn Telling.building_level(telling: Telling, mut w: Work, building: str, level: i32, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
+    let name = telling.marked(.Building, building, .None, telling.localised(mut w, building, [], scopes, false)?)?
+    let said = telling.native(mut w, "BUILDING_LEVEL", [("LEVEL", .Int32(level))], scopes, false)?
+    "\u{11}H$name\u{11}! ($said)"
+}
+priv fn Telling.sub_unit_unlocks(telling: Telling, mut w: Work, mut text: str, own: content.military.technology.descriptions.Definition, scopes: script.triggers.Scopes, mut lost: Vec<str>) fails { content.Refused } {
+    let shown: Vec<Option<str>> = []
+    for token in telling.allowed_sub_units(mut w, own.sub_units, mut lost)? {
+        match (try telling.unlocked_name(mut w, .SubUnit, token, telling.perspective, scopes)) { .Ok(name) => shown.push(.Some(name)),.Err(why) => lost.push(why.why.clone()) }
+    }
+    if shown.is_empty() { return }
+    let names = telling.joined_names(mut w, shown, scopes)?
+    telling.unlock_line(mut w, mut text, "RESEARCH_UNLOCKS_SUBUNITS_HEADER", "SUBUNITS", names, scopes)?
+}
+/// The kinds of units in these lists whose conditions hold, each once.
+fn Telling.allowed_sub_units(telling: Telling, mut w: Work, lists: [content.parser.Item], mut lost: Vec<str>) -> Vec<str> fails { content.Refused } {
+    if lists.is_empty() { return [] }
+    let database = telling.sub_units("sub-unit catalogue unavailable")?
+    let roster: Vec<(str, u64)> = []
+    for at in 0..lists.len() {
+        for operand in unlocked_tokens(lists[at]) {
+            let token = utf8(content.parser.c_string(operand), "sub-unit unlock name is not UTF-8")?
+            if !noted((try telling.proven(mut w, "sub units", token)), mut lost) { continue }
+            let index: u32 = match database.get(token) {
+                .Index(own) => own
+                .Unknown => {
+                    let _ = noted((try telling.proven_absent(mut w, "sub units")), mut lost)
+                    continue
+                }
+                .Uncertain(why) => {
+                    lost.push(why.clone())
+                    continue
+                }
+            }
+            let name = sub_unit_name(database, index, "sub-unit index has no registered name")?
+            if !std.slice.any(roster, { held => held.0 == name }) { roster.push((name, at)) }
+        }
+    }
+    let admitted: Vec<str> = []
+    for (name, at) in roster {
+        let limit: Vec<content.parser.Item> = []
+        for entry in children(lists[at], []) { if entry.keyword_is("limit") { for condition in children(entry, []) { limit.push(condition.clone()) } } }
+        if limit.is_empty() || telling.holds(mut w, limit, script.triggers.Scopes.empty())? { admitted.push(name.clone()) }
+    }
+    admitted
+}
+/// What a list of unlocks names: its value, or every value in it beside the conditions.
+fn unlocked_tokens(list: content.parser.Item) -> Vec<[u8]> from { list } {
+    if list.value.scalar() is .Some(own) { return [own] }
+    let tokens: Vec<[u8]> = []
+    let .Some(entries) = list.value.items() else { return tokens }
+    for at in 0..entries.len() { if !entries[at].keyword_is("limit") && entries[at].value.scalar() is .Some(own) { tokens.push(own) } }
+    tokens
+}
+priv fn Telling.tactic_unlocks(telling: Telling, mut w: Work, mut text: str, own: content.military.technology.descriptions.Definition, scopes: script.triggers.Scopes) fails { content.Refused } {
+    if own.tactics.is_empty() { return }
+    let catalog = telling.technologies(mut w)?
+    let .Some(read) = lent(catalog.tactics) else { fail refused("technology combat-tactic catalogue unavailable") }
+    if read is .Err(why) { fail refused(why.clone()) }
+    let .Some(database) = lent_ok(read) else { fail refused(NOT_YET) }
+    let places: Vec<u64> = []
+    for entry in own.tactics {
+        let operand = entry.value.read_string() ?? []
+        if database.tactics.find_index({ tactic => tactic.token == operand }) is .Some(at) {
+            if database.tactics[at].unproven is .Some(why) { fail refused(why.clone()) }
+            places.push(at)
+        } else if !database.unsupported.is_empty() { fail refused(database.unsupported[0].clone()) }
+    }
+    let names = ""
+    for at in places {
+        let name = telling.unlocked_name(mut w, .Tactic, database.tactics[at].token, telling.perspective, scopes)?
+        telling.join_name(mut w, mut names, "\u{11}H$name\u{11}!", database.tactics[at].id == database.tactics[places[places.len() - 1]].id, scopes)?
+    }
+    if !names.is_empty() { telling.unlock_line(mut w, mut text, "RESEARCH_UNLOCKS_TACTICS_HEADER", "TACTICS", names, scopes)? }
+}

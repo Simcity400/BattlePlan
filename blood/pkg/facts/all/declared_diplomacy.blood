@@ -1,0 +1,138 @@
+/// What the datasets of diplomacy show and in which columns, copied from the Rust app.
+namespace facts.all
+
+fn autonomy_descriptor() -> Descriptor {
+    Descriptor {
+        name: "diplomacy.autonomy", version: 2, choices: "", shape: .Series, title: "Autonomy over time"
+        key: "The subject's holder slot (the slot of world.countries' TAG#slot rows), resolved from the subject id Subjects holds through who holds each tag at the hour; a country has a value only while it is the subject of a relation that is not cancelled and not past its recorded end"
+        missing: "The hour is dark while Subjects or who holds each tag is not complete, or Subjects holds a relation it does not record in full; while Autonomy is not complete the subject's value is not recorded with the reason; a subject the complete Autonomy holds no row for has no autonomy object in the game and is absent, as is a country that is not a subject, never zero"
+        columns: [Column { key: "progress", label: "Within Level", kind: .Figure, unit: "%", decimals: 3, meaning: "Progress through the subject's current autonomy tier in percent points, as the game's autonomy bar reads it from Autonomy's score and bounds: the score's distance above the lower bound over its distances above the lower and below the upper, clamped to 0 to 100" }]
+    }
+}
+fn autonomy_levels_descriptor() -> Descriptor {
+    Descriptor {
+        name: "diplomacy.autonomy-levels", version: 1, choices: "", title: "Autonomy levels", needs_content: true
+        key: "The active subject relation's overlord and subject ids (overlord>subject); one row for every active subject relation at the hour"
+        missing: "The hour is refused while Subjects is not complete; while Autonomy is not complete the subject stays listed with its tier, score, bounds and progress marked not recorded with the reason; a subject the complete Autonomy holds no row for has no autonomy object in the game, and its tier, score, bounds and progress are not applicable"
+        columns: [
+            Column { key: "subject.slot", label: "Subject Slot", kind: .Figure, meaning: "The subject's canonical holder slot in world.countries, or not recorded when the subject id resolves to no held slot at this hour" }
+            Column { key: "overlord.slot", label: "Overlord Slot", kind: .Figure, meaning: "The overlord's canonical holder slot in world.countries, or not recorded when the overlord id resolves to no held slot at this hour" }
+            Column { key: "tier", label: "Tier", kind: .Text, meaning: "The subject's autonomy tier name from the recording's own localisation, or the recorded tier id where the localisation has no entry for it" }
+            Column { key: "tier.token", label: "Tier ID", kind: .Text, meaning: "The subject's recorded autonomy tier id as the game spells it" }
+            Column { key: "score", label: "Score", kind: .Figure, decimals: 5, meaning: "The subject's recorded autonomy score in game units (Autonomy.score / 100,000)" }
+            Column { key: "lower", label: "Lower", kind: .Figure, decimals: 5, meaning: "The lower score bound of the subject's current autonomy tier in game units (Autonomy.lower_score / 100,000)" }
+            Column { key: "upper", label: "Upper", kind: .Figure, decimals: 5, meaning: "The upper score bound of the subject's current autonomy tier in game units (Autonomy.upper_score / 100,000)" }
+            Column { key: "progress", label: "Within Level", kind: .Figure, unit: "%", decimals: 3, meaning: "Progress from the tier's lower bound to its upper bound in percent points, as the game's autonomy bar reads it: the score's distance above the lower bound over its distances above the lower and below the upper, clamped to 0 to 100" }
+        ]
+    }
+}
+fn autonomy_tiers_descriptor() -> Descriptor {
+    Descriptor {
+        name: "diplomacy.autonomy-tiers", version: 1, choices: "", title: "Autonomy levels by number", needs_content: true
+        key: "#{part} for every autonomy level the recording's content defines, part being 1 + its place in the game's order of levels by freedom level, and for every level Autonomy holds at the hour that the content does not define, part being a high-bit hash of its id"
+        missing: "A level the recording's localisation holds no text for is named by its id; while the recording's autonomy definitions cannot be read the table lists only the levels Autonomy holds at the hour, numbered by hash, and while Autonomy is not complete it lists only the defined levels"
+        columns: [
+            Column { key: "name", label: "name", kind: .Text, meaning: "The country's name at the hour, from the recording's own content and identities" }
+            Column { key: "paint", label: "paint", kind: .Paint, meaning: "The country's recorded map colour at the hour" }
+            Column { key: "token", label: "Level ID", kind: .Text, meaning: "The autonomy level's id as the game spells it" }
+        ]
+    }
+}
+fn civil_wars_descriptor() -> Descriptor {
+    Descriptor {
+        name: "diplomacy.civil-wars", version: 2, choices: "", shape: .History, title: "Civil wars", columns: []
+        key: "Unordered held country slot pair (low_slot << 32 | high_slot) with lane low_slot and id 1 (annexations read) for each active civil-war pair listed in CountryCivilWars while at least one side owns a state in CountryCounterInputs; an annexation FeedEvents read at the hour between two slots that were sides of a listing at the hour or the hour before, keyed (1 << 63 | annexed_slot << 32 | annexer_slot) with lane annexer_slot, a run of that one hour"
+        missing: "An hour the recording does not cover, or covers with CountryCivilWars or who holds each tag not complete, or with active civil-war listings while CountryCounterInputs is not complete, or holds an unreadable target or state count, ends every run unseen and is a gap in the history; so does an hour a listing ends while FeedEvents is not complete, since its annexations are not known; a listing whose endpoint no held slot holds at the hour has no run then"
+    }
+}
+fn pact_kinds_descriptor() -> Descriptor {
+    Descriptor {
+        name: "diplomacy.pact-kinds", version: 3, choices: "", title: "Diplomatic agreement kinds", needs_content: true
+        key: "#{token} for each standard diplomatic agreement kind and any additional canonical relation token active in RelationTuples at the hour"
+        missing: "Standard kinds stay named from the recording's localisation even while RelationTuples is empty or unread, and a kind it holds no text for is named in the app's own words with its key in the name note; unsupported or modded relation tokens carry a named refusal instead of a guessed name"
+        columns: [
+            Column { key: "name", label: "name", kind: .Text, meaning: "The country's name at the hour, from the recording's own content and identities" }
+            Column { key: "paint", label: "paint", kind: .Paint, meaning: "The country's recorded map colour at the hour" }
+            Column { key: "name-note", label: "name-note", kind: .Text, meaning: "Where the game holds no name for the row's key, that the app names it in its own words, with the key; not applicable where the game names it" }
+        ]
+    }
+}
+fn pacts_descriptor() -> Descriptor {
+    Descriptor {
+        name: "diplomacy.pacts", version: 3, choices: "", shape: .History, title: "Diplomatic agreements", columns: []
+        key: "Normalized agreement key (first_slot << 48 | second_slot << 32 | kind_token) with lane (first_slot << 32 | second_slot) for active agreements between distinct held country slots; offer relations are merged into their access kind with endpoints reversed, mutual non-aggression pacts are canonicalized by slot order, and relations shown in other views are excluded; a run's id holds the agreement's start hour (0 where not written) in its low 32 bits and, where the game dates an end later than the start, that end hour in its high 32 bits, so a changed end date is a new run"
+        missing: "An hour the recording does not cover, or covers with RelationTuples or who holds each tag not complete, or holds an unreadable relation or a holder slot above u16::MAX, ends every run unseen and is a gap in the history; a relation whose endpoint no held slot holds at the hour has no run then"
+    }
+}
+fn peace_log_descriptor() -> Descriptor {
+    Descriptor {
+        name: "diplomacy.peace-log", version: 4, choices: "", shape: .Log, title: "Peace deals", needs_content: true
+        key: "One occurrence for every peace settlement the recording captured as the game finalised a peace conference, born at the hour it was read; its child rows are the settlement's terms, one for each thing handed to one country"
+        missing: "An hour whose peace settlements are not complete (including a capture that read only part of them), or whose holders are not known, or that no session recorded, is dark: the log places it as a gap and its count becomes a lower bound; a settlement whose terms the capture could not read is listed with its terms not recorded, naming why; a country no slot holds at the hour is not recorded; peace conferences the capture did not record are not shown"
+        columns: [
+            Column { key: "date", label: "Date", kind: .Figure, meaning: "The game hour the settlement was finalised; the hour it was read where the capture failed before recording one" }
+            Column { key: "kind", label: "Kind", kind: .Text, meaning: "Peace, White peace for a settlement that handed nothing over, or Not captured where the recording could not capture the settlement's terms; on a child row the term: State, Puppet, Release, Government, Ship or Other" }
+            Column { key: "winner", label: "Winner", kind: .Text, meaning: "The first winner the settlement lists, named as the country holding it at the hour; on a child row the country the term was handed to" }
+            Column { key: "winner-art", label: "winner-art", kind: .Art, meaning: "That country's recorded flag chain; empty where no slot holds it" }
+            Column { key: "loser", label: "Loser", kind: .Text, meaning: "The first loser the settlement lists, named as the country holding it at the hour; on a child row the country that gave the state, ship or term up, empty where the term names none" }
+            Column { key: "loser-art", label: "loser-art", kind: .Art, meaning: "That country's recorded flag chain; empty where no slot holds it" }
+            Column { key: "terms", label: "Terms", kind: .Text, meaning: "How many of each term the settlement holds, joined with a dot; not recorded naming why where its terms were not captured; on a child row what was handed over: the state through the recording's own content and names, or the country released, puppeted or given a new government" }
+            Column { key: "sides", label: "Countries", kind: .Figure, meaning: "How many countries the settlement lists as winners and losers; not applicable on a child row" }
+            Column { key: "country", label: "country", kind: .Figure, is_indexed: true, meaning: "Every country the settlement lists as winner or loser, by holder slot at the hour: the column a view filters on" }
+        ]
+    }
+}
+fn relations_descriptor() -> Descriptor {
+    Descriptor {
+        name: "diplomacy.relations", version: 1, choices: "", title: "Diplomatic relations"
+        key: "An owner country's canonical slot (from) for its coverage row, or from>to for a witnessed directed opinion pair between distinct held slots"
+        missing: "The hour is refused while who holds each tag or RelationOpinions is not complete; an owner neither listed in RelationOpinions nor in SliceReads has its absent pairs marked not recorded with the SliceReads refusal or that its opinions have not been read"
+        columns: [
+            Column { key: "from", label: "From", kind: .Figure, meaning: "The owning country's canonical holder slot, matching the #slot suffix in world.countries" }
+            Column { key: "to", label: "To", kind: .Figure, meaning: "The target country's canonical holder slot on a pair row; empty on an owner's coverage row" }
+            Column { key: "opinion", label: "Opinion", kind: .Figure, meaning: "The owning country's recorded opinion of the target on a pair row; on an owner's coverage row, zero when its opinions were read whole and not recorded with the reason otherwise" }
+        ]
+    }
+}
+fn subjects_descriptor() -> Descriptor {
+    Descriptor {
+        name: "diplomacy.subjects", version: 3, choices: "", shape: .History, title: "Subject relations", needs_content: true, columns: []
+        key: "The overlord's and the subject's holder slots as world.countries keys them (overlord << 32 | subject), resolved from the country ids Subjects holds through who holds each tag at the hour; a run lasts while the recording holds the pair as a relation that is not cancelled and not past its recorded end, and a relation recorded with a new start is a run of its own; a run's id holds the relation's recorded start hour in its low 32 bits and the subject's autonomy level in its high 32 bits, numbered as diplomacy.autonomy-tiers numbers it, so a changed level is a run of its own"
+        missing: "An hour the recording does not cover, or covers with Subjects or who holds each tag not complete, ends every run unseen and is a gap in the history; a run already held when the recording first sees it is marked held before; a relation whose overlord or subject no held slot holds at the hour has no run then; while Autonomy is not complete, or holds no readable level for the subject, the run's level is the not-recorded level, and a subject the complete Autonomy holds no row for has the no-level level"
+    }
+}
+fn volunteers_descriptor() -> Descriptor {
+    Descriptor {
+        name: "diplomacy.volunteers", version: 1, choices: "", title: "Volunteers & expeditionaries"
+        key: "from>to for a sender and host canonical holder slot pair with active volunteer or expeditionary divisions, or from for a sender whose hosts were not recorded"
+        missing: "The hour is refused while MilitaryAid is not complete, carries an unsupported channel, or holds only unidentified or unrecorded coverage markers with no witnessed pair; a pair whose sender has an unrecorded channel marker keeps the witnessed channel and leaves the unrecorded channel and total not recorded"
+        columns: [
+            Column { key: "from", label: "From", kind: .Figure, meaning: "The sending country's canonical holder slot, matching the #slot suffix in world.countries" }
+            Column { key: "to", label: "To", kind: .Figure, meaning: "The hosting country's canonical holder slot on a pair row; empty on a sender coverage row" }
+            Column { key: "divisions", label: "Divisions", kind: .Figure, meaning: "Total volunteer and expeditionary divisions sent from this sender to this host, or not recorded when either channel is not recorded" }
+            Column { key: "part:volunteers", label: "Volunteers", kind: .Figure, meaning: "Volunteer divisions sent from this sender to this host" }
+            Column { key: "part:expeditionaries", label: "Expeditionary Forces", kind: .Figure, meaning: "Expeditionary divisions sent from this sender to this host" }
+        ]
+    }
+}
+fn war_goals_descriptor() -> Descriptor {
+    Descriptor {
+        name: "diplomacy.war-goals", version: 2, choices: "", title: "War goals", needs_content: true
+        key: "The owning country's TAG#slot, then justify/ordinal for a war goal it is justifying or goal/ordinal for one it holds, the ordinal as the recording lists it"
+        missing: "The hour is refused, naming why, while who holds each tag, CountryWargoals, WargoalJustifications or WargoalTargets is not complete; a goal whose owning country no slot holds is counted as not placed; at war is not recorded while WarOwnedRelations is not complete, paused while Countries is not, kinds while LexicalTokens is not, and a state's custom name while States is not"
+        columns: [
+            Column { key: "held", label: "Held", kind: .Figure, meaning: "1 for a war goal the country holds, 0 for one it is justifying" }
+            Column { key: "name", label: "Kind", kind: .Text, meaning: "The war goal's kind, localised through the recording's names, with the actor's and target's names filled in where the name takes them; partial with the kind's key where the names hold none or a country the name takes is not held at the hour; not recorded naming why" }
+            Column { key: "target", label: "Target", kind: .Text, meaning: "The target country's name from who holds each tag; not recorded where no slot holds the target at the hour" }
+            Column { key: "target-art", label: "target-art", kind: .Art, meaning: "The target country's recorded flag chain; empty where no slot holds the target" }
+            Column { key: "place", label: "Targets", kind: .Text, meaning: "The states the goal claims, then the countries it would liberate or puppet, joined with a dot; a state by its recorded custom or owner name, else by its name in the recording's own content or that name's key where the localisation has no entry for it, else State and its id, partial; empty where the goal lists none" }
+            Column { key: "expires", label: "Expires", kind: .Figure, meaning: "A held goal's expiry as a game hour; not applicable, never expiring, where the goal has no expiry date, as the game expires only a goal with one; empty for a justification" }
+            Column { key: "available", label: "Unused", kind: .Figure, meaning: "1 where the held goal is listed among the country's unused war goals, else 0; empty for a justification" }
+            Column { key: "at-war", label: "At War", kind: .Figure, meaning: "1 where the goal's actor owns a live war relation with its target, else 0; not recorded where either country is unknown or WarOwnedRelations is incomplete; empty for a justification" }
+            Column { key: "progress", label: "Progress", kind: .Figure, unit: "Points", decimals: 5, meaning: "A justification's progress in political power points as recorded; empty for a held goal" }
+            Column { key: "cost", label: "Cost", kind: .Figure, unit: "Points", decimals: 5, meaning: "A justification's total cost in political power points as recorded; empty for a held goal" }
+            Column { key: "completion", label: "Completes", kind: .Figure, meaning: "A justification's completion as a game hour: its end date, or where the game holds none (its end of time) the hour its remaining cost at its daily cost would complete; not applicable where it holds neither; empty for a held goal" }
+            Column { key: "paused", label: "Paused", kind: .Figure, meaning: "1 where a justification paying daily lacks the political power to pay, 0 where it pays or pays upfront; not recorded where the country's political power is not; empty for a held goal" }
+        ]
+    }
+}

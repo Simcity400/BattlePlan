@@ -1,0 +1,376 @@
+/// Effects on the ideas of a country: laws, advisors and national spirits.
+namespace script.effects
+
+priv fn Telling.all_ideas(telling: Telling) -> view content.politics.ideas.IdeaContent from { telling } fails { content.Refused } { fact("ideas", telling.texts.given.facts.ideas)? }
+fn Telling.idea(telling: Telling, mut w: Work, token: str) -> Option<view content.politics.ideas.Idea> from { telling } fails { content.Refused } {
+    telling.proven(mut w, "ideas", token)?
+    let all = telling.all_ideas()?
+    let found = all.idea(token) catch { gap => fail from_gap(gap) }
+    if found is .None { telling.proven_absent(mut w, "ideas")? }
+    found
+}
+/// An idea by its name, or by a variable that holds one.
+priv fn Telling.idea_reference(telling: Telling, mut w: Work, operand: str, scopes: script.triggers.Scopes) -> Option<view content.politics.ideas.Idea> from { telling } fails { content.Refused } {
+    if operand.starts_with("token:") { return telling.idea(mut w, "${operand["token:".len()..]}")? }
+    if !operand.contains(":") && !operand.contains(".") { return telling.idea(mut w, operand)? }
+    let token = (telling.scoped_value(mut w, operand, scopes)? / 100_000).to_u32()
+    telling.whole(mut w, .LexicalTokens)?
+    let rows = telling.texts.rows().lexical_tokens
+    let .Some(at) = script.triggers.at_number(rows, token) else { fail refused("idea variable references unrecorded lexer token $token") }
+    telling.idea(mut w, utf8(content.parser.c_string(rows[at].literal), "idea variable token is not UTF-8")?)?
+}
+/// The ideas that an effect lists.
+priv fn idea_tokens(item: content.parser.Item) -> Vec<str> fails { content.Refused } {
+    let bad = "idea token is not UTF-8"
+    if item.value.scalar() is .Some(one) { return [utf8(content.parser.c_string(one), bad)?] }
+    let tokens: Vec<str> = []
+    for own in children(item, []) { if own.value.scalar() is .Some(token) { tokens.push(utf8(content.parser.c_string(token), bad)?) } }
+    tokens
+}
+
+/// How the country calls an idea.
+fn Telling.idea_name(telling: Telling, mut w: Work, idea: content.politics.ideas.Idea, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
+    let country = country_in(scopes.this) ?? 0
+    let naming = w.country_state_scope(country, 0)?
+    if idea.name is .Some(own) && !own.is_empty() { return telling.localised(mut w, own, [], naming, true)? }
+    let names = w.need(.NameLists, telling.lent.content.name_lists)?
+    let look = telling.country_look(mut w, country)?
+    let ideas = telling.all_ideas()?
+    telling.proven(mut w, "ideas", idea.token)?
+    if look is .Some(own) {
+        telling.proven(mut w, "name lists", own.name_tag)?
+        telling.proven(mut w, "name lists", own.cosmetic_tag)?
+        if own.original_or_own_tag is .Ok(tag) { telling.proven(mut w, "name lists", tag)? }
+    }
+    let tag = telling.tag(mut w, country)?
+    match content.politics.idea_names.idea_name(ideas, names, telling.texts.localisation, idea.token, content.politics.idea_names.IdeaCountry { tag, slot: country, look })? {
+        .Key(key) => telling.localised(mut w, key, [], naming, true)?
+        .Generated(name) => name
+    }
+}
+/// What the names of ideas ask of a country.
+priv fn Telling.country_look(telling: Telling, mut w: Work, country: u32) -> Option<content.politics.idea_names.CountryLook> fails { content.Refused } {
+    let rows = telling.texts.rows()
+    let original: Result<str, str> = match (try telling.texts.original_tag(country)) { .Ok(tag) => .Ok(tag), .Err(lost) => .Err(lost.why.clone()) }
+    if country == 0 {
+        telling.whole(mut w, .ReservedCountryNaming)?
+        if rows.reserved_country_naming.len() != 1 { fail refused("reserved country naming has no singleton row for country zero") }
+        let row = rows.reserved_country_naming[0]
+        let name_tag = utf8(row.name_tag, "reserved idea name_tag is not UTF-8")?
+        return .Some(content.politics.idea_names.CountryLook { name_tag, original_or_own_tag: original, cosmetic_tag: utf8(row.cosmetic_tag, "reserved idea cosmetic_tag is not UTF-8")?, civil_war: .Ok(false) })
+    }
+    telling.whole(mut w, .CountryAppearance)?
+    let .Some(at) = telling.country_place(rows.country_appearance, country) else { return .None }
+    let civil: Result<bool, str> = match (try telling.texts.given.world.has_civil_war(mut w.e.notes, country)) { .Ok(war) => .Ok(war), .Err(why) => .Err(why.message.clone()) }
+    let row = rows.country_appearance[at]
+    let name_tag = utf8(row.name_tag, "idea country name_tag is not UTF-8")?
+    .Some(content.politics.idea_names.CountryLook { name_tag, original_or_own_tag: original, cosmetic_tag: utf8(row.cosmetic_tag, "idea country cosmetic_tag is not UTF-8")?, civil_war: civil })
+}
+
+/// Everything that an idea does.
+priv fn Telling.idea_details(telling: Telling, mut w: Work, idea: content.politics.ideas.Idea, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
+    let text = ""
+    for bonus in idea.research_bonuses {
+        if !text.is_empty() { text.push("\n") }
+        text.push(telling.research_bonus(mut w, bonus.key, bonus.value, scopes)?)
+    }
+    newline(mut text)
+    text.push(telling.equipment_bonuses(mut w, idea.equipment_bonuses, "", scopes)?)
+    newline(mut text)
+    for name in idea.traits {
+        let known = telling.country_traits()?
+        let found = known.get(name) catch { gap => fail from_gap(gap) }
+        let .Some(own) = found else { continue }
+        text.push(telling.line(mut w, name, [], scopes, false)?)
+        let modifiers = telling.modifier_lines(mut w, own.modifiers, "", Listing.parted("\n    "))?
+        if !modifiers.is_empty() { text.push("    $modifiers\n\n") }
+    }
+    text.push(telling.expanded_lines(mut w, idea.modifiers, "", scopes, Listing.usual())?)
+    newline(mut text)
+    for target in idea.targeted {
+        let country = telling.empty_country(mut w, target.operand)?
+        let (selected, prefix): (script.triggers.Scopes, str) = (scopes, "")
+        if country > 0 {
+            let tag = telling.tag(mut w, country)?
+            let entered = telling.enter_scope(mut w, .Country(tag.clone()), scopes)?
+            let .Some(own) = entered else { fail refused("idea ${idea.token} target names no country") }
+            selected = own
+            prefix = telling.country_heading(mut w, country, selected)?
+        }
+        text.push(telling.expanded_lines(mut w, target.modifiers, prefix, selected, Listing.usual())?)
+        text.push("\n")
+    }
+    if text == "\n" { "" } else { text }
+}
+/// The country that an operand names where nothing stands around it; 0 is none.
+fn Telling.empty_country(telling: Telling, mut w: Work, operand: Option<Vec<u8>>) -> u32 fails { content.Refused } {
+    let .Some(name) = operand else { return 0 }
+    telling.scoped_country(mut w, name, script.triggers.Scopes.empty())? ?? 0
+}
+/// The country's flag and name before what concerns it.
+fn Telling.country_heading(telling: Telling, mut w: Work, country: u32, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
+    let name = script.texts.capital(telling.country_name(mut w, country, true)?)
+    let tag = telling.tag(mut w, country)?
+    telling.native(mut w, "EFFECT_CONTEXT_COUNTRY", [("TAG", .Text(tag)), ("COUNTRY", .Text(name))], scopes, false)?
+}
+fn Telling.research_bonus(telling: Telling, mut w: Work, key: str, value: i64, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
+    let category = telling.texts.localised("${key}_research")?
+    telling.native(mut w, "POLITICAL_RESEARCH_BONUS_ENTRY", [("CATEGORY", .Text(category)), ("FACTOR", .Fixed5(value))], scopes, false)?
+}
+fn Telling.idea_tooltip(telling: Telling, mut w: Work, idea: content.politics.ideas.Idea, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
+    let name = telling.idea_name(mut w, idea, scopes)?
+    let all = telling.idea_details(mut w, idea, scopes)?
+    let details = trim_description(all)
+    if details.is_empty() { return telling.native(mut w, "EFFECT_SHOW_IDEA_TOOLTIP", [("NAME", .Text(name))], scopes, true)? }
+    telling.native_line(mut w, "EFFECT_SHOW_IDEA_TOOLTIP_DETAILED", [("NAME", .Text(name)), ("DESC", .Text(details.to_owned()))], scopes, true)?
+}
+/// The same by its token; empty if the game has no such idea.
+fn Telling.bound_idea(telling: Telling, mut w: Work, token: str, scopes: script.triggers.Scopes) -> str fails { content.Refused } { if telling.idea(mut w, token)? is .Some(idea) { telling.idea_tooltip(mut w, idea, scopes)? } else { "" } }
+
+/// Several lines as one.
+priv fn on_one_line(text: str, spaced_colon: bool) -> str {
+    let joined = trim_description(text).to_owned().replace("\n", ", ").replace(":,", ":")
+    if spaced_colon { joined = joined.replace(": ,", ":") }
+    joined.replace("    ", " ")
+}
+/// Whole days, months or years, rounded down.
+fn whole_time(value: i64) -> i32 { (value / 100_000 + (if value % 100_000 == 0 { 0 } else { value >> 63 })).to_i32() }
+
+/// `2 years 3 days`.
+priv fn Telling.duration(telling: Telling, mut w: Work, fields: [content.parser.Item], scopes: script.triggers.Scopes) -> str fails { content.Refused } {
+    let text = ""
+    for (name, key, trailing) in [("years", "FREQUENCY_YEAR", " "), ("months", "FREQUENCY_MONTH", " "), ("days", "FREQUENCY_DAY", "")] {
+        let .Some(own) = field(fields, name) else { continue }
+        let count = whole_time(telling.scoped_value(mut w, own.value.scalar() ?? b"", scopes)?)
+        if count <= 0 { continue }
+        text.push("${telling.texts.localised_with("EFFECT_TIMED_IDEA_TIME_VALUE", [("VALUE", .Int32(count))])?} ${telling.texts.localised(key)?}$trailing")
+    }
+    text
+}
+
+fn Telling.timed_idea(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
+    let fields = children(item, [])
+    let .Some(idea) = telling.idea_reference(mut w, word_field(fields, "idea")?, scopes)? else { return "" }
+    let name = telling.idea_name(mut w, idea, scopes)?
+    let description = on_one_line(telling.idea_details(mut w, idea, scopes)?, true)
+    let duration = telling.duration(mut w, fields, scopes)?
+    telling.native(mut w, "EFFECT_ADD_TIMED_IDEA", [("IDEA", .Text(name)), ("TIME_DESC", .Text(duration)), ("DESC", .Text(description))], scopes, true)?
+}
+
+/// Whether the idea is an advisor's.
+priv fn Telling.is_advisor(telling: Telling, mut w: Work, token: str) -> bool fails { content.Refused } {
+    telling.whole(mut w, .AdvisorTokens)?
+    for row in telling.texts.rows().advisor_tokens { if content.parser.same_word(row.token, token) { return true } }
+    false
+}
+/// `show`: only says what the ideas do.
+fn Telling.ideas_effect(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes, remove: bool, show: bool) -> str fails { content.Refused } {
+    let tokens = idea_tokens(item)?
+    let names: Vec<str> = []
+    for token in tokens {
+        if telling.is_advisor(mut w, token)? {
+            let .Some(id) = telling.advisor_character(mut w, token, scopes)? else {
+                if !show || tokens.len() == 1 { return "" }
+                names.push(if telling.idea(mut w, token)? is .Some(idea) { telling.idea_name(mut w, idea, scopes)? } else { "" })
+                continue
+            }
+            let .Some(character) = telling.character(mut w, .Character(id))? else { fail refused("Characters lacks advisor character $id") }
+            if tokens.len() == 1 {
+                names.push(telling.advisor_tooltip(mut w, character, token, scopes, remove, show)?)
+                continue
+            }
+            let name = telling.character_name(character)?
+            if show && telling.idea(mut w, token)? is .Some(idea) { name.push(telling.idea_name(mut w, idea, scopes)?) }
+            names.push(name)
+            continue
+        }
+        let found = if show { telling.idea(mut w, token)? } else { telling.idea_reference(mut w, token, scopes)? }
+        let .Some(idea) = found else { continue }
+        if tokens.len() == 1 {
+            names.push(telling.idea_tooltip(mut w, idea, scopes)?)
+            continue
+        }
+        let name = telling.idea_name(mut w, idea, scopes)?
+        names.push(if show { "$name$name" } else { name })
+    }
+    let all = std.text.join(names, ", ")
+    if show && tokens.len() == 1 { return all }
+    if !show { all = all.replace(".\n", "") }
+    telling.native(mut w, if show { "EFFECT_SHOW_IDEA_TOOLTIP" } else if remove { "EFFECT_REMOVE_IDEA" } else { "EFFECT_ADD_IDEA" }, [("NAME", .Text(all))], scopes, true)?
+}
+
+fn Telling.remove_ideas_with_trait(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
+    let own = telling.localised(mut w, scalar_operand(item)?, [], scopes, true)?
+    let country = telling.country_name(mut w, current_country(scopes)?, false)?
+    telling.native(mut w, "EFFECT_REMOVE_IDEAS_WITH_TRAIT", [("COUNTRY", .Text(country)), ("TRAIT", .Text(own))], scopes, true)?
+}
+
+/// For how many days the country still has the idea. Nothing: it has it for good, or not at all.
+priv fn Telling.days_left(telling: Telling, mut w: Work, idea: content.politics.ideas.Idea, scopes: script.triggers.Scopes) -> Option<i32> fails { content.Refused } {
+    let country = current_country(scopes)?
+    telling.whole(mut w, .TimedIdeas)?
+    let rows = telling.lent.operands.timed_ideas
+    let first: Option<u64> = .None
+    for at in telling.country_places(rows, country) {
+        if !content.parser.same_word(rows[at].token, idea.token) { continue }
+        if first is .Some(known) && rows[known].ordinal <= rows[at].ordinal { continue }
+        first = .Some(at)
+    }
+    if first is .Some(at) { .Some(rows[at].days) } else { .None }
+}
+fn Telling.modify_timed_idea(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
+    let fields = children(item, [])
+    let .Some(idea) = telling.idea_reference(mut w, word_field(fields, "idea")?, scopes)? else { return "" }
+    let .Some(days) = telling.days_left(mut w, idea, scopes)? else { return "" }
+    let added: i32 = 0
+    for (name, scale) in [("days", 1i32), ("years", 365i32), ("months", 30i32)] {
+        let .Some(own) = field(fields, name) else { continue }
+        added = added.wrapping_add(whole_time(telling.scoped_value(mut w, own.value.scalar() ?? b"", scopes)?).wrapping_mul(scale))
+    }
+    let date = date_parts(telling.texts.given.world.hour().wrapping_add(added.wrapping_add(days).wrapping_mul(24)))
+    let month = telling.native(mut w, date.month, [], scopes, false)?
+    let name = telling.idea_name(mut w, idea, scopes)?
+    let description = on_one_line(telling.idea_details(mut w, idea, scopes)?, false)
+    let duration = telling.duration(mut w, fields, scopes)?
+    let key = if added > 0 { "EFFECT_MODIFY_TIMED_IDEA_INCREASE" } else { "EFFECT_MODIFY_TIMED_IDEA_DECREASE" }
+    telling.native(mut w, key, [("IDEA", .Text(name)), ("DATE", .Text("${date.day} $month, ${date.year}")), ("TIME_DESC", .Text(duration)), ("DESC", .Text(description))], scopes, true)?
+}
+
+fn Telling.swap_ideas(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
+    let fields = children(item, [])
+    let (add_token, remove_token) = (word_field(fields, "add_idea")?, word_field(fields, "remove_idea")?)
+    let added = telling.idea_reference(mut w, add_token, scopes)?
+    let removed = telling.idea_reference(mut w, remove_token, scopes)?
+    let .Some(add) = added else { return "ERROR: IDEAS ARE MISSING\n" }
+    let .Some(remove) = removed else { return "ERROR: IDEAS ARE MISSING\n" }
+    let old = telling.days_left(mut w, remove, scopes)? ?? -1
+    let days = old
+    if field(fields, "add_days") is .Some(own) {
+        let more = rounded(telling.scoped_value(mut w, own.value.scalar() ?? b"", scopes)?)
+        days = more.wrapping_add(if old == -1 { 0 } else { old })
+        if days < 0 {
+            let name = telling.idea_name(mut w, remove, scopes)?
+            return telling.native_line(mut w, "EFFECT_REMOVE_IDEA", [("NAME", .Text(name))], scopes, true)?
+        }
+    } else if field(fields, "days") is .Some(own) { days = rounded(telling.scoped_value(mut w, own.value.scalar() ?? b"", scopes)?) }
+    telling.swapped(mut w, add, remove, old, days, scopes)?
+}
+priv fn Telling.swapped(telling: Telling, mut w: Work, add: content.politics.ideas.Idea, remove: content.politics.ideas.Idea, old: i32, days: i32, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
+    let new_name = telling.idea_name(mut w, add, scopes)?
+    let old_name = telling.idea_name(mut w, remove, scopes)?
+    let same = new_name == old_name
+    let time = if old == days { "" } else if old == -1 { "_AND_SET_DURATION" } else if days == -1 { "_AND_CLEAR_DURATION" } else { "_AND_ADD_DURATION" }
+    let arguments: Vec<(str, content.texts.localisation.Argument)> = [("REMOVE", .Text(old_name))]
+    if !same { arguments.push(("ADD", .Text(new_name))) }
+    if old != days && days != -1 {
+        arguments.push(("DAYS", .Int32(days)))
+        if old != -1 { arguments.push(("DAYS_MODIFIED", .Int32(days.wrapping_sub(old)))) }
+    }
+    let text = telling.native_line(mut w, "EFFECT_SWAP_IDEAS_${if same { "MODIFY" } else { "REPLACE" }}$time", arguments, scopes, true)?
+    for part in 0..5u64 {
+        let told = match part {
+            0 => try telling.difference(mut w, add.modifiers, remove.modifiers, true)
+            1 => try telling.targeted_difference(mut w, add, remove, scopes)
+            2 => try telling.research_difference(mut w, add, remove, scopes)
+            3 => try telling.rule_difference(add, remove)
+            _ => try telling.equipment_difference(mut w, add, remove, scopes)
+        }
+        match told { .Ok(lines) => text.push(lines), .Err(lost) => telling.refuse(mut w, "idea swap", lost.why) }
+        newline(mut text)
+    }
+    text.push("\n")
+    text
+}
+/// The modifiers that an idea has towards one country; 0 stands for those whose country does not exist.
+priv fn Telling.towards(telling: Telling, mut w: Work, idea: content.politics.ideas.Idea) -> Vec<u32> fails { content.Refused } {
+    let countries: Vec<u32> = []
+    for target in idea.targeted { countries.push(telling.empty_country(mut w, target.operand)?) }
+    countries
+}
+priv fn Telling.targeted_difference(telling: Telling, mut w: Work, add: content.politics.ideas.Idea, remove: content.politics.ideas.Idea, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
+    if add.targeted.is_empty() && remove.targeted.is_empty() { return "" }
+    let slots = telling.texts.given.world.country_slots(mut w.e.notes) catch { why => fail told(why) }
+    let new_targets = telling.towards(mut w, add)?
+    let old_targets = telling.towards(mut w, remove)?
+    // Only countries that one of the ideas names can differ.
+    let countries: Vec<u32> = [0]
+    for slot in slots { if slot != 0 && (new_targets.contains(slot) || old_targets.contains(slot)) { countries.push(slot) } }
+    countries.sort()
+    let none = content.script.modifiers.Modifiers.default()
+    let text = ""
+    for country in countries {
+        let new: view content.script.modifiers.Modifiers = if new_targets.find_index({ own => own == country }) is .Some(at) { add.targeted[at].modifiers } else { none }
+        let old: view content.script.modifiers.Modifiers = if old_targets.find_index({ own => own == country }) is .Some(at) { remove.targeted[at].modifiers } else { none }
+        let details = telling.difference(mut w, new, old, false)?
+        if details.is_empty() { continue }
+        let name = script.texts.capital(telling.country_name(mut w, country, true)?)
+        text.push(telling.native_line(mut w, "EFFECT_SWAP_IDEAS_TARGETED_MODIFIERS", [("COUNTRY", .Text(name)), ("MODIFIER", .Text("    ${details.replace("\n", "\n    ")}"))], scopes, false)?)
+    }
+    text
+}
+priv fn Telling.research_difference(telling: Telling, mut w: Work, add: content.politics.ideas.Idea, remove: content.politics.ideas.Idea, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
+    let gone: Vec<bool> = Vec.filled(remove.research_bonuses.len(), false)
+    let text = ""
+    for bonus in add.research_bonuses {
+        let value = bonus.value
+        if remove.research_bonuses.find_index({ old => std.text.eq_ignore_ascii_case(old.key, bonus.key) }) is .Some(at) {
+            value = value.wrapping_sub(remove.research_bonuses[at].value)
+            gone[at] = true
+            if value == 0 { continue }
+        }
+        text.push(telling.research_bonus(mut w, bonus.key, value, scopes)?)
+        text.push("\n")
+    }
+    for at in 0..gone.len() {
+        if gone[at] { continue }
+        text.push(telling.research_bonus(mut w, remove.research_bonuses[at].key, (0i64).wrapping_sub(remove.research_bonuses[at].value), scopes)?)
+        text.push("\n")
+    }
+    if !text.is_empty() { text.push("\n") }
+    text
+}
+priv fn Telling.rule_difference(telling: Telling, add: content.politics.ideas.Idea, remove: content.politics.ideas.Idea) -> str fails { content.Refused } {
+    let new: [bool] = match add.rules.values { .Ok(values) => values.view_of(), .Err(why) => fail refused(why.clone()) }
+    let old: [bool] = match remove.rules.values { .Ok(values) => values.view_of(), .Err(why) => fail refused(why.clone()) }
+    let rules: [exe.auxiliary.Rule] = match telling.texts.content.rules { .Ok(list) => list.view_of(), .Err(why) => fail refused(why.clone()) }
+    let text = ""
+    for at in 0..rules.len() {
+        if at >= new.len() || at >= old.len() { fail refused("idea rule values are incomplete") }
+        if new[at] == old[at] { continue }
+        if new[at] != rules[at].is_default {
+            let line = "${telling.texts.localised(if new[at] == rules[at].fulfilled { "TRIGGER_FULLFILLED_PREFIX" } else { "TRIGGER_UNFULLFILLED_PREFIX" })?} ${telling.texts.localised(rules[at].label)?}"
+            let own = if add.rules.description.is_empty() { add.rules.overrides.get_cloned(at) ?? "" } else { add.rules.description.clone() }
+            text.push(if own.is_empty() { line } else { telling.texts.localised_with(own, [("DESC", .Text(line))])? })
+        }
+        text.push("\n")
+    }
+    if !text.is_empty() { text.push("\n") }
+    text
+}
+priv fn Telling.equipment_difference(telling: Telling, mut w: Work, add: content.politics.ideas.Idea, remove: content.politics.ideas.Idea, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
+    let words = telling.texts.given.words
+    // For each kind of equipment the numbers of its values, and what they come to.
+    let kinds: Vec<(str, Vec<(u64, i64)>)> = []
+    for side in 0..2u64 {
+        let idea: view content.politics.ideas.Idea = if side == 0 { add } else { remove }
+        for bonus in idea.equipment_bonuses {
+            let place = kinds.find_index({ kind => std.text.eq_ignore_ascii_case(kind.0, bonus.equipment) }) ?? kinds.len()
+            if place == kinds.len() { kinds.push((bonus.equipment.clone(), [])) }
+            for value in bonus.values {
+                let .Some(stat) = content.script.equipment_stats.stat_index(words, value.name)? else { continue }
+                let amount = if side == 0 { value.value } else { (0i64).wrapping_sub(value.value) }
+                if kinds[place].1.find_index({ held => held.0 == stat }) is .Some(at) { kinds[place].1[at].1 = kinds[place].1[at].1.wrapping_add(amount) } else { kinds[place].1.push((stat, amount)) }
+            }
+        }
+    }
+    let text = ""
+    for (equipment, all) in kinds {
+        let values: Vec<(u64, i64)> = [value for value in all if value.1 != 0]
+        if values.is_empty() { continue }
+        text.push("\u{11}Y${telling.texts.localised(equipment)?}\u{11}!: ")
+        if values.len() > 1 { text.push("\n") }
+        for (stat, amount) in values { text.push("${if values.len() > 1 { "    " } else { "" }}${telling.stat_difference(mut w, stat, amount, scopes)?}\n") }
+    }
+    if !text.is_empty() { text.push("\n") }
+    text
+}

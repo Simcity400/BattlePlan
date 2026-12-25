@@ -1,0 +1,178 @@
+/// The marks above the charts of a country: governments that changed, parties that came to power, laws, advisors, focuses and factions.
+///
+/// Whose marks these are is told by the hours in which the country held its slots. Names are asked for the shown marks alone.
+namespace views.politics
+
+/// The country that a chart is about, and when it held which slot in the hours of the chart. `count`: how many countries the tag means.
+struct MarkedCountry { tag: str, first: i32, hour: i32, stays: Vec<views.shared.CountryStay>, count: u64 }
+/// Nothing for a chart of several countries, or while nobody knows who held what.
+fn MarkedCountry.of(options: views.shared.Options, on: views.shared.Ground, first: i32, mut work: views.shared.Work) -> Option<MarkedCountry> needs { facts.kit.Content } {
+    let tag = options.single_country()?
+    if on.tenures.refused() is .Some(_) { return .None }
+    let countries = views.shared.Work.country_stays(on, mut work, tag, first, std.num.max(on.hour(), first))
+    let stays: Vec<views.shared.CountryStay> = []
+    for own in countries { for stay in own { stays.push(stay) } }
+    .Some(MarkedCountry { tag, first, hour: on.hour(), stays, count: countries.len() })
+}
+fn MarkedCountry.holds(country: MarkedCountry, slot: u32, hour: i32) -> bool { country.stays.any({ stay => stay.slot == slot && stay.first <= hour && hour <= stay.last }) }
+fn MarkedCountry.shows(country: MarkedCountry, hour: i32) -> bool { country.first <= hour && hour <= country.hour }
+/// Hours up to now of which the marks know nothing.
+fn blind_from(first: i32, why: str) -> widget.chart.DarkSpan { widget.chart.DarkSpan { first, last: .None, kind: .Blind, reason: reason_of(why) } }
+/// The spans of a history, or why there are none.
+fn history_or_why(work: views.shared.Work, ask: u64) -> Result<view facts.kit.Spans, str> from { work } {
+    let told = try work.spans(ask)
+    match told {
+        .Ok(spans) => .Ok(spans)
+        .Err(.Blocked(.NotRecorded(why))) => .Err(why.why)
+        .Err(_) => .Err(UNREASONED)
+    }
+}
+
+/// Everything that stability marks, for one country.
+fn stability_marks(options: views.shared.Options, on: views.shared.Ground, first: i32, mut work: views.shared.Work) -> views.shared.Markers needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
+    let marks = views.shared.Markers { markers: [], gaps: [] }
+    let .Some(country) = MarkedCountry.of(options, on, first, mut work) else { return marks }
+    if country.count != 1 { return marks }
+    put_faction_marks(country, on, mut work, mut marks)?
+    put_idea_marks(country, on, mut work, mut marks)?
+    put_focus_marks(country, on, mut work, mut marks)?
+    // The gaps of the log of governments are not told here, as in the Rust app.
+    let governments = government_marks(country, .None, on, mut work)?
+    for own in governments.markers { marks.markers.push(own.clone()) }
+    marks
+}
+
+/// Laws that were adopted and advisors who were appointed. Rows 1 name them.
+priv fn put_idea_marks(country: MarkedCountry, on: views.shared.Ground, mut work: views.shared.Work, mut marks: views.shared.Markers) needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
+    let begun: Vec<facts.kit.Span> = []
+    match history_or_why(work, 0) {
+        .Err(why) => { marks.gaps.push(blind_from(country.first, why)); return }
+        .Ok(spans) => {
+            for gap in views.shared.history_gaps(spans) { marks.gaps.push(gap.clone()) }
+            for span in spans.spans { if !span.held_before && country.shows(span.start) && country.holds(span.lane.to_u32(), span.start) { begun.push(span) } }
+        }
+    }
+    let (shown, rows): (Vec<facts.kit.Span>, Vec<u32>) = ([], [])
+    match work.answer_or_why(1) {
+        .Err(why) => { marks.gaps.push(blind_from(country.first, why.why)); return }
+        .Ok(answer) => for span in begun {
+            if facts.politics.idea_name_row(answer, facts.politics.IdeaRun.of(span), country.tag) is .Some(row) { shown.push(span); rows.push(row.to_u32()) }
+        }
+    }
+    let names = views.shared.Work.names(on, mut work, 1, rows)?
+    let (law, advisor) = (facts.politics.IdeaKind.Law.text(), facts.politics.IdeaKind.Advisor.text())
+    for place in 0..shown.len() {
+        let kind = words_of(text_or(names, facts.politics.IDEA_KIND, place, UNREASONED))
+        if kind != law && kind != advisor { continue }
+        let span = shown[place]
+        let name = text_or(names, facts.politics.IDEA_NAME, place, UNREASONED)
+        marks.markers.push(widget.chart.ChartMarker {
+            key: value.RowKey.of("idea:${span.key}@${span.start}#${span.id}"), hour: span.start, title: titled(if kind == law { "Law: " } else { "Advisor: " }, name)
+            detail: .Some(own_words(if kind == law { "Law adopted" } else { "Advisor appointed" })), art: names.arts[0][place].clone()
+        })
+    }
+}
+
+/// Focuses that were completed while the country had the slot in which it is now. Rows 2 are its focuses.
+priv fn put_focus_marks(country: MarkedCountry, on: views.shared.Ground, mut work: views.shared.Work, mut marks: views.shared.Markers) needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
+    // Slot, place in the game's list, and hour of each.
+    let (done, rows): (Vec<(u32, u64, i32)>, Vec<u32>) = ([], [])
+    match work.answer_or_why(2) {
+        .Err(why) => { marks.gaps.push(blind_from(country.first, why.why)); return }
+        .Ok(answer) => for stay in country.stays {
+            if stay.last < country.hour || on.world.tag(stay.slot) is .None { continue }
+            let .Some(current) = facts.politics.focus_row(answer, stay.slot) else { continue }
+            let listed = views.shared.figure_at(answer, facts.politics.FOCUS_LISTED, current, UNREASONED)
+            let .Some(amount) = listed.figure() else {
+                marks.gaps.push(blind_from(country.first, if listed.reason() is .Some(why) { why.text().to_owned() } else { UNREASONED.clone() }))
+                continue
+            }
+            // They stand right before the one in progress.
+            let count = std.num.min((whole_of(amount) ?? 0).to_u64(), current)
+            for place in 0..count {
+                let row = current - count + place
+                let .Some(hour) = hour_at(answer, facts.politics.FOCUS_COMPLETED, row) else { continue }
+                if country.shows(hour) && country.holds(stay.slot, hour) { done.push((stay.slot, place, hour)); rows.push(row.to_u32()) }
+            }
+        }
+    }
+    let names = views.shared.Work.names(on, mut work, 2, rows)?
+    for place in 0..done.len() {
+        let (slot, ordinal, hour) = done[place]
+        marks.markers.push(widget.chart.ChartMarker {
+            key: value.RowKey.of("focus:$slot:$ordinal"), hour, title: titled("Focus: ", text_or(names, 0, place, UNREASONED)), detail: .Some(own_words("Focus completed")), art: names.arts[0][place].clone()
+        })
+    }
+}
+
+priv const NOT_LISTED: str = "This ideology was not recorded at this hour, so its game name is shown"
+/// What marks of governments rest on: the parties, for their names and colours, and the changes in the country's slots.
+fn ask_government_marks(tag: str, on: views.shared.Known, mut asks: views.shared.Asks) {
+    let _ = asks.rows(.Politics(.Parties))
+    let ever: Vec<u64> = [slot.to_u64() for slot in views.shared.slots_ever(on.tenures, tag)]
+    let slots = facts.kit.Filter.of(facts.politics.GOVERNMENT_COUNTRY, ever)
+    let _ = asks.page(.Politics(.GovernmentChanges), facts.kit.PageAsk { limit: std.u32.MAX, filter: .Some(slots) })
+}
+/// A party as the dataset of parties has it. `part`: its number in the spans of ruling parties.
+priv struct PartySeen { part: u64, token: str, name: value.Value<value.Text>, paint: Option<widget.core.Paint> }
+priv fn parties_seen(on: views.shared.Ground, mut work: views.shared.Work) -> Vec<PartySeen> needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
+    let parts: Vec<u64> = if work.answer_or_why(0) is .Ok(answer) { [key.low for key in answer.keys] } else { return [] }
+    let rows: Vec<u32> = [row.to_u32() for row in 0..parts.len()]
+    let names = views.shared.Work.names(on, mut work, 0, rows)?
+    [PartySeen {
+        part: parts[place], token: if names.texts[1][place] is .Some(token) { words_of(token) } else { "" }, name: text_or(names, 0, place, NOT_LISTED)
+        paint: if names.paints[0][place] is .Some(paint) { .Some(views.shared.paint_of(paint)) } else { .None }
+    } for place in 0..parts.len()]
+}
+/// Governments that changed, and with the question of a history also parties that began to rule, where that is no change of the log. Rows 0 are
+/// the parties, page 0 the changes.
+fn government_marks(country: MarkedCountry, ruling: Option<u64>, on: views.shared.Ground, mut work: views.shared.Work) -> views.shared.Markers needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
+    let marks = views.shared.Markers { markers: [], gaps: [] }
+    // The hour, the place in the page's answer and the number of each change.
+    let changes: Vec<(i32, u32, u64)> = []
+    let log = try work.page(0)
+    match log {
+        .Err(_) => return marks
+        .Ok(page) => for row in page.rows {
+            let (hour, slot) = (hour_at(page.answer, facts.politics.GOVERNMENT_DATE, row.first.to_u64()), whole_at(page.answer, facts.politics.GOVERNMENT_SLOT, row.first.to_u64()))
+            if hour is .Some(at) && slot is .Some(own) && country.shows(at) && own >= 0 && country.holds(own.to_u32(), at) { changes.push((at, row.first, row.id)) }
+        }
+    }
+    let parties = parties_seen(on, mut work)?
+    let changed_rows: Vec<u32> = [change.1 for change in changes]
+    let names = views.shared.Work.page_names(on, mut work, 0, changed_rows)?
+    for place in 0..changes.len() {
+        let ideology = text_or(names, 0, place, UNREASONED)
+        let (title, paint): (value.Value<value.Text>, Option<widget.core.Paint>) = (ideology.clone(), .None)
+        if ideology is .Known(token) {
+            if parties.find_index({ party => party.token == token.text() }) is .Some(at) { title = parties[at].name.clone(); paint = parties[at].paint } else { title = .Part { value: token.clone(), reason: value.Reason.of(NOT_LISTED), bound: .Partial } }
+        }
+        marks.markers.push(widget.chart.ChartMarker { key: value.RowKey.of("government:${changes[place].2}"), hour: changes[place].0, title, paint })
+    }
+    if ruling is .Some(ask) { put_ruling_marks(country, parties, ask, work, mut marks) }
+    let page = work.page(0)?
+    let is_covered = page.gaps.any({ gap => gap.first <= country.first && gap.last >= country.hour }) || (page.light != .Lit && page.gaps.is_empty() && marks.markers.is_empty())
+    if !is_covered { marks.gaps = views.shared.marker_gaps(page, country.hour) }
+    marks
+}
+/// Each party from the first hour of the chart on in which the country had the slot and the party ruled there.
+priv fn put_ruling_marks(country: MarkedCountry, parties: [PartySeen], ask: u64, work: views.shared.Work, mut marks: views.shared.Markers) {
+    let .Ok(spans) = history_or_why(work, ask) else { return }
+    for span in spans.spans {
+        let slot = (span.key >> 32).to_u32()
+        let at: Option<i32> = .None
+        for stay in country.stays {
+            if stay.slot != slot || stay.first > country.hour || stay.last < country.first { continue }
+            let from = std.num.max(std.num.max(span.start, stay.first), country.first)
+            if from > country.hour || (span.end ?? std.i32.MAX) < from { continue }
+            if from < (at ?? std.i32.MAX) || at is .None { at = .Some(from) }
+        }
+        let .Some(hour) = at else { continue }
+        let part = span.key & 0xffff_ffff
+        let .Some(place) = parties.find_index({ party => party.part == part }) else { continue }
+        let party: view PartySeen = parties[place]
+        // A change of the log says the same.
+        if marks.markers.any({ mark => mark.hour == hour && mark.title == party.name && mark.key.text.starts_with("government:") }) { continue }
+        marks.markers.push(widget.chart.ChartMarker { key: value.RowKey.of("ruling:$slot:$part:$hour"), hour, title: party.name.clone(), detail: .Some(own_words("Ruling Party")), paint: party.paint })
+    }
+}

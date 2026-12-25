@@ -1,0 +1,176 @@
+/// The columns that the datasets of wars read, a list for each table, in the order in which the Rust app names them. A name that the
+/// table does not have stops the compiler. What several datasets need is put together at the end.
+namespace facts.wars
+
+const LIFETIME_FIELDS: [facts.kit.Field; 2] = [facts.kit.CASUALTY_LIFETIMES.field("taken_a"), facts.kit.CASUALTY_LIFETIMES.field("taken_b")]
+const TOTAL_FIELDS: [facts.kit.Field; 4] = [facts.kit.CASUALTY_TOTALS.field("dealt"), facts.kit.CASUALTY_TOTALS.field("taken"), facts.kit.CASUALTY_TOTALS.field("unknown"), facts.kit.CASUALTY_TOTALS.field("partial")]
+
+const RELATION_FIELDS: [facts.kit.Field; 2] = [facts.kit.WAR_RELATIONS.field("start_hour"), facts.kit.WAR_RELATIONS.field("first_was_instigator")]
+/// The last two only for the names of wars.
+const OWNED_FIELDS: [facts.kit.Field; 5] = [
+    facts.kit.WAR_OWNED_RELATIONS.field("first_country"), facts.kit.WAR_OWNED_RELATIONS.field("second_country"), facts.kit.WAR_OWNED_RELATIONS.field("retired")
+    facts.kit.WAR_OWNED_RELATIONS.field("first_goal_count"), facts.kit.WAR_OWNED_RELATIONS.field("second_goal_count")
+]
+const MEMBER_FIELDS: [facts.kit.Field; 2] = [facts.kit.FACTION_MEMBERS.field("faction"), facts.kit.FACTION_MEMBERS.field("ordinal")]
+const SCORE_FIELDS: [facts.kit.Field; 5] = [
+    facts.kit.WAR_OVERVIEW_COUNTRIES.field("major"), facts.kit.WAR_OVERVIEW_COUNTRIES.field("divisions"), facts.kit.WAR_OVERVIEW_COUNTRIES.field("factories")
+    facts.kit.WAR_OVERVIEW_COUNTRIES.field("view_subject"), facts.kit.WAR_OVERVIEW_COUNTRIES.field("score_available")
+]
+const VIEWPOINT_FIELDS: [facts.kit.Field; 4] = [
+    facts.kit.WAR_NAME_RULES.field("prefix"), facts.kit.WAR_NAME_RULES.field("viewpoint"), facts.kit.LOCAL_PLAYER.field("country"), facts.kit.LOCAL_PLAYER.field("observer_country")
+]
+const CAPITULATION_FIELDS: [facts.kit.Field; 2] = [facts.kit.CAPITULATION.field("capitulated"), facts.kit.CAPITULATION.field("capitulated_hour")]
+const WAR_GOAL_FIELDS: [facts.kit.Field; 6] = [
+    facts.kit.WAR_RELATION_GOALS.field("resolved"), facts.kit.WAR_RELATION_GOALS.field("type_token"), facts.kit.WAR_RELATION_GOALS.field("state_count")
+    facts.kit.WAR_RELATION_GOALS.field("first_state"), facts.kit.WAR_RELATION_GOALS.field("country_count"), facts.kit.WAR_RELATION_GOALS.field("first_country")
+]
+/// What the name of a country in a war's name is made from.
+const NAMING_FIELDS: [facts.kit.Field; 7] = [
+    facts.kit.COUNTRY_APPEARANCE.field("name_tag"), facts.kit.COUNTRY_APPEARANCE.field("cosmetic_tag"), facts.kit.COUNTRY_APPEARANCE.field("leader_ideology"), facts.kit.COUNTRY_APPEARANCE.field("overlord")
+    facts.kit.POLITICS.field("ruling_party"), facts.kit.POLITICAL_PARTIES.field("token"), facts.kit.AUTONOMY.field("state")
+]
+const STATE_NAME_FIELDS: [facts.kit.Field; 2] = [facts.kit.STATES.field("custom_name"), facts.kit.STATES.field("owner_name")]
+const PARTICIPATION_FIELDS: [facts.kit.Field; 12] = [
+    facts.kit.WAR_PARTICIPATION.field("first_country"), facts.kit.WAR_PARTICIPATION.field("second_country"), facts.kit.WAR_PARTICIPATION.field("equipment_damage")
+    facts.kit.WAR_PARTICIPATION.field("province_capture"), facts.kit.WAR_PARTICIPATION.field("air_damage"), facts.kit.WAR_PARTICIPATION.field("strategic_bombing")
+    facts.kit.WAR_PARTICIPATION.field("sunk_ships"), facts.kit.WAR_PARTICIPATION.field("sunk_convoys"), facts.kit.WAR_PARTICIPATION.field("casualties")
+    facts.kit.WAR_PARTICIPATION.field("unknown_casualties"), facts.kit.WAR_PARTICIPATION.field("lend_lease_sent"), facts.kit.WAR_PARTICIPATION.field("lend_lease_received")
+]
+const DELIVERY_FIELDS: [facts.kit.Field; 4] = [
+    facts.kit.WAR_LEND_LEASE_HISTORIES.field("industry_sent"), facts.kit.WAR_LEND_LEASE_HISTORIES.field("fuel_sent")
+    facts.kit.WAR_LEND_LEASE_HISTORIES.field("industry_received"), facts.kit.WAR_LEND_LEASE_HISTORIES.field("fuel_received")
+]
+
+const CONFERENCE_FIELDS: [facts.kit.Field; 9] = [
+    facts.kit.PEACE_CONFERENCE_SPANS.field("first_observed_hour"), facts.kit.PEACE_CONFERENCE_SPANS.field("last_observed_hour"), facts.kit.PEACE_CONFERENCE_SPANS.field("current_turn")
+    facts.kit.PEACE_CONFERENCE_SPANS.field("finalized"), facts.kit.PEACE_CONFERENCE_SPANS.field("first_finalized_hour"), facts.kit.PEACE_CONFERENCE_SPANS.field("first_absent_hour")
+    facts.kit.PEACE_CONFERENCE_SPANS.field("comparison"), facts.kit.PEACE_CONFERENCE_SPANS.field("before_hour"), facts.kit.PEACE_CONFERENCE_SPANS.field("compared_hour")
+]
+const OUTCOME_FIELDS: [facts.kit.Field; 11] = [
+    facts.kit.PEACE_OUTCOMES.field("observation"), facts.kit.PEACE_OUTCOMES.field("conference"), facts.kit.PEACE_OUTCOMES.field("before_hour"), facts.kit.PEACE_OUTCOMES.field("change")
+    facts.kit.PEACE_OUTCOMES.field("group"), facts.kit.PEACE_OUTCOMES.field("state"), facts.kit.PEACE_OUTCOMES.field("from_slot"), facts.kit.PEACE_OUTCOMES.field("from_id")
+    facts.kit.PEACE_OUTCOMES.field("to_slot"), facts.kit.PEACE_OUTCOMES.field("to_id"), facts.kit.PEACE_OUTCOMES.field("victory_points")
+]
+const SETTLEMENT_FIELDS: [facts.kit.Field; 9] = [
+    facts.kit.PEACE_SETTLEMENTS.field("conference"), facts.kit.PEACE_SETTLEMENTS.field("hour"), facts.kit.PEACE_SETTLEMENTS.field("winners"), facts.kit.PEACE_SETTLEMENTS.field("losers")
+    facts.kit.PEACE_SETTLEMENTS.field("actions"), facts.kit.PEACE_SETTLEMENTS.field("transfers"), facts.kit.PEACE_SETTLEMENTS.field("failure"), facts.kit.PEACE_SETTLEMENTS.field("omitted")
+    facts.kit.PEACE_SETTLEMENTS.field("subjects")
+]
+
+const FACTION_FIELDS: [facts.kit.Field; 2] = [facts.kit.FACTIONS.field("name"), facts.kit.FACTIONS.field("template_token")]
+const GOAL_FIELDS: [facts.kit.Field; 4] = [
+    facts.kit.FACTION_GOAL_ENTRIES.field("token"), facts.kit.FACTION_GOAL_ENTRIES.field("status"), facts.kit.FACTION_GOAL_ENTRIES.field("progress_raw"), facts.kit.FACTION_GOAL_STATUS.field("manifest")
+]
+const POOL_FIELDS: [facts.kit.Field; 11] = [
+    facts.kit.FACTION_MANPOWER.field("country"), facts.kit.FACTION_MANPOWER.field("value"), facts.kit.FACTION_RESOURCES.field("token"), facts.kit.FACTION_RESOURCES.field("raw")
+    facts.kit.FACTION_UNLOCKS.field("manpower"), facts.kit.FACTION_UNLOCKS.field("research"), facts.kit.RESOURCE_DEFINITIONS.field("token")
+    facts.kit.FACTION_RESEARCH.field("scientist_base_raw"), facts.kit.FACTION_RESEARCH.field("countries"), facts.kit.FACTION_DOCTRINE.field("token"), facts.kit.RESERVED_COUNTRY_NAMING.field("tag")
+]
+const RULE_FIELDS: [facts.kit.Field; 14] = [
+    facts.kit.FACTION_RULES.field("token"), facts.kit.FACTION_DOCTRINE.field("token"), facts.kit.FACTION_PROGRAMS.field("reference")
+    facts.kit.FACTION_MINIMUM_UPGRADES.field("group"), facts.kit.FACTION_MINIMUM_UPGRADES.field("token"), facts.kit.FACTION_ACCOUNTS.field("upgrade_groups"), facts.kit.FACTION_ACCOUNTS.field("upgrade_tokens")
+    facts.kit.FACTION_ACCOUNT_OWNERS.field("faction"), facts.kit.FACTION_ACCOUNT_OWNERS.field("slot"), facts.kit.FACTION_ACCOUNT_OWNERS.field("member")
+    facts.kit.PROJECT_PROGRAMS.field("owner"), facts.kit.PROJECT_PROGRAMS.field("active_project"), facts.kit.PROJECTS.field("definition_id"), facts.kit.PROJECTS.field("program_reference")
+]
+const STRENGTH_FACTORY_FIELDS: [facts.kit.Field; 17] = [
+    facts.kit.COUNTRY_FACTORIES.field("military_total_raw"), facts.kit.COUNTRY_FACTORIES.field("military_damaged_raw"), facts.kit.COUNTRY_FACTORIES.field("military_to_overlord"), facts.kit.COUNTRY_FACTORIES.field("military_to_others")
+    facts.kit.COUNTRY_FACTORIES.field("naval_total_raw"), facts.kit.COUNTRY_FACTORIES.field("naval_damaged_raw"), facts.kit.COUNTRY_FACTORIES.field("naval_to_overlord"), facts.kit.COUNTRY_FACTORIES.field("naval_to_others")
+    facts.kit.COUNTRY_FACTORIES.field("civilian_total_raw"), facts.kit.COUNTRY_FACTORIES.field("civilian_damaged_raw"), facts.kit.COUNTRY_FACTORIES.field("civilian_to_overlord"), facts.kit.COUNTRY_FACTORIES.field("civilian_to_others")
+    facts.kit.COUNTRY_FACTORIES.field("consumer_goods"), facts.kit.COUNTRY_FACTORIES.field("contract_payments"), facts.kit.COUNTRY_FACTORIES.field("special_projects")
+    facts.kit.COUNTRY_FACTORIES.field("license_imports"), facts.kit.COUNTRY_FACTORIES.field("trade_imports")
+]
+/// By `TerritoryMeasure` and then by `TerritoryRule`.
+const STRENGTH_TERRITORY_FIELDS: [facts.kit.Field; 8] = [
+    facts.kit.FACTION_TOTALS.field("controlled_states"), facts.kit.FACTION_TOTALS.field("owned_states"), facts.kit.FACTION_TOTALS.field("controlled_provinces"), facts.kit.FACTION_TOTALS.field("owned_provinces")
+    facts.kit.FACTION_TOTALS.field("controlled_victory_points"), facts.kit.FACTION_TOTALS.field("owned_victory_points"), facts.kit.FACTION_TOTALS.field("controlled_area"), facts.kit.FACTION_TOTALS.field("owned_area")
+]
+
+const OCCUPIER_FIELDS: [facts.kit.Field; 3] = [facts.kit.OCCUPIER_TOTALS.field("resistance_sum"), facts.kit.OCCUPIER_TOTALS.field("compliance_sum"), facts.kit.OCCUPIER_TOTALS.field("states")]
+const OCCUPIED_FIELDS: [facts.kit.Field; 24] = [
+    facts.kit.STATE_RESISTANCE.field("country"), facts.kit.STATE_RESISTANCE.field("level"), facts.kit.STATE_RESISTANCE.field("speed"), facts.kit.STATE_RESISTANCE.field("compliance")
+    facts.kit.STATE_RESISTANCE.field("compliance_speed"), facts.kit.STATE_RESISTANCE.field("active"), facts.kit.STATES.field("owner"), facts.kit.STATES.field("controller")
+    facts.kit.STATES.field("custom_name"), facts.kit.STATES.field("owner_name"), facts.kit.STATE_OCCUPATION_LAWS.field("name"), facts.kit.OCCUPATION_SETTINGS.field("default_law_present")
+    facts.kit.OCCUPATION_SETTINGS.field("law"), facts.kit.OCCUPATION_SETTINGS.field("group_laws"), facts.kit.OCCUPATION_SETTINGS.field("fallback_law"), facts.kit.STATE_GARRISONS.field("occupied")
+    facts.kit.STATE_GARRISONS.field("required_manpower"), facts.kit.STATE_GARRISONS.field("garrison_required"), facts.kit.GARRISON_STRENGTHS.field("strength"), facts.kit.GARRISON_STRENGTHS.field("reason")
+    facts.kit.STATE_ASSIGNED_MANPOWER.field("occupied"), facts.kit.STATE_ASSIGNED_MANPOWER.field("amount"), facts.kit.POLITICAL_PARTIES.field("is_ruling"), facts.kit.POLITICAL_PARTIES.field("token")
+]
+/// By the measures of the scoreboard, in the order of its columns.
+const BOARD_FIELDS: [facts.kit.Field; 10] = [
+    facts.kit.ARMY_TOTALS.field("owner_manpower"), facts.kit.TERRITORY_TOTALS.field("owned_states"), facts.kit.AIR_FORCE_TOTALS.field("roster_planes"), facts.kit.NAVY_TOTALS.field("roster_ships")
+    facts.kit.PRODUCED_VALUES.field("units_without_refits"), facts.kit.COUNTRIES.field("political_power_raw"), facts.kit.COUNTRIES.field("command_power_raw")
+    facts.kit.COUNTRY_STABILITY.field("stability"), facts.kit.COUNTRY_STABILITY.field("war_support"), facts.kit.COUNTRY_NUKE_TOTALS.field("total")
+]
+
+/// The parts of the desk that every dataset with countries in it needs.
+pub const COUNTRY_DESK: [facts.shared.DeskPart; 2] = [facts.shared.DeskPart.Holding, facts.shared.DeskPart.Vacant]
+
+/// Notes from the hour on why nothing can be told, or that everything can again. Hours that say the same are one stretch.
+fn note_dark(mut dark: Vec<facts.kit.DarkHours>, mut reasons: Vec<Vec<u8>>, hour: i32, why: Option<str>) {
+    let place: Option<u32> = if why is .Some(text) { .Some(facts.sweep.place_of(mut reasons, text)) } else { .None }
+    let count = dark.len()
+    if count > 0 && dark[count - 1].last == std.i32.MAX && place == .Some(dark[count - 1].why) { return }
+    facts.sweep.close(mut dark, hour)
+    if place is .Some(number) { dark.push(facts.kit.DarkHours { first: hour, last: std.i32.MAX, why: number }) }
+}
+fn is_dark_at(dark: [facts.kit.DarkHours], hour: i32) -> bool { dark.any({ hours => hours.first <= hour && hour <= hours.last }) }
+/// Whether hours that no run read lie between the hour that is handed over and the first of the next run.
+fn has_gap(over: facts.kit.Handover) -> bool { if over.seam is .Some(seam) { seam.handed.to_i64() + 1 < over.from.to_i64() } else { true } }
+
+/// A sum with what is said about it, or why there is none.
+fn push_sum(mut answer: facts.kit.Answer, column: u64, sum: Option<game.number.Wide>, doubt: Option<(facts.kit.Remark, str)>, missing: str) {
+    let .Some(units) = sum else { answer.push(column, facts.kit.Figure.missing(missing)); return }
+    let said: u16 = if doubt is .Some((remark, why)) { answer.say(remark, value.Reason.of(why)) } else { 0 }
+    answer.push_wide(column, units, said)
+}
+fn plus(sum: Option<game.number.Wide>, more: Option<i64>) -> Option<game.number.Wide> { if sum is .Some(own) && more is .Some(units) { .Some(own.wrapping_add(game.number.Wide.from_i64(units))) } else { .None } }
+
+/// A recorded number that has to be a slot, a word of the game or the like. One that cannot be is taken as not recorded.
+fn small(raw: Option<i64>) -> Option<u32> {
+    let number = raw?
+    if number < 0 || number > std.u32.MAX.to_i64() { .None } else { .Some(number.to_u32()) }
+}
+/// A recorded list of numbers, or nothing when it breaks off inside one.
+fn numbers_of(bytes: [u8]) -> Option<Vec<u32>> {
+    if bytes.len() % 4 != 0 { return .None }
+    let numbers: Vec<u32> = Vec.with_capacity(bytes.len() / 4)
+    for at in 0..bytes.len() / 4 { numbers.push(std.bytes.load_u32_le(bytes, at * 4)) }
+    .Some(numbers)
+}
+/// A text of the game as a name, or nothing when it is blank.
+fn text_or_nothing(text: str) -> Option<value.Value<value.Text>> { if (try value.Text.of(text)) is .Ok(own) { .Some(.Known(own)) } else { .None } }
+fn unnamed(why: str) -> value.Value<value.Text> { value.not_recorded(value.Reason.of(why)) }
+/// What stands for a name that is not known: the reason, once for all rows that share it.
+fn why_not(mut answer: facts.kit.Answer, why: str) -> facts.kit.NameId { .Said(answer.say(.NotRecorded, value.Reason.of(why))) }
+/// The reason behind such an id, as the name that is shown.
+fn name_of_said(answer: facts.kit.Answer, said: u16) -> value.Value<value.Text> {
+    let saying: view facts.kit.Saying = answer.sayings[said.to_u64() - 1]
+    if saying.remark == .NotApplicable { value.not_applicable(saying.reason) } else { value.not_recorded(saying.reason) }
+}
+
+fn take_fields(mut fields: Vec<facts.kit.Field>, more: [facts.kit.Field]) { for field in more { fields.push(field) } }
+/// Who holds which slot, and whether a country stands in it. Nearly every dataset of wars needs it.
+fn holder_reads() -> Vec<facts.kit.Field> {
+    let fields: Vec<facts.kit.Field> = []
+    take_fields(mut fields, facts.kit.HOLDING_READS)
+    take_fields(mut fields, facts.kit.COUNTRY_READS)
+    fields
+}
+/// The war overview of an hour: who fights whom, in which factions, and whose view the game shows.
+fn overview_reads() -> Vec<facts.kit.Field> {
+    let fields = holder_reads()
+    take_fields(mut fields, RELATION_FIELDS)
+    take_fields(mut fields, OWNED_FIELDS)
+    take_fields(mut fields, MEMBER_FIELDS)
+    take_fields(mut fields, SCORE_FIELDS)
+    take_fields(mut fields, VIEWPOINT_FIELDS)
+    fields
+}
+/// The same, and what the names of the wars are made from.
+fn war_name_reads() -> Vec<facts.kit.Field> {
+    let fields = overview_reads()
+    take_fields(mut fields, WAR_GOAL_FIELDS)
+    take_fields(mut fields, NAMING_FIELDS)
+    take_fields(mut fields, STATE_NAME_FIELDS)
+    fields.push(facts.shared.LITERAL)
+    fields
+}

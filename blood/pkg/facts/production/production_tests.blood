@@ -1,0 +1,156 @@
+namespace facts.production
+
+test "a month counts from what stood at the end of the one before, and not at all when counting began anew within it" {
+    let month = game.time.month_index(60_000_000)
+    let (first, before) = (game.time.month_first_hour(month), game.time.month_last_hour(month - 1))
+    let found = SpentMonths.nothing()
+    found.spent = [FoundSpent { country: 1, kind: KIND_NAVAL, purpose: NEW, hour: before, spent: 500, why: 0 }]
+    found.counting = [FoundCounting { hour: before - 100, how: FROM_BEFORE_THE_RUN, since: .None }, FoundCounting { hour: first, how: FROM_MONTH_BEFORE, since: .None }, FoundCounting { hour: first + 20, how: COUNTED_ANEW, since: .None }]
+    let entry = MonthEntry.first(before - 100)
+    // New ships, a refit that nobody paid anything for, and an aircraft, which no dockyard builds.
+    let groups: Vec<SpentGroup> = [SpentGroup { kind: KIND_AIR, purpose: NEW, units: wide(70), why: "" }, SpentGroup { kind: KIND_NAVAL, purpose: NEW, units: wide(800), why: "" }, SpentGroup { kind: KIND_NAVAL, purpose: REFIT, units: wide(0), why: "" }]
+    let parts = no_month()
+    add_spent(mut parts, .Dockyards, MonthHour.at(found, entry, first + 5, .None), found, entry, 1, groups)
+    assert parts[0].reading() is .Ok(units) && units == 300
+    assert parts[1].is_there && parts[1].reading() is .Ok(refits) && refits == 0 && !parts[4].is_there
+    let anew = no_month()
+    add_spent(mut anew, .Dockyards, MonthHour.at(found, entry, first + 20, .None), found, entry, 1, groups)
+    assert anew[0].reading() is .Err(why) && why == MONTH_RESTARTED
+}
+
+test "a design of which nobody knows what it is spoils a part only when something was spent on it" {
+    let hour = game.time.month_first_hour(game.time.month_index(60_000_000)) + 5
+    let found = SpentMonths.nothing()
+    found.counting = [FoundCounting { hour: hour - 5, how: FROM_ZERO, since: .None }]
+    let entry = MonthEntry.first(hour - 5)
+    let (idle, busy) = (no_month(), no_month())
+    let month = MonthHour.at(found, entry, hour, .None)
+    add_spent(mut idle, .Land, month, found, entry, 1, [SpentGroup { kind: KIND_UNKNOWN, purpose: NEW, units: wide(0), why: "" }])
+    add_spent(mut busy, .Land, month, found, entry, 1, [SpentGroup { kind: KIND_LAND, purpose: NEW, units: wide(9), why: "" }, SpentGroup { kind: KIND_UNKNOWN, purpose: NEW, units: wide(1), why: "" }])
+    assert !idle[0].is_there && busy[0].reading() is .Err(why) && why == MONTH_UNRESOLVED
+}
+
+test "a day's repairs are a 24th, rounded away from nothing" {
+    assert a_day(wide(36)) == wide(2) && a_day(wide(35)) == wide(1) && a_day(wide(-36)) == wide(-2) && a_day(wide(0)) == wide(0)
+}
+
+test "whole civilian factories are added up at once and parts of them hour by hour, to the same rule" {
+    let entry = CivilianEntry { from: 0, outputs: [OutputStretch { slot: 5, first: 0, output: 300_000, why: 0, before: 0, lost: 2 }, OutputStretch { slot: 5, first: 10, output: 500_000, why: 0, before: 3_000_000, lost: 2 }, OutputStretch { slot: 5, first: 20, output: 0, why: 1, before: 8_000_000, lost: 2 }], uses: [], held: [], projects: [], texts: ["unknown"] }
+    let two = UseHeld { since: 0, factories: .Some(200_000), unsplit: 0, sums: (0, 0), reached: 0, counted: (0, 0), lost: (0, 0) }
+    assert entry.counted_until(5, two, 12) == (2_400_000i64, 8_000_000i64, 0u32)
+    let part = UseHeld { factories: .Some(150_000), ..two }
+    assert entry.counted_until(5, part, 12) == (1_800_000i64, 6_000_000i64, 0u32)
+    // From hour 20 on nobody knows what a factory gives: it adds nothing, and the sum says so.
+    assert entry.counted_until(5, two, 25) == (5_000_000i64, 16_000_000i64, 1u32) && entry.counted_until(5, two, 20) == (4_000_000i64, 16_000_000i64, 0u32)
+}
+
+test "what is put into a project grows once a day" {
+    let output = FoundProjectOutput { project: 0, hour: 10, repairs: false, value: .Some(100), step: 7 }
+    assert output.at(10) == .Some(100) && output.at(33) == .Some(100) && output.at(34) == .Some(107) && output.at(58) == .Some(114)
+    assert hour_of_day(50) == 2 && hour_of_day(-1) == 23
+}
+
+test "how far a project came, in and out of the queue" {
+    let cells: [Option<i64>; 27] = [Option.None; 27]
+    cells[LEVELS_LEFT] = .Some(3)
+    assert levels_in(cells) is .None
+    cells[REPAIRS_LEFT] = .Some(1)
+    cells[LEVELS_BUILT] = .Some(2)
+    cells[FACTORIES_NOW] = .Some(5)
+    assert levels_in(cells) == .Some((2, 6)) && status_in(cells) == .Repairing
+    cells[PROJECT_END] = .Some(1)
+    assert levels_in(cells) == .Some((2, 2)) && status_in(cells) == .Built
+    cells[PROJECT_END] = .Some(2)
+    cells[LEFT_UNBUILT] = .Some(4)
+    assert levels_in(cells) == .Some((2, 6)) && status_in(cells) == .Removed
+}
+
+test "the causes of losses stand where their numbers say" {
+    assert FIXED_PARTS[COMBAT_LOG_PARTS + 3].word == "combat-log-3" && FIXED_PARTS[SUNK_CONVOYS_PART].word == "sunk-convoys" && FIXED_PARTS[LEND_LEASE_SUNK_PART].word == "lend-lease-sunk"
+    assert FIXED_PARTS[DESTRUCTION_PARTS + STOCKPILE_CAUSE].word == "destruction-scripted_stockpile_fraction" && FIXED_PARTS[UNREAD_DESTRUCTION_PART].word == "~destruction-unread" && FIXED_PARTS[UNREAD_COMBAT_LOG_PART].word == "~combat-log-unread"
+    for cause in 0..=STOCKPILE_CAUSE { assert FIXED_PARTS[DESTRUCTION_PARTS + cause].paint.to_u64() == (cause + 7) % 12 && FIXED_PARTS[DESTRUCTION_PARTS + cause].code == 100 + cause }
+    assert LossSource.CombatLog.part_of(64) == .Some(DESTRUCTION_PARTS) && LossSource.CombatLog.part_of(65) is .None && LossSource.CombatLog.part_of(70) == .Some(DESTRUCTION_PARTS + 6)
+    assert LossSource.Destruction.part_of(2) is .None && LossSource.Destruction.part_of(65) == .Some(DESTRUCTION_PARTS + 1)
+}
+
+test "the key of a loss says whose, by what and of which design" {
+    let (slot, country, source, design) = (5u64, 70_000_001u64, 65u64, 12u64)
+    let key = record.file.Key { high: (slot << 9) | (country >> 23), low: (country << 41) | (source << 33) | (1u64 << 32) | design }
+    let losses = facts.kit.made_table([LOST_TOTAL, LOST_INCOMPLETE], .Complete, [(key, [number(300_000), number(99)])])
+    let own = lost_row(losses, 0)
+    assert own == LostBefore { slot: 5, country: 70_000_001, source: 65, design: 13, units: 300_000, lacks: false }
+    assert losses_of(losses, 5).len() == 1 && losses_of(losses, 6).is_empty()
+}
+
+test "a loss costs what the design cost on average" {
+    let price = LostPrice { units: 3, spent: 1_000_000, partial: 0, missing: 0 }
+    assert price.cost(Amount.known(wide(100_000))) == Amount.known(wide(333_333)) && price.cost(Amount.known(wide(200_000))) == Amount.known(wide(666_667))
+    // What nobody knows stays unknown, for the reason it had.
+    assert price.cost(Amount.missing(4)) == Amount.missing(4) && (LostPrice { missing: 2, ..price }).cost(Amount.known(wide(1))) == Amount.missing(2)
+    assert (LostPrice { partial: 7, ..price }).cost(Amount { units: wide(300_000), told: .AtLeast, why: 1 }) == Amount { units: wide(1_000_000), told: .Partial, why: 7 }
+}
+
+test "rows of conversions have keys of their own" {
+    let keys: Vec<facts.kit.RowKey> = [conversion_row_key(1, 700, 41, FROM_DESIGN, 600), conversion_row_key(1, 700, 41, FROM_NOTHING, 0), conversion_row_key(1, 700, 41, FROM_UNREAD, 0), conversion_row_key(1, 700, 42, FROM_DESIGN, 600), conversion_row_key(1, 600, 41, FROM_DESIGN, 700)]
+    for a in 0..keys.len() { assert slot_in(keys[a]) == 1; for b in 0..a { assert keys[a] != keys[b] } }
+    let line = (3u64 << 32) | 9
+    let (own, ordinal) = line_and_ordinal(record.file.Key { high: line >> 32, low: (line << 32) | 2 })
+    assert own == line && ordinal == 2
+}
+
+test "repairs of a design are found at any hour, and what no design explains counts for the whole alone" {
+    let found = RepairsFound.nothing()
+    found.rates = [FoundRepair { country: 1, design: 7, first: 10, rate: 5, before: 0 }, FoundRepair { country: 1, design: 7, first: 20, rate: 0, before: 50 }, FoundRepair { country: 1, design: UNTOLD_REPAIRS, first: 10, rate: 1, before: 0 }]
+    assert found.between(1, 7, 10, 12) == wide(15) && found.between(1, 7, 15, 40) == wide(25) && found.between(2, 7, 10, 40) == wide(0)
+    assert found.designs_of(1) == [7u64] && found.whole_between(1, 10, 12) == wide(18)
+}
+test "what a country has repaired holds from one change of a rate to the next, and for one hour while a rate runs" {
+    let found = RepairsFound.nothing()
+    found.rates = [FoundRepair { country: 1, design: 7, first: 10, rate: 5, before: 0 }, FoundRepair { country: 1, design: 7, first: 20, rate: 0, before: 50 }, FoundRepair { country: 2, design: 9, first: 15, rate: 1, before: 0 }]
+    assert found.held_around([1u32], 5) == record.hour.Held { from: std.i32.MIN, until: 10 } && found.held_around([1u32], 15) == record.hour.Held.at(15)
+    // The rate of another country does not matter.
+    assert found.held_around([1u32], 25) == record.hour.Held { from: 20, until: std.i32.MAX } && found.held_around([2u32], 12) == record.hour.Held { from: std.i32.MIN, until: 15 }
+}
+
+test "a country that was known lacks its repairs only from the hour on in which it holds a slot without a rate" {
+    let entry = RepairEntry { from: 10, before: [], known: [RepairerBefore { country: 4, gap: .None, split: false }] }
+    let found = RepairsFound.nothing()
+    // Nobody holds a slot for it: a country of a civil war that is over.
+    assert entry.repairer_at(found, 4, 50).gap is .None
+    found.absent = [FoundRepairer { country: 4, hour: 20 }]
+    assert entry.repairer_at(found, 4, 19).gap is .None && entry.repairer_at(found, 4, 20).gap == .Some(SPENDING_NOT_RECORDED)
+    // One that the run saw before that lacks nothing, and neither does one that nobody knew.
+    found.seen = [FoundRepairer { country: 4, hour: 10 }]
+    assert entry.repairer_at(found, 4, 50).gap is .None && RepairEntry.first(10).repairer_at(found, 4, 50).gap is .None
+}
+
+test "a line that converts nothing yet is handed on with the hour since which it was counted" {
+    let before = ConversionTotals.nothing()
+    before.lines = [LineStart { line: 5, since: 100, is_whole: false }]
+    let starts: Vec<FoundLineStart> = [FoundLineStart { hour: 200, line: 7, since: 200, observed: true }, FoundLineStart { hour: 210, line: 5, since: 210, observed: true }, FoundLineStart { hour: 300, line: 9, since: 300, observed: true }]
+    assert before.starts_at(starts, 250, .None) == [LineStart { line: 5, since: 100, is_whole: false }, LineStart { line: 7, since: 200, is_whole: true }]
+    // Whatever was counted since the campaign began misses nothing.
+    assert before.starts_at([FoundLineStart { hour: 200, line: 8, since: 40, observed: false }], 250, .Some(40))[1] == LineStart { line: 8, since: 40, is_whole: true }
+}
+
+test "an answer holds on its own side of every change" {
+    let held = record.hour.Held.EVER
+    for change in [4i32, 10, 25, 17] { turns(mut held, 10, change) }
+    assert held == record.hour.Held { from: 10, until: 17 }
+}
+
+test "a count that needs more than 64 bits counts as not known in the next run" {
+    let counts: Vec<i64> = []
+    push_count(Produced.known(7), mut counts)
+    push_count(Produced.not(3), mut counts)
+    push_count(Produced { units: wide(std.i64.MAX).wrapping_add(wide(1)), unknown: 0 }, mut counts)
+    assert counts == [7i64, 0, 0, 1, 0, 1]
+}
+
+test "a design has its first cost from the hour on in which it was recorded" {
+    let found = ShipsLost.nothing()
+    found.costs = [FoundCost { design: 3, hour: 12, cost: 900 }]
+    let (early, late) = (record.hour.Held.EVER, record.hour.Held.EVER)
+    assert first_cost(found, LostTotals.nothing(), 3, 10, mut early) is .None && early.until == 12
+    assert first_cost(found, LostTotals.nothing(), 3, 12, mut late) == .Some(900) && late.from == 12
+}

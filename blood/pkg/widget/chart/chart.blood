@@ -38,6 +38,8 @@ pub struct ChartSpec {
     pub measure: str
     pub format: value.format.Format
     pub unit: Option<str> = .None
+    /// What the widget's head says beside its title (`widget.core.Frame.summary`).
+    pub summary: Option<str> = .None
     /// More is better and less is worse, and said so.
     pub balance: bool = false
     /// From one reading to the next the line stays level and then steps.

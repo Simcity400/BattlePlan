@@ -1,0 +1,25 @@
+namespace dash.tables
+
+test "a table's choices come back as they were saved" {
+    let table = settings.widgets.TableChoices.new()
+    table.height = .Some(.Comfortable)
+    table.bars = .Some(.Every)
+    table.rank = .Some(true)
+    table.sort = .Some(settings.widgets.TableSort { column: "losses", descending: true })
+    table.order = ["name", "losses"]
+    table.columns.insert("owner", settings.widgets.ColumnChoice { names: .Some(false), width: .Some(120) })
+    table.columns.insert("art", settings.widgets.ColumnChoice { shown: .Some(false) })
+    let held = saved(table, settings.widgets.WidgetDefaults {})
+    assert chosen(held) == table
+    assert held.choices.density == .Some(.Comfortable) && held.choices.bars == .Some(.All) && held.sort == .Some(("losses", .Descending))
+    // By their keys, whatever order they were put in.
+    assert held.choices.columns.len() == 2 && held.choices.columns[0].0 == "art" && held.choices.columns[1].1.width == .Some(120)
+}
+test "what the settings say of all tables stands beside a table's own choices" {
+    let widgets = settings.widgets.WidgetDefaults { row_height: .Some(.Compact), bars: .Some(.Off), rank_changes: .Some(.BarsAndTables) }
+    let held = saved(settings.widgets.TableChoices.new(), widgets)
+    assert held.choices.inherited == inherited(widgets) && held.choices.density.is_none() && held.choices.bars.is_none()
+    assert held.choices.inherited.density == .Some(.Compact) && held.choices.inherited.bars == .Some(.Off) && held.choices.inherited.rank == .Some(true)
+    assert chosen(held).is_empty()
+    assert inherited(settings.widgets.WidgetDefaults { rank_changes: .Some(.BarsOnly) }).rank == .Some(false)
+}

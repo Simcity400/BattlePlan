@@ -1,0 +1,52 @@
+namespace facts.all
+
+/// What a content does that has no world of its own: one side of a balance of power is told from the world of the hour, and not before that was handed
+/// to it.
+priv struct Waits { asked: u64, read: Vec<record.file.RunHour>, waiting: Vec<record.file.RunHour> }
+priv layer Told(own: view std.sync.Mutex<Waits>): facts.kit.Content {
+    fn scripted(key: str) -> Option<str> { if key == "left" { .Some("[ROOT.GetName]") } else { .None } }
+    fn expand(tag: str, hour: i32, _key: str, _text: str) -> Result<str, str> {
+        own.with { mut waits =>
+            waits.asked += 1
+            let at = record.file.RunHour { run: 1, hour }
+            if waits.read.contains(at) { .Ok("$tag at $hour") } else {
+                waits.waiting.push(at)
+                .Err("still being read")
+            }
+        }
+    }
+    fn power_balance(_token: str) -> Result<Option<facts.rules.PowerBalance>, str> { .Ok(.Some(facts.rules.PowerBalance { left: .Some("left"), right: .None, ranges: [] })) }
+    fn world_wanted() -> Option<facts.kit.WorldWanted> { own.with { mut waits => if waits.waiting.try_remove(0) is .Some(at) { .Some(facts.kit.WorldWanted { at, floor: at.hour, before: .None }) } else { .None } } }
+    fn take_world(at: record.file.RunHour, move world: script.triggers.World) -> bool {
+        let is_hour = world.hour() == at.hour
+        own.with { mut waits => waits.read.push(at) }
+        is_hour
+    }
+}
+
+test "a name that follows from the state of the world waits for that world, and is whole in the answer to the first question" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/following.recording")? }
+    let waits = std.sync.Mutex.new(Waits { asked: 0, read: [], waiting: [] })
+    defer { let _ = std.sync.Mutex.into_inner(move waits) }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, Told(waits) } {
+        std.sys.Fs.write("r", file)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let on = record.file.Recording.open_runs("r", .Today, mut unpacker)?
+        defer on.close()
+        let answer = facts.kit.Answer.new(record.file.RunHour { run: 1, hour: 6_500 }, [])
+        answer.words = ["balance", "GER"]
+        answer.keys.push(facts.kit.RowKey { high: 1, low: 1 })
+        answer.ids = [.Word(0), .Nothing, .Word(1)]
+        let given = Answers.nothing()
+        given.of.push(Given { dataset: .Politics(.PowerBalance), which: .All, lists: [], entry: .None, hour: 1, answer, book: facts.kit.NameBook.new(), widths: [], kept: .Nothing })
+        let kept = record.hour.Kept.nothing()
+        let told = names(on, kept, [], mut given, 0, [0])?
+        assert told.texts[2][0] is .Some(.Known(side)) && side.text() == "GER at 6500"
+        assert told.passing == [0u32]
+        // Once in vain and once with the world. Asked again it stands in the book.
+        assert waits.with({ mut own => own.asked }) == 2
+        assert names(on, kept, [], mut given, 0, [0])?.texts[2][0] is .Some(.Known(_))
+        assert waits.with({ mut own => own.asked }) == 2
+    }
+}

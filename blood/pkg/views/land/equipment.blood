@@ -1,0 +1,186 @@
+/// What the divisions of a country hold and lack: by type of equipment with the designs below each, and by template.
+///
+/// In a frame: nothing while the answer stands; else the names of the country's rows, which stay known.
+namespace views.land
+
+priv const CHOOSE_EQUIPMENT: str = "Choose a country to see its division equipment."
+priv const NO_DIVISIONS: str = "No Divisions"
+fn equipment_by_type_sheet() -> views.shared.Sheet { views.shared.Sheet { kind: "division-equipment", view: "equipment", title: "Division Equipment", label: "By Equipment", family: .Table, offers: [views.shared.country_option()], prompt: country_prompt(CHOOSE_EQUIPMENT) } }
+fn equipment_by_template_sheet() -> views.shared.Sheet { views.shared.Sheet { kind: "division-equipment", view: "template", title: "Division Equipment", label: "By Template", family: .Table, offers: [views.shared.country_option()], prompt: country_prompt(CHOOSE_EQUIPMENT) } }
+
+/// The columns of `land.division-equipment` by their places among its figures and its texts.
+const HELD: u64 = 0
+const NEEDED: u64 = 1
+const MISSING: u64 = 2
+const FILL: u64 = 3
+const SHORT: u64 = 4
+const STOCK: u64 = 6
+const STOCK_HOUR: u64 = 7
+const TYPE_ABOVE: u64 = 1
+const EQUIPMENT_NAME: u64 = 2
+const DESIGNS_TOLD: u64 = 3
+
+fn equipment_by_type(options: views.shared.Options, on: views.shared.Ground, mut work: views.shared.Work) -> widget.table.Model needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
+    let rows = rows_of_chosen(options, on, 0, mut work)?
+    let names = views.shared.Work.names(on, mut work, 0, rows)?
+    let keys = views.shared.Work.keys(on, mut work, 0, rows)?
+    let answer = work.answer(0)?
+    let absent = no_figure(NOT_AT_THIS_HOUR)
+    let table = widget.table.Builder.new(on.hour())
+    table.spec.noun = .Some(("Equipment Type", "Equipment Types"))
+    table.spec.media = .Some(.Standard)
+    let who = table.names("type", "Equipment")
+    table.pin(who)
+    let held = amount_column("held", "In Divisions", .Some("Held"), absent, mut table)
+    let needed = amount_column("needed", "Needed", .None, absent, mut table)
+    let missing = amount_column("missing", "Short", .None, absent, mut table)
+    let fill = percent_column("fill", "Fill", .None, absent, mut table)
+    let short = amount_column("short", "Divisions Short", .Some("Div. Short"), absent, mut table)
+    table.columns[short.at].tone = .Negative
+    table.sort(missing, .Descending)
+    warn_of(answer.population, "country", "are not listed", mut table)
+    if rows.is_empty() { table.spec.empty = .Some(widget.table.NoRows { message: NO_DIVISIONS.clone() }) }
+    let tag = chosen_tag(options)
+    let designs = RowsBelow.of(names, TYPE_ABOVE)
+    let is_warned = false
+    for place in 0..rows.len() {
+        let row = rows[place].to_u64()
+        // The first row that does not tell of designs warns of it. As in the Rust app a design's own row counts as one, although it has none.
+        let told = views.shared.text_at(names, DESIGNS_TOLD, place, NOT_AT_THIS_HOUR)
+        if !is_warned && told is .Absent { gap: .NotRecorded, reason } {
+            let why = reason.text().to_owned()
+            table.warn(why)
+            is_warned = true
+        }
+        let line = widget.table.Line.new(keys[place])
+        line.put(who, widget.table.Who { name: views.shared.text_at(names, EQUIPMENT_NAME, place, NOT_AT_THIS_HOUR), art: names.arts[0][place].clone() })
+        line.amount(held, views.shared.figure_at(answer, HELD, row, NOT_AT_THIS_HOUR))
+        line.amount(needed, views.shared.figure_at(answer, NEEDED, row, NOT_AT_THIS_HOUR))
+        let lacking = views.shared.figure_at(answer, MISSING, row, NOT_AT_THIS_HOUR)
+        line.put(missing, widget.table.Figure { is_alert: is_above_zero(lacking), amount: lacking })
+        line.put(fill, percent_cell(views.shared.figure_at(answer, FILL, row, NOT_AT_THIS_HOUR)))
+        line.amount(short, views.shared.figure_at(answer, SHORT, row, NOT_AT_THIS_HOUR))
+        line.info.parent = above_of(names, TYPE_ABOVE, place)
+        if line.info.parent is .None { line.info.tips = type_tips(answer, names, rows, designs.below(keys[place]), row) }
+        line.info.country = tag.clone()
+        table.push(move line)
+    }
+    views.shared.built(move table)?
+}
+fn is_above_zero(figure: value.Value<value.number.Fixed>) -> bool { if figure.figure() is .Some(x) { !x.is_zero() && !x.is_negative() } else { false } }
+/// The key of the row that a row stands below, as the dataset names it.
+fn above_of(names: facts.kit.Names, column: u64, place: u64) -> Option<str> { if names.texts[column][place] is .Some(own) { text_in(own) } else { .None } }
+/// Which rows of a table stand below which: `at` leads from the key of a row to the places of those below it.
+struct RowsBelow { at: Map<str, u64>, places: Vec<Vec<u64>> }
+/// `column`: the text with the key of the row above.
+fn RowsBelow.of(names: facts.kit.Names, column: u64) -> RowsBelow {
+    let own = RowsBelow { at: Map.new(), places: [] }
+    for place in 0..names.texts[column].len() {
+        let .Some(key) = above_of(names, column, place) else { continue }
+        let at = own.at.get_cloned(key) ?? own.places.len()
+        if at == own.places.len() {
+            own.at.insert(key.clone(), at)
+            own.places.push([])
+        }
+        own.places[at].push(place)
+    }
+    own
+}
+/// In the order of the table.
+fn RowsBelow.below(own: RowsBelow, key: str) -> Vec<u64> { if own.at.get_cloned(key) is .Some(at) { own.places[at].clone() } else { [] } }
+fn amount_column(key: str, label: str, short: Option<str>, absent: value.Value<value.number.Fixed>, mut table: widget.table.Builder) -> widget.table.Col<widget.table.Figure> {
+    let own = table.figures(key, label, .Integer)
+    table.columns[own.at].short = short.clone()
+    table.fill(own, absent)
+    own
+}
+fn percent_column(key: str, label: str, short: Option<str>, absent: value.Value<value.number.Fixed>, mut table: widget.table.Builder) -> widget.table.Col<widget.table.Figure> {
+    let own = table.figures(key, label, .Progress)
+    table.columns[own.at].short = short.clone()
+    table.columns[own.at].has_bars = true
+    table.fill(own, absent)
+    own
+}
+/// How many designs the hover card of a type names. One more is named too instead of being the only one of the others.
+const DESIGNS_LISTED: u64 = 5
+/// The designs of a type, those that the divisions hold most of first, and what lies in the stockpile. `designs`: their places among `rows`.
+/// `row`: that of the type in the answer.
+fn type_tips(answer: facts.kit.Answer, names: facts.kit.Names, rows: [u32], designs: [u64], row: u64) -> Vec<widget.table.TipLine> {
+    let held: Vec<(u64, value.Value<value.number.Fixed>)> = [(place, views.shared.figure_at(answer, HELD, rows[place].to_u64(), NOT_AT_THIS_HOUR)) for place in designs]
+    // One that is not known comes last.
+    held.sort_by { a, b => compare_known(b.1.figure(), a.1.figure()) }
+    let listed = if held.len() == DESIGNS_LISTED + 1 { held.len() } else { std.num.min(held.len(), DESIGNS_LISTED) }
+    let tips: Vec<widget.table.TipLine> = []
+    for at in 0..listed {
+        let place = held[at].0
+        let label: str = if names.texts[EQUIPMENT_NAME][place] is .Some(own) { text_in(own) ?? value.missing.BLANK.clone() } else { value.missing.BLANK.clone() }
+        tips.push(widget.table.TipLine { art: names.arts[0][place].clone(), indent: true, divider: at == 0, ..widget.table.TipLine.amount(label, held[at].1, .Integer) })
+    }
+    if listed < held.len() {
+        let others: Vec<value.Value<value.number.Fixed>> = [held[at].1.clone() for at in listed..held.len()]
+        tips.push(widget.table.TipLine { indent: true, ..widget.table.TipLine.amount("Other designs (${others.len()})", all_held(others), .Integer) })
+    }
+    let stock = views.shared.figure_at(answer, STOCK, row, NOT_AT_THIS_HOUR)
+    if stock.figure() is .Some(_) {
+        let label: str = if hour_at(answer, STOCK_HOUR, row) is .Some(hour) { "In stockpile (${value.date.format_day(hour)})" } else { "In stockpile" }
+        tips.push(widget.table.TipLine { divider: true, ..widget.table.TipLine.amount(label, stock, .Integer) })
+    }
+    tips
+}
+priv const OTHERS_UNREAD: str = "Some of these designs' holdings were not recorded"
+/// What some designs come to together, if each of them is known.
+priv fn all_held(amounts: [value.Value<value.number.Fixed>]) -> value.Value<value.number.Fixed> {
+    let sum = value.number.Fixed.ZERO
+    for own in amounts {
+        let .Some(x) = own.figure() else { return no_figure(OTHERS_UNREAD) }
+        let more: Option<value.number.Fixed> = try sum.checked_add(x)
+        let .Some(total) = more else { return no_figure(OTHERS_UNREAD) }
+        sum = total
+    }
+    .Known(sum)
+}
+
+/// The columns of `land.template-equipment`.
+const OF_DIVISIONS: u64 = 0
+const OF_MANPOWER: u64 = 1
+const OF_STRENGTH: u64 = 2
+const OF_FILL: u64 = 3
+const OF_SHORT: u64 = 4
+const TEMPLATE_CALLED: u64 = 1
+
+fn equipment_by_template(options: views.shared.Options, on: views.shared.Ground, mut work: views.shared.Work) -> widget.table.Model needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
+    let rows = rows_of_chosen(options, on, 0, mut work)?
+    let names = views.shared.Work.names(on, mut work, 0, rows)?
+    let keys = views.shared.Work.keys(on, mut work, 0, rows)?
+    let answer = work.answer(0)?
+    let absent = no_figure(NOT_AT_THIS_HOUR)
+    let table = widget.table.Builder.new(on.hour())
+    table.spec.noun = .Some(("Template", "Templates"))
+    table.spec.media = .Some(.Standard)
+    let who = table.names("template", "Template")
+    table.pin(who)
+    table.columns[who.at].trims_art = true
+    let divisions = amount_column("divisions", "Divisions", .Some("Divs"), absent, mut table)
+    let manpower = percent_column("manpower", "Manpower", .Some("MP"), absent, mut table)
+    let strength = percent_column("strength", "Strength", .Some("Str."), absent, mut table)
+    let fill = percent_column("fill", "Equipment Fill", .Some("Fill"), absent, mut table)
+    let short = amount_column("short", "Types Short", .None, absent, mut table)
+    table.columns[short.at].tone = .Negative
+    table.sort(fill, .Ascending)
+    warn_of(answer.population, "template", "are not listed", mut table)
+    if rows.is_empty() { table.spec.empty = .Some(widget.table.NoRows { message: NO_DIVISIONS.clone() }) }
+    let tag = chosen_tag(options)
+    for place in 0..rows.len() {
+        let row = rows[place].to_u64()
+        let line = widget.table.Line.new(keys[place])
+        line.put(who, widget.table.Who { name: views.shared.text_at(names, TEMPLATE_CALLED, place, NOT_AT_THIS_HOUR), art: names.arts[0][place].clone() })
+        line.amount(divisions, views.shared.figure_at(answer, OF_DIVISIONS, row, NOT_AT_THIS_HOUR))
+        line.put(manpower, percent_cell(views.shared.figure_at(answer, OF_MANPOWER, row, NOT_AT_THIS_HOUR)))
+        line.put(strength, percent_cell(views.shared.figure_at(answer, OF_STRENGTH, row, NOT_AT_THIS_HOUR)))
+        line.put(fill, percent_cell(views.shared.figure_at(answer, OF_FILL, row, NOT_AT_THIS_HOUR)))
+        line.amount(short, views.shared.figure_at(answer, OF_SHORT, row, NOT_AT_THIS_HOUR))
+        line.info.country = tag.clone()
+        table.push(move line)
+    }
+    views.shared.built(move table)?
+}

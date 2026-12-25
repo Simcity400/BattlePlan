@@ -1,0 +1,177 @@
+/// Shields written by hand: what may be done with the flag's rectangle, and each thing that may not.
+namespace shade
+
+/// A stage of a shield. `body` begins with the values 40 and up free.
+/// Types: 1 float, 2 and 3 two and four of them, 4 a block of a matrix, the rectangle at byte 64 and four floats more, 6 a pointer to four
+/// floats in it, 7 a whole number. 14, 15 and 16 are the numbers 0, 1 and 2, and 17 is a half. 18 is the block, 19 the place in the picture
+/// that comes in, at location 1 for the corners and at 0 for the pixels, 20 two floats that go out at location 0, 30 four that do so too in
+/// a pixel stage and are the position in the other. 26 is the flag with its sampler, 27, and 28 the mask.
+priv fn shield_stage(is_vertex: bool, body: [(u32, [u32; 6], u64)]) -> Spirv fails { ShaderFault } {
+    let words: Vec<u32> = [0x0723_0203, 0x0001_0000, 0, 80, 0]
+    let main = [if is_vertex { 0u32 } else { 4 }, 35].to_vec()
+    for word in name_words("main") { main.push(word) }
+    put(mut words, CAPABILITY, [1])
+    put(mut words, 14, [0, 1])
+    put(mut words, ENTRY_POINT, main)
+    for (id, set, binding) in [(18u32, 0u32, 0u32), (26u32, 1u32, 1u32), (27u32, 2u32, 1u32), (28u32, 1u32, 3u32)] {
+        put(mut words, DECORATE, [id, SET, set])
+        put(mut words, DECORATE, [id, BINDING, binding])
+    }
+    put(mut words, DECORATE, [19, LOCATION, if is_vertex { 1 } else { 0 }])
+    if is_vertex {
+        put(mut words, DECORATE, [20, LOCATION, 0])
+        put(mut words, DECORATE, [30, BUILT_IN, 0])
+    } else {
+        put(mut words, DECORATE, [30, LOCATION, 0])
+    }
+    put(mut words, DECORATE, [4, IS_BLOCK])
+    for (member, offset) in [(0u32, 0u32), (1u32, 64u32), (2u32, 80u32)] { put(mut words, MEMBER_DECORATE, [4, member, OFFSET, offset]) }
+    put(mut words, MEMBER_DECORATE, [4, 0, ROW_MAJOR])
+    put(mut words, TYPE_FLOAT, [1, 32])
+    put(mut words, TYPE_VECTOR, [2, 1, 2])
+    put(mut words, TYPE_VECTOR, [3, 1, 4])
+    put(mut words, TYPE_MATRIX, [8, 3, 4])
+    put(mut words, TYPE_STRUCT, [4, 8, 3, 3])
+    put(mut words, TYPE_POINTER, [5, IN_UNIFORM, 4])
+    put(mut words, TYPE_POINTER, [6, IN_UNIFORM, 3])
+    put(mut words, TYPE_INT, [7, 32, 1])
+    put(mut words, TYPE_POINTER, [9, IN_INPUT, 2])
+    put(mut words, TYPE_POINTER, [10, IN_OUTPUT, 2])
+    put(mut words, TYPE_POINTER, [11, IN_OUTPUT, 3])
+    put(mut words, TYPE_POINTER, [36, IN_FUNCTION, 2])
+    put(mut words, 19, [12])
+    put(mut words, 33, [13, 12])
+    for (id, value) in [(14u32, 0u32), (15u32, 1u32), (16u32, 2u32)] { put(mut words, CONSTANT, [7, id, value]) }
+    put(mut words, CONSTANT, [1, 17, (0.5f32).to_bits()])
+    put(mut words, TYPE_IMAGE, [21, 1, 1, 0, 0, 0, 1, 0])
+    put(mut words, TYPE_SAMPLER, [22])
+    put(mut words, SAMPLED_IMAGE_TYPE, [23, 21])
+    put(mut words, TYPE_POINTER, [24, IN_CONSTANTS, 21])
+    put(mut words, TYPE_POINTER, [25, IN_CONSTANTS, 22])
+    put(mut words, TYPE_BOOL, [37])
+    put(mut words, CONSTANT_TRUE, [37, 38])
+    put(mut words, EXTENSION_IMPORT, [39, 0x4c53_4c47, 0x6474_732e, 0x3035_342e, 0])
+    put(mut words, VARIABLE, [5, 18, IN_UNIFORM])
+    put(mut words, VARIABLE, [9, 19, IN_INPUT])
+    put(mut words, VARIABLE, [10, 20, IN_OUTPUT])
+    put(mut words, VARIABLE, [11, 30, IN_OUTPUT])
+    for (id, ty) in [(26u32, 24u32), (27u32, 25u32), (28u32, 24u32)] { put(mut words, VARIABLE, [ty, id, IN_CONSTANTS]) }
+    put(mut words, FUNCTION, [12, 35, 0, 13])
+    put(mut words, LABEL, [34])
+    for (opcode, operands, count) in body { put(mut words, opcode, operands[..count]) }
+    put(mut words, RETURN, [])
+    put(mut words, FUNCTION_END, [])
+    Spirv.of(words)?
+}
+
+/// The rectangle in 41, its size in 43 and where it begins in 45; the corner's place in the picture in 42.
+const TAKEN_APART: [(u32, [u32; 6], u64); 5] = [
+    (CHAIN, [6, 40, 18, 15, 0, 0], 4), (LOAD, [3, 41, 40, 0, 0, 0], 3), (LOAD, [2, 42, 19, 0, 0, 0], 3), (SHUFFLE, [2, 43, 41, 41, 2, 3], 6), (SHUFFLE, [2, 45, 41, 41, 0, 1], 6)
+]
+priv fn corners_with(more: [(u32, [u32; 6], u64)]) -> Spirv fails { ShaderFault } {
+    let body: Vec<(u32, [u32; 6], u64)> = []
+    for one in TAKEN_APART { body.push(one) }
+    for one in more { body.push(one) }
+    shield_stage(true, body)?
+}
+/// The game's own way: the place times the size, and where the rectangle begins.
+priv fn mapped_corners() -> Spirv fails { ShaderFault } { corners_with([(MULTIPLY, [2, 44, 42, 43, 0, 0], 4), (ADD, [2, 46, 44, 45, 0, 0], 4), (STORE, [20, 46, 0, 0, 0, 0], 2)])? }
+
+/// The place that comes in, in 40, and the flag with its sampler, in 43, or the mask, in 45.
+const PICTURES_JOINED: [(u32, [u32; 6], u64); 6] = [
+    (LOAD, [2, 40, 19, 0, 0, 0], 3), (LOAD, [21, 41, 26, 0, 0, 0], 3), (LOAD, [22, 42, 27, 0, 0, 0], 3), (SAMPLED_IMAGE, [23, 43, 41, 42, 0, 0], 4), (LOAD, [21, 44, 28, 0, 0, 0], 3), (SAMPLED_IMAGE, [23, 45, 44, 42, 0, 0], 4)
+]
+priv fn pixels_with(more: [(u32, [u32; 6], u64)]) -> Spirv fails { ShaderFault } {
+    let body: Vec<(u32, [u32; 6], u64)> = []
+    for one in PICTURES_JOINED { body.push(one) }
+    for one in more { body.push(one) }
+    shield_stage(false, body)?
+}
+/// Reads the flag at that place, with a mask that says that nothing follows, as DXC writes it.
+priv fn plain_pixels() -> Spirv fails { ShaderFault } { pixels_with([(SAMPLE, [3, 50, 43, 40, 0, 0], 5), (STORE, [30, 50, 0, 0, 0, 0], 2)])? }
+
+priv fn why_not(vertex: Spirv, pixel: Spirv) -> str {
+    let half = Half { raw: [], spirv: vertex.clone(), facts: Facts { inputs: [VertexInput { location: 1, semantic: "TexCoord0", components: 2, kind: .Real }] }, clock: Clock {}, key: [0; 32] }
+    let own = Compiled { name: "a", vertex: half.clone(), pixel: Half { spirv: pixel.clone(), ..half }, joins: false }
+    let checked = try own.check_mapped()
+    if checked is .Err(fault) { fault.why.clone() } else { "" }
+}
+
+test "a flag that is mapped by its rectangle passes, however that is written" {
+    let pixel = plain_pixels()?
+    assert why_not(mapped_corners()?, pixel) == ""
+    // Number by number, through a variable of the function.
+    let slowly = corners_with([
+        (VARIABLE, [36, 60, IN_FUNCTION, 0, 0, 0], 3), (EXTRACT, [1, 47, 42, 0, 0, 0], 4), (EXTRACT, [1, 48, 41, 2, 0, 0], 4), (MULTIPLY, [1, 49, 48, 47, 0, 0], 4), (EXTRACT, [1, 50, 41, 0, 0, 0], 4), (ADD, [1, 51, 50, 49, 0, 0], 4)
+        (EXTRACT, [1, 52, 42, 1, 0, 0], 4), (EXTRACT, [1, 53, 43, 1, 0, 0], 4), (EXTRACT, [1, 54, 45, 1, 0, 0], 4), (MULTIPLY, [1, 55, 52, 53, 0, 0], 4), (ADD, [1, 56, 55, 54, 0, 0], 4)
+        (CONSTRUCT, [2, 57, 51, 56, 0, 0], 4), (STORE, [60, 57, 0, 0, 0, 0], 2), (LOAD, [2, 58, 60, 0, 0, 0], 3), (STORE, [20, 58, 0, 0, 0, 0], 2)
+    ])?
+    assert why_not(slowly, pixel) == ""
+    // A shader that asks nothing of the rectangle draws nothing of the flag, and the mask may be read anywhere.
+    let elsewhere = pixels_with([(SCALE, [2, 51, 40, 17, 0, 0], 4), (SAMPLE, [3, 50, 45, 51, 0, 0], 4), (STORE, [30, 50, 0, 0, 0, 0], 2)])?
+    assert why_not(corners_with([(STORE, [20, 42, 0, 0, 0, 0], 2)])?, elsewhere) == ""
+}
+
+test "the rectangle may be used for nothing else" {
+    let pixel = plain_pixels()?
+    // Its beginning for its size, across for down, a sum for a product, and the size alone.
+    let wrongs: Vec<Vec<(u32, [u32; 6], u64)>> = [
+        [(MULTIPLY, [2, 44, 42, 45, 0, 0], 4)], [(SHUFFLE, [2, 47, 43, 43, 1, 0], 6), (MULTIPLY, [2, 44, 42, 47, 0, 0], 4)], [(ADD, [2, 44, 42, 43, 0, 0], 4)], [(SCALE, [2, 44, 43, 17, 0, 0], 4)]
+    ]
+    for wrong in wrongs { assert why_not(corners_with(wrong)?, pixel) == OTHER_USE }
+    // The place in the flag, moved a little.
+    assert why_not(corners_with([(MULTIPLY, [2, 44, 42, 43, 0, 0], 4), (ADD, [2, 46, 44, 45, 0, 0], 4), (ADD, [2, 47, 46, 42, 0, 0], 4), (STORE, [20, 47, 0, 0, 0, 0], 2)])?, pixel) == OTHER_USE
+    // Handed on as it is, or before the beginning was added, or as the position.
+    for wrong in [(STORE, [20u32, 43, 0, 0, 0, 0], 2u64), (STORE, [30u32, 41, 0, 0, 0, 0], 2u64)] { assert why_not(corners_with([wrong])?, pixel) == OTHER_OUTPUT }
+    assert why_not(corners_with([(MULTIPLY, [2, 44, 42, 43, 0, 0], 4), (STORE, [20, 44, 0, 0, 0, 0], 2)])?, pixel) == OTHER_OUTPUT
+    assert why_not(corners_with([(STORE, [18, 41, 0, 0, 0, 0], 2)])?, pixel) == OTHER_STORE
+}
+
+test "the pixels read the flag at its place alone, and use that for nothing else" {
+    let vertex = mapped_corners()?
+    let shown = (STORE, [30u32, 50, 0, 0, 0, 0], 2u64)
+    // At another place, with a level of its own, and at half the place.
+    assert why_not(corners_with([(STORE, [20, 42, 0, 0, 0, 0], 2)])?, plain_pixels()?) == OTHER_PLACE
+    assert why_not(vertex, pixels_with([(SAMPLE, [3, 50, 43, 40, BIAS, 17], 6), shown])?) == OTHER_PLACE
+    assert why_not(vertex, pixels_with([(SCALE, [2, 51, 40, 17, 0, 0], 4), (SAMPLE, [3, 50, 43, 51, 0, 0], 4), shown])?) == OTHER_USE
+    // The mask at the flag's place, the place as a colour, and the flag's own size.
+    assert why_not(vertex, pixels_with([(SAMPLE, [3, 50, 45, 40, 0, 0], 4), shown])?) == OTHER_USE
+    assert why_not(vertex, pixels_with([(CONSTRUCT, [3, 50, 40, 40, 0, 0], 4), shown])?) == OTHER_OUTPUT
+    assert why_not(vertex, pixels_with([(LEVELS, [7, 51, 41, 0, 0, 0], 3), (SAMPLE, [3, 50, 43, 40, 0, 0], 4), shown])?) == OTHER_READ
+}
+
+test "what is not followed is refused" {
+    let (vertex, pixel) = (mapped_corners()?, plain_pixels()?)
+    let read = (SAMPLE, [3u32, 50, 43, 40, 0, 0], 4u64)
+    // A second block, a choice, a part that is chosen at run time, and an instruction that nobody knows here.
+    for unknown in [(LABEL, [61u32, 0, 0, 0, 0, 0], 1u64), (SELECT, [3u32, 51, 38, 50, 50, 0], 5u64), (EXTRACT_AT, [1u32, 51, 50, 15, 0, 0], 4u64), (100u32, [21u32, 51, 43, 0, 0, 0], 3u64)] { assert why_not(vertex, pixels_with([read, unknown])?) == UNFOLLOWED }
+    assert why_not(corners_with([(CHAIN, [6, 47, 18, 42, 0, 0], 4), (LOAD, [3, 48, 47, 0, 0, 0], 3)])?, pixel) == UNFOLLOWED
+}
+
+test "a matrix that lies row by row is read as a whole" {
+    let spirv = mapped_corners()?
+    // The matrix ends where the rectangle begins, and one that begins a row later has it.
+    let own = Path { root: 18, steps: [14] }
+    assert spirv.constants_behind(own, true)?.len() == 16 && spirv.constants_behind(Path { root: 18, steps: [14, 15] }, true)?.len() == 4
+    assert (try spirv.check_rows(8, 0, true)) is .Ok(_) && (try spirv.check_rows(8, 16, true)) is .Err(_) && (try spirv.check_rows(8, 16, false)) is .Ok(_) && (try spirv.check_rows(8, 80, true)) is .Ok(_)
+    assert spirv.constants_behind(Path { root: 18, steps: [15] }, true)? == [FlagPart.Rect(0), FlagPart.Rect(1), FlagPart.Rect(2), FlagPart.Rect(3)]
+    assert all_free(spirv.constants_behind(Path { root: 18, steps: [15] }, false)?) && all_free(spirv.constants_behind(Path { root: 18, steps: [16] }, true)?)
+}
+
+/// The corners with one instruction of the GLSL extension in front of the end of the function, whose last two instructions are a word each.
+priv fn corners_fused(which: u32, given: [u32; 3]) -> Spirv fails { ShaderFault } {
+    let words = corners_with([])?.words.clone()
+    words.truncate(words.len() - 2)
+    put(mut words, EXTENSION, [2, 46, 39, which, given[0], given[1], given[2]])
+    put(mut words, STORE, [20, 46])
+    put(mut words, RETURN, [])
+    put(mut words, FUNCTION_END, [])
+    Spirv.of(words)?
+}
+
+test "a product and a sum in one instruction are followed like two" {
+    let pixel = plain_pixels()?
+    assert why_not(corners_fused(FUSED, [42, 43, 45])?, pixel) == ""
+    // The beginning for the size, and another instruction of three operands.
+    assert why_not(corners_fused(FUSED, [42, 45, 43])?, pixel) == OTHER_USE && why_not(corners_fused(CLAMP, [42, 43, 45])?, pixel) == OTHER_USE
+}

@@ -18,6 +18,8 @@ pub struct Texts {
     pub country: u32
     /// Who looks at them. Nobody: the player whose computer recorded.
     pub viewer: Option<u32>
+    /// What the effects of a power balance's range are told with. Without it a text that names them is refused.
+    pub effects: Option<script.effects.Lent> = .None
 }
 
 /// The same for another country.
@@ -33,11 +35,14 @@ fn lossy(bytes: [u8]) -> str { std.text.from_utf8_lossy(bytes) }
 
 /// The rows as they were recorded. They have their own words for what is missing: `gap` in a sentence about one row, `whole` for a table
 /// that has to be there completely.
-fn Texts.rows(texts: Texts) -> view script.triggers.Rows from { texts } { texts.given.world.rows }
-fn Texts.gap(texts: Texts, table: record.tables.Table) -> str { texts.given.world.rows.state(table).gap() }
-fn Texts.is_complete(texts: Texts, table: record.tables.Table) -> bool { texts.given.world.rows.is_complete(table) }
+@inline
+fn Texts.look_at(texts: Texts, table: record.tables.Table) { texts.given.world.look_at(table) }
+/// For `script.effects`, which does not say what it looks at.
+fn Texts.rows(texts: Texts) -> view script.triggers.Rows from { texts } { texts.given.world.all_rows() }
+fn Texts.gap(texts: Texts, table: record.tables.Table) -> str { texts.given.world.state(table).gap() }
+fn Texts.is_complete(texts: Texts, table: record.tables.Table) -> bool { texts.given.world.is_complete(table) }
 fn Texts.whole(texts: Texts, table: record.tables.Table) fails { content.Refused } {
-    if texts.given.world.rows.state(table).refusal(table, texts.given.world.hour()) is .Some(why) { fail refused(why.clone()) }
+    if texts.given.world.refusal(table) is .Some(why) { fail refused(why.clone()) }
 }
 
 /// A text of the game by its key. A key without a text is shown itself.

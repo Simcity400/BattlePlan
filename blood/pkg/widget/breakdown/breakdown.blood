@@ -47,6 +47,8 @@ pub struct Spec {
     pub count_label: Option<str> = .None
     pub per_unit: Option<str> = .None
     pub empty: Option<value.body.Empty> = .None
+    /// The dataset that could not account for a part of what is shown, and why: for the campaign's diagnostics, not for the widget.
+    pub unaccounted: Option<(str, str)> = .None
     pub outside: Vec<Outside> = []
     /// Details with the key of the part they belong to; those of the whole have an empty key.
     pub details: Vec<(str, Detail)> = []

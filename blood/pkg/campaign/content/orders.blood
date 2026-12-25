@@ -1,0 +1,200 @@
+/// What the players of a line ordered, from the packets beside the tables, with where their countries stood.
+namespace campaign.content
+
+const GAP: str = "This hour was not recorded"
+const UNKNOWN_COUNTRY: str = "This country is not known at this hour"
+const NO_COUNTRIES: str = "Countries were not recorded at this hour"
+const PART_OF_COUNTRIES: str = "Countries were only partly recorded at this hour"
+const COUNTRIES_AWAY: str = "Countries were not available at this hour"
+const COUNTRIES_UNREAD: str = "Countries could not be read from the recording"
+const STOPPED: str = "the reading was stopped"
+
+/// The orders of a line. Every packet is unpacked for it, so it can take as long as reading several runs: beside the frames, once a line.
+/// `records`: what the campaign read of itself at its opening. After `stop` was asked it says so in place of the orders.
+pub fn commands_of(on: record.file.Recording, kept: record.hour.Kept, line: record.hour.Line, records: record.session.RecordedCampaign, stop: record.write.Stop) -> facts.shared.Commands needs { record.file.Reading, std.tasks.Tasks } {
+    let pieces = pieces_of(on, line, records.records.branches)
+    let fallback: u64 = if line.stretches.is_empty() { 0 } else { branch_of(on, line.stretches[line.stretches.len() - 1].run) ?? 0 }
+    let index = record.spool.commands.index_line(records.records.sessions, records.records.controls, pieces, fallback, { => if stop.is_asked() { fail refusal(STOPPED.clone()) } }) catch {
+        record.Invalid { why } => return facts.shared.Commands.none("Command index could not be read: $why")
+        content.Refused { why } => return facts.shared.Commands.none("Command index could not be read: $why")
+    }
+    let countries: std.BTreeSet<u32> = std.BTreeSet.new()
+    for timeline in index.timelines { for player in timeline.players { for seen in player.seen { if seen.actor.country != 0 { let _ = countries.insert(seen.actor.country) } } } }
+    let places = places_of(on, kept, line, countries.to_vec_cloned())
+    facts.shared.Commands.of(index.recorded, [session_of(timeline) for timeline in index.timelines], places)
+}
+
+// The pieces of the line
+
+/// The branch that the recorder gave a run.
+priv fn branch_of(on: record.file.Recording, run: u32) -> Option<u64> { if on.run(run) is .Some(own) { own.directory.start.branch } else { .None } }
+/// The hours that the line takes from each of the recorder's branches.
+fn pieces_of(on: record.file.Recording, line: record.hour.Line, starts: [record.records.BranchStart]) -> Vec<record.spool.commands.LinePiece> {
+    let branches: Vec<u64> = []
+    for stretch in line.stretches {
+        let .Some(branch) = branch_of(on, stretch.run) else { continue }
+        if branches.is_empty() || branches[branches.len() - 1] != branch { branches.push(branch) }
+    }
+    let pieces: Vec<record.spool.commands.LinePiece> = Vec.with_capacity(branches.len())
+    for branch in branches {
+        let extent: Option<(i32, i32)> = .None
+        for run in on.runs {
+            if run.directory.start.branch != .Some(branch) || run.directory.first > run.directory.through { continue }
+            let (first, last) = extent ?? (run.directory.first, run.directory.through)
+            extent = .Some((std.num.min(first, run.directory.first), std.num.max(last, run.directory.through)))
+        }
+        let .Some((first, last)) = extent else { continue }
+        let (declared, load_session): (i32, Option<u64>) = (first, .None)
+        if starts.find_index({ start => start.id == branch }) is .Some(at) {
+            declared = std.num.min(starts[at].first_hour, first)
+            if starts[at].reason == .LoadSignal { load_session = .Some(starts[at].session) }
+        }
+        let count = pieces.len()
+        let shares_first = false
+        if count > 0 {
+            let before = pieces[count - 1].branch
+            shares_first = line.joins.any({ join => join.rereads && join.hour == first && branch_of(on, join.child) == .Some(branch) && branch_of(on, join.parent) == .Some(before) })
+            pieces[count - 1].last_hour = std.num.min(pieces[count - 1].last_hour, if shares_first { first } else { first - 1 })
+        }
+        pieces.push(record.spool.commands.LinePiece { branch, first_hour: first, last_hour: last, declared, shares_first, load_session })
+    }
+    pieces
+}
+
+// The orders of a world
+
+fn session_of(timeline: record.spool.commands.Timeline) -> facts.shared.SessionOrders {
+    facts.shared.SessionOrders {
+        hours: timeline.hours, loaded: timeline.load_from_qpc, session: timeline.key.session, frequency: timeline.frequency
+        spans: [facts.shared.ClockSpan { from: span.from_qpc, to: span.to_qpc, hour: span.hour, paused: span.paused, speed: span.speed, complete: span.complete } for span in timeline.spans]
+        actors: [actor_of(timeline, at) for at in 0..timeline.players.len()]
+        unknown_hours: timeline.unknown_hours.clone(), paused_unknown_hours: timeline.paused_unknown_hours.clone(), clock: [change_of(timeline, change) for change in timeline.clock]
+    }
+}
+priv fn actor_of(timeline: record.spool.commands.Timeline, at: u64) -> facts.shared.ActorTimeline {
+    let player: view record.spool.commands.Player = timeline.players[at]
+    let left = player.left ?? std.u64.MAX
+    let observations: Vec<facts.shared.Observation> = Vec.with_capacity(player.seen.len())
+    for version in 0..player.seen.len() {
+        let seen: view record.spool.commands.Seen = player.seen[version]
+        let next = if version + 1 < player.seen.len() { player.seen[version + 1].actor.at_qpc } else { left }
+        let tag = (try std.text.from_utf8_slice(seen.actor.tag)).ok() ?? ""
+        let counts: Vec<facts.shared.HourOrders> = []
+        push_counts(seen.counts, timeline.hours.0, timeline.hours.1, mut counts)
+        observations.push(facts.shared.Observation {
+            at: seen.actor.at_qpc, end: std.num.min(next, left), country: seen.actor.country, player: seen.actor.player, tag: if tag.is_empty() { .None } else { .Some(tag) }
+            name: game.values.player_name.PlayerName.of(seen.actor.name), counts
+        })
+    }
+    facts.shared.ActorTimeline { actor: player.id, player_id: timeline.player_id(at), observations }
+}
+/// Every hour in which something was counted or is not known. The hours are halved until one is left, so that empty years cost nothing.
+fn push_counts(series: record.spool.commands.CountSeries, first: i32, last: i32, mut out: Vec<facts.shared.HourOrders>) {
+    if first > last { return }
+    let (held, incomplete) = series.range(first, last)
+    if held == record.spool.commands.Counts.none() && !incomplete { return }
+    if first == last {
+        let counts = facts.shared.OrderCounts { orders: held.orders, paused: held.paused_orders, unresolved: held.unresolved, unclassified: held.unclassified, paused_unresolved: held.paused_unresolved }
+        out.push(facts.shared.HourOrders { hour: first, counts, incomplete })
+        return
+    }
+    let middle = (first.to_i64() + (last.to_i64() - first.to_i64()) / 2).to_i32()
+    push_counts(series, first, middle, mut out)
+    push_counts(series, middle + 1, last, mut out)
+}
+priv fn change_of(timeline: record.spool.commands.Timeline, change: record.spool.commands.ClockChange) -> facts.shared.ClockChange {
+    let by: Option<facts.shared.ClockPlayer> = .None
+    if change.by is .Some(action) {
+        let who = facts.shared.ClockPlayer { key: action.player, name: .None, country: .None }
+        if timeline.players.find_index({ player => player.id == action.actor }) is .Some(at) {
+            let seen = timeline.players[at].seen.view_of()
+            let known = seen.partition_point({ one => one.actor.at_qpc <= change.qpc })
+            if known > 0 {
+                who.name = .Some(game.values.player_name.PlayerName.of(seen[known - 1].actor.name))
+                who.country = .Some(seen[known - 1].actor.country)
+            }
+        }
+        by = .Some(who)
+    }
+    facts.shared.ClockChange { at: change.qpc, hour: change.hour, control: if change.control == .Pause { .Pause } else { .Speed }, paused: change.paused, speed: change.speed, complete: change.complete, by }
+}
+
+// Where the countries stood
+
+const SLOT_OF_COUNTRY: facts.kit.Field = facts.kit.COUNTRY_LINKS.field("canonical_slot")
+/// For each country by its number in the game: from which hour on it stood in which slot, or why nobody can tell.
+fn places_of(on: record.file.Recording, kept: record.hour.Kept, line: record.hour.Line, countries: [u32]) -> Vec<facts.shared.CountryPlaces> needs { record.file.Reading, std.tasks.Tasks } {
+    let places: Vec<facts.shared.CountryPlaces> = [facts.shared.CountryPlaces { country, from: [] } for country in countries]
+    if places.is_empty() { return places }
+    let stretches: Vec<record.hour.Stretch> = [stretch for stretch in line.stretches if stretch.first <= stretch.last]
+    let found = std.tasks.par_map_dynamic(stretches, 1) { stretch => placed_in(on, kept, stretch, countries) }
+    for at in 0..stretches.len() {
+        for own in 0..places.len() {
+            for (hour, place) in found[at][own] { push_place(mut places[own].from, hour, place) }
+            if stretches[at].last < std.i32.MAX { push_place(mut places[own].from, stretches[at].last + 1, .Err(GAP.clone())) }
+        }
+    }
+    places
+}
+/// Adds a place from an hour on. One for the same hour takes the place of the one before, and one that changes nothing is left out.
+fn push_place(mut places: Vec<(i32, Result<u32, str>)>, hour: i32, place: Result<u32, str>) {
+    if !places.is_empty() && places[places.len() - 1].0 == hour { let _ = try places.pop() }
+    if !places.is_empty() && places[places.len() - 1].1 == place { return }
+    places.push((hour, place.clone()))
+}
+/// The places in one run, for each of the countries.
+priv fn placed_in(on: record.file.Recording, kept: record.hour.Kept, stretch: record.hour.Stretch, countries: [u32]) -> Vec<Vec<(i32, Result<u32, str>)>> needs { record.file.Reading, std.tasks.Tasks } {
+    let unread = [[(stretch.first, Result<u32, str>.Err(COUNTRIES_UNREAD.clone()))].to_vec() for _ in countries]
+    let .Some(run) = on.run(stretch.run) else { return unread }
+    let .Some(directory) = run.directory.table(.Recorded(facts.kit.COUNTRY_LINKS.id)) else { return unread }
+    let keys = on.keys_of(kept, directory) catch { _ => return unread }
+    // The row of each country, one behind the last for a country that never had one.
+    let rows: Vec<u64> = [keys.find_index({ key => key.high == 0 && key.low == country.to_u64() }) ?? keys.len() for country in countries]
+    let out: Vec<Vec<(i32, Result<u32, str>)>> = [[] for _ in countries]
+    let hour = stretch.first
+    while hour <= stretch.last {
+        let until = stretch.last
+        for standing in directory.standings { if standing.from > hour { until = std.num.min(until, standing.from - 1) } }
+        if refused_by(directory.standing_at(hour)) is .Some(why) {
+            for at in 0..out.len() { push_place(mut out[at], hour, .Err(why.clone())) }
+        } else {
+            let read = record.hour.steps(on, kept, [wish_for(SLOT_OF_COUNTRY)], stretch.run, hour, until)
+            if !read[0].start.standing.has_values() || read[0].columns.len() != 1 { return unread }
+            for at in 0..out.len() { follow(read[0], rows[at], hour, mut out[at]) }
+        }
+        if until == std.i32.MAX { break }
+        hour = until + 1
+    }
+    out
+}
+priv fn refused_by(standing: record.file.Standing) -> Option<str> {
+    match standing {
+        .Complete => .None
+        .Truncated { .. } => .Some(PART_OF_COUNTRIES.clone())
+        .NotRecorded { .. } | .Withheld { .. } => .Some(NO_COUNTRIES.clone())
+        .Unavailable { .. } => .Some(COUNTRIES_AWAY.clone())
+    }
+}
+/// Follows the row of a country through hours in which the table is whole.
+priv fn follow(steps: record.hour.Steps, row: u64, first: i32, mut places: Vec<(i32, Result<u32, str>)>) {
+    let is_there = steps.start.alive.state(row) == .Value
+    let slot = slot_in(steps.start.columns[0].state(row), if row < steps.start.columns[0].len() { steps.start.columns[0].numbers[row] } else { 0 })
+    push_place(mut places, first, place_as(is_there, slot))
+    let lives: Vec<record.hour.Step> = [step for step in steps.alive.steps if step.place.to_u64() == row]
+    let slots: Vec<record.hour.Step> = [step for step in steps.columns[0].steps if step.place.to_u64() == row]
+    let (a, b): (u64, u64) = (0, 0)
+    while a < lives.len() || b < slots.len() {
+        let hour = if b == slots.len() || a < lives.len() && lives[a].hour <= slots[b].hour { lives[a].hour } else { slots[b].hour }
+        while a < lives.len() && lives[a].hour == hour {
+            is_there = lives[a].state == .Value
+            a += 1
+        }
+        while b < slots.len() && slots[b].hour == hour {
+            slot = slot_in(slots[b].state, slots[b].number)
+            b += 1
+        }
+        push_place(mut places, hour, place_as(is_there, slot))
+    }
+}
+priv fn slot_in(state: record.file.State, number: i64) -> Option<u32> { if state == .Value && number >= 0 && number <= std.u32.MAX.to_i64() { .Some(number.to_u32()) } else { .None } }
+priv fn place_as(is_there: bool, slot: Option<u32>) -> Result<u32, str> { if is_there && slot is .Some(own) { .Ok(own) } else { .Err(UNKNOWN_COUNTRY.clone()) } }

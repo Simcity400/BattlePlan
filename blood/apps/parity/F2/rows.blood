@@ -17,7 +17,8 @@ priv fn hours_in(path: str) -> Vec<(u32, i32)> needs { std.sys.Fs } fails { Fail
 fn list_rows(path: str, hours: str, image: str) needs { std.sys.Fs, std.sys.Stdio, record.file.Reading, std.tasks.Tasks } fails { Failed } {
     let wanted = hours_in(hours)?
     let text = std.sys.Fs.read_text("$image/image.txt") catch { _ => fail Failed { message: "$image holds no image.txt" } }
-    provide { parity_z10.Pictured(move parity_z10.Image.read(text)) } {
+    let pictured = parity_z10.Image.read(text)
+    provide { parity_z10.Gathered, parity_z10.Pictured(pictured) } {
         let datasets: Vec<facts.all.Dataset> = [.PowerSpending { currency: facts.politics.Currency.Political }, .PowerSpending { currency: facts.politics.Currency.Command }]
         let unpacker = record.file.Unpacker.open()
         defer unpacker.close()
@@ -39,15 +40,17 @@ fn list_rows(path: str, hours: str, image: str) needs { std.sys.Fs, std.sys.Stdi
 fn say_hours(opened: campaign.open.Campaign, line: u64, dataset: facts.all.Dataset, hours: [i32], image: str) needs { std.sys.Stdio, record.file.Reading, std.tasks.Tasks } fails { Failed } {
     let each = hours.len() / 8 + 1
     let shares: Vec<Vec<i32>> = [hours[at * each..std.num.min((at + 1) * each, hours.len())].to_vec() for at in 0..(hours.len() + each - 1) / each]
-    let told = std.tasks.par_map(shares) { share =>
-        provide { parity_z10.Pictured(move parity_z10.Image.read(image)) } {
-            let texts: Vec<str> = [if dataset.descriptor().shape == .Log { log_at(opened, line, dataset, hour) } else { rows_at(opened, line, dataset, hour) } for hour in share]
-            (texts, parity_z10.Unanswered.told())
-        }
-    }
+    let told = std.tasks.par_map(shares) { share => texts_beside(opened, line, dataset, share, image) }
     for (texts, open) in told {
         for text in texts { say(text)? }
         say_open(open)?
+    }
+}
+priv fn texts_beside(opened: campaign.open.Campaign, line: u64, dataset: facts.all.Dataset, hours: [i32], image: str) -> (Vec<str>, Vec<str>) needs { record.file.Reading, std.tasks.Tasks } {
+    let pictured = parity_z10.Image.read(image)
+    provide { parity_z10.Gathered, parity_z10.Pictured(pictured) } {
+        let texts: Vec<str> = [if dataset.descriptor().shape == .Log { log_at(opened, line, dataset, hour) } else { rows_at(opened, line, dataset, hour) } for hour in hours]
+        (texts, parity_z10.Unanswered.told())
     }
 }
 fn say_open(open: [str]) needs { std.sys.Stdio } fails { Failed } { if !open.is_empty() { fail Failed { message: "${open.len()} questions are not in the image, such as ${open[0]}" } } }

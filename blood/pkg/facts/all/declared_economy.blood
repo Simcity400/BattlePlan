@@ -1,0 +1,277 @@
+/// What the datasets of the economy show and in which columns, copied from the Rust app.
+namespace facts.all
+
+/// The four columns that name a country: `name`, `paint`, `art` and `tag`.
+priv fn market_country_columns() -> Vec<Column> {
+    [
+        Column { key: "name", label: "name", kind: .Text, meaning: "The country's name at the hour, from the recording's own content and identities" }
+        Column { key: "paint", label: "paint", kind: .Paint, meaning: "The country's recorded map colour at the hour" }
+        Column { key: "art", label: "art", kind: .Art, meaning: "The country's recorded flag chain at the hour (the flag keys the game tries, in order); the file is chosen from the current installation when it is drawn" }
+        Column { key: "tag", label: "tag", kind: .Text, meaning: "The country's tag, qualified with its slot (TAG#slot) only while another slot holds the same tag" }
+    ]
+}
+priv fn with_country(more: [Column]) -> Vec<Column> {
+    let columns = market_country_columns()
+    for column in more { columns.push(column.clone()) }
+    columns
+}
+
+fn fuel_branches_descriptor() -> Descriptor {
+    Descriptor {
+        name: "economy.fuel-branches", version: 3, choices: "", shape: .Series, title: "Fuel received by branch over time"
+        key: "(slot << 32) | branch: the holder's slot (the slot of world.holders' rows) and the branch's consumer index (the branch#index row of economy.fuel-consumers)"
+        missing: "A branch whose request or receipt is not recorded is not recorded with its reason; a branch that requested no fuel has no share to receive, and like a branch without a row it is absent, never zero; the hour is dark while who holds each tag or CountryFuelConsumers is not known"
+        columns: [Column { key: "received-share", label: "Received Share", kind: .Figure, unit: "%", decimals: 4, meaning: "The share of the fuel the branch requested that it received, in percent: received times a million over requested, rounded toward zero, as four decimals of a percent" }]
+    }
+}
+fn fuel_consumers_descriptor() -> Descriptor {
+    Descriptor {
+        name: "economy.fuel-consumers", version: 2, choices: "", title: "Fuel requested and received by branch", needs_content: true
+        key: "branch#<index> for a branch's name row (the fuel panel's three and any further consumer index recorded), or <slot>/<index> for one country slot's consumer of that branch"
+        missing: "The hour is refused, naming why, while who holds each tag or CountryFuelConsumers is not complete; a branch the recording's localisation does not name keeps its reason; a consumer of a country no tag holds is left out and counted"
+        columns: [
+            Column { key: "name", label: "Branch", kind: .Text, meaning: "The branch's name from the recording's own localisation on a branch row; empty on a consumer row" }
+            Column { key: "paint", label: "Paint", kind: .Paint, meaning: "The branch's series paint by its consumer index on a branch row; empty on a consumer row" }
+            Column { key: "art", label: "Icon", kind: .Art, meaning: "The branch icon and frame from the recording's logistics window, empty when unavailable or on a consumer row" }
+            Column { key: "requested", label: "Requested", kind: .Figure, unit: "Fuel Per Day", decimals: 5, meaning: "Fuel the branch requested a day, as the game's fuel panel shows it: the hourly request (recorded in hundred-thousandths) times 24; empty on a branch row" }
+            Column { key: "received", label: "Received", kind: .Figure, unit: "Fuel Per Day", decimals: 5, meaning: "Fuel the branch received a day, as the game's fuel panel shows it: the hourly receipt (recorded in hundred-thousandths) times 24; empty on a branch row" }
+            Column { key: "priority", label: "Priority", kind: .Figure, meaning: "The consumer's fuel priority as the game holds it (CountryFuelConsumers.priority); empty on a branch row" }
+        ]
+    }
+}
+fn fuel_day_descriptor() -> Descriptor {
+    Descriptor {
+        name: "economy.fuel-day", version: 3, choices: "", title: "A country's fuel day: what it gained and what it burned"
+        key: "<slot>: one row for every held country with a CountryFuel row"
+        missing: "The hour is refused, naming why, while who holds each tag or CountryFuel is not complete; a country without a day, a day left out or a figure not recorded keeps its reason in every figure; rows of a country no tag holds are left out and counted"
+        columns: [
+            Column { key: "read-hour", label: "Day Read", kind: .Figure, meaning: "The hour the day was read: its 24 hourly updates end there" }
+            Column { key: "gained", label: "Gained", kind: .Figure, unit: "Fuel", figure_decimals: .Some(5), meaning: "Own fuel gain of the day: FuelDays.gained over 100,000" }
+            Column { key: "burned", label: "Burned", kind: .Figure, unit: "Fuel", halvings: 15, meaning: "Everything the day took out: FuelDays.burned over 32,768" }
+            Column { key: "net", label: "Net", kind: .Figure, unit: "Fuel", halvings: 15, meaning: "The day's change: own gain and lend-lease received, as the game's Daily Gain counts them, less everything burned, lend-lease sent included: (own gain quantity + incoming - burned) over 32,768 where the applied updates are known; not recorded, naming why, where they are not, since the lend-lease received is then unknown" }
+            Column { key: "gain-base", label: "Base", kind: .Figure, unit: "Fuel", figure_decimals: .Some(5), meaning: "Base gain over 100,000" }
+            Column { key: "gain-states", label: "States", kind: .Figure, unit: "Fuel", figure_decimals: .Some(5), meaning: "Gain from states over 100,000" }
+            Column { key: "gain-oil", label: "Oil", kind: .Figure, unit: "Fuel", figure_decimals: .Some(5), meaning: "Gain from oil over 100,000" }
+            Column { key: "gain-other", label: "Other", kind: .Figure, unit: "Fuel", figure_decimals: .Some(5), meaning: "Gain from other sources (negative cost) over 100,000" }
+            Column { key: "gain-unidentified", label: "Own Gain", kind: .Figure, unit: "Fuel", figure_decimals: .Some(5), meaning: "The whole own gain when the applied updates are not known" }
+            Column { key: "incoming", label: "Lend-Lease", kind: .Figure, unit: "Fuel", halvings: 15, meaning: "Lend-lease fuel received over 32,768, apart from the own gain" }
+            Column { key: "received-army", label: "Army", kind: .Figure, unit: "Fuel", figure_decimals: .Some(5), meaning: "Fuel the army received over 100,000" }
+            Column { key: "received-air", label: "Air", kind: .Figure, unit: "Fuel", figure_decimals: .Some(5), meaning: "Fuel the air force received over 100,000" }
+            Column { key: "received-navy", label: "Navy", kind: .Figure, unit: "Fuel", figure_decimals: .Some(5), meaning: "Fuel the navy received over 100,000" }
+            Column { key: "outgoing", label: "Lend-Lease", kind: .Figure, unit: "Fuel", halvings: 15, meaning: "Lend-lease fuel sent over 32,768" }
+            Column { key: "burned-other", label: "Other", kind: .Figure, unit: "Fuel", figure_decimals: .Some(15), meaning: "Burned less what the three branches received and, where the applied updates are known, the lend-lease sent: flat cost, other cost and what the hourly conversion between the two scales leaves" }
+        ]
+    }
+}
+fn resources_descriptor() -> Descriptor {
+    Descriptor {
+        name: "economy.resources", version: 1, choices: "", title: "Resource balance", needs_content: true
+        key: "r:<id> for a recorded resource's metadata row (name, paint, icon), or <slot>/<id> for one country slot's daily balance of that resource"
+        missing: "The hour is refused, naming why, while who holds each tag, ResourceDefinitions or CountryResources is not complete; a resource without a recorded spelling or localisation keeps its reason; a figure whose recorded operands are absent is not recorded, never zero, and Produced and Exported are not recorded while any of the country's adjustments is absent; rows for an unheld country id or an undefined resource are withheld and counted"
+        columns: [
+            Column { key: "slot", label: "Country", kind: .Figure, meaning: "The country's canonical holder slot on a balance row, matching the #slot suffix in world.countries; empty on a resource metadata row" }
+            Column { key: "resource", label: "Resource", kind: .Figure, meaning: "The resource's recorded numeric id (ResourceDefinitions.id)" }
+            Column { key: "name", label: "Name", kind: .Text, meaning: "The resource's localised name from the recording's own content on a metadata row, or not recorded with why; empty on a balance row" }
+            Column { key: "paint", label: "Paint", kind: .Paint, meaning: "The resource's series paint derived from its recorded id on a metadata row; empty on a balance row" }
+            Column { key: "art", label: "Icon", kind: .Art, meaning: "The resource's icon handle on a metadata row, resolved from the current installation when drawn; empty when unspelled or on a balance row" }
+            Column { key: "produced", label: "Produced", kind: .Figure, unit: "Units Per Day", meaning: "Whole units a day the game's trade screen shows as produced: CountryResources.produced rounded half away from zero, plus the resource's rounded adjustment while the country's adjustments over every resource add up above zero" }
+            Column { key: "imported", label: "Imported", kind: .Figure, unit: "Units Per Day", meaning: "Whole units a day imported: CountryResources.imported rounded half away from zero, as the trade screen shows it" }
+            Column { key: "exported", label: "Exported", kind: .Figure, unit: "Units Per Day", meaning: "Signed whole units a day exported, as the trade screen shows it: minus CountryResources.to_export rounded half away from zero, plus the resource's rounded adjustment while the country's adjustments over every resource add up below zero" }
+            Column { key: "special-projects", label: "Special Projects", kind: .Figure, unit: "Units Per Day", meaning: "Signed whole units a day the trade screen shows for special projects: CountryResources.special_total minus used, rounded half away from zero" }
+            Column { key: "production", label: "Production", kind: .Figure, unit: "Units Per Day", meaning: "Signed whole units a day production lines take, as the trade screen shows it: CountryResources.production_demand rounded half away from zero" }
+            Column { key: "net", label: "Net", kind: .Figure, unit: "Units Per Day", meaning: "Signed whole units a day the game shows as the resource's balance: special_total plus production_demand rounded half away from zero as one figure, so it can differ by rounding from the sum of the other figures, as on the game's own screen" }
+        ]
+    }
+}
+fn resource_names_descriptor() -> Descriptor {
+    Descriptor {
+        name: "economy.resource-names", version: 1, choices: "", title: "Resource names", needs_content: true
+        key: "r#<id>: one row for every resource the recording defines at the hour, by its recorded id (ResourceDefinitions.id), the part of economy.resource-series it names"
+        missing: "The hour is refused, naming why, while ResourceDefinitions is not complete; a resource without a recorded spelling or localised name keeps its reason, and one without a spelling has no icon"
+        columns: [
+            Column { key: "name", label: "name", kind: .Text, meaning: "The country's name at the hour, from the recording's own content and identities" }
+            Column { key: "paint", label: "paint", kind: .Paint, meaning: "The country's recorded map colour at the hour" }
+            Column { key: "art", label: "art", kind: .Art, meaning: "The country's recorded flag chain at the hour (the flag keys the game tries, in order); the file is chosen from the current installation when it is drawn" }
+        ]
+    }
+}
+fn resource_series_descriptor() -> Descriptor {
+    Descriptor {
+        name: "economy.resource-series", version: 2, choices: "", shape: .Series, title: "Resource balance over time"
+        key: "(slot << 32) | resource: the holder's slot (the slot of world.holders' rows) and the resource's recorded id (ResourceDefinitions.id, the #id row of economy.resource-names)"
+        missing: "A net balance whose recorded operands are absent is not recorded with its reason; a resource without a row for the country is absent, never zero; the hour is dark while who holds each tag or CountryResources is not known"
+        columns: [Column { key: "net", label: "Net", kind: .Figure, unit: "Units Per Day", meaning: "Signed whole units a day the game shows as the resource's balance: special_total plus production_demand, rounded half away from zero" }]
+    }
+}
+fn trade_descriptor() -> Descriptor {
+    Descriptor {
+        name: "economy.trade", version: 1, choices: "", title: "Trade flows", needs_content: true
+        key: "An exporting country's canonical slot (from) for its coverage row, or from>to for a directed trade pair between distinct country slots"
+        missing: "The hour is refused, naming why, while who holds each tag or TradeFlows is not complete; a deal whose daily delivery was not recorded marks its resource and pair total not recorded; a deal whose factories were not recorded, or whose importer's civilian factory output cannot be read from the recording's defines and CountryProductionModifiers, marks its resource's and pair's paid IC not recorded naming why; deals naming an unlinked country are withheld and counted in the population refusal; a resource without a recorded definition, spelling or localised name stays listed by its token or id"
+        columns: [
+            Column { key: "from", label: "Exporter", kind: .Figure, meaning: "The exporting country's canonical holder slot, matching the #slot suffix in world.countries" }
+            Column { key: "to", label: "Importer", kind: .Figure, meaning: "The importing country's canonical holder slot on a pair row; empty on an owner's coverage row" }
+            Column { key: "delivered", label: "Delivered", kind: .Figure, unit: "Units Per Day", decimals: 5, meaning: "Total daily units delivered across all resources on a pair row (the deals' recorded delivered amounts, in hundred-thousandths); zero on an owner's coverage row" }
+            Column { key: "ic", label: "Paid", kind: .Figure, unit: "IC Per Day", decimals: 5, meaning: "Total daily industrial capacity the importer gives up for the pair's deals: each deal's assigned civilian factories times the importer's civilian factory output at the hour, NProduction BASE_FACTORY_SPEED blended toward POWERED_FACTORY_SPEED by its recorded power share and power impact modifier; zero on an owner's coverage row" }
+            Column { key: "part:", label: "Resource", kind: .Figure, unit: "Units Per Day", decimals: 5, is_family: true, meaning: "Daily units delivered of one resource (recorded in hundred-thousandths), labelled from the recording's own content and painted by its recorded resource id" }
+            Column { key: "ic:", label: "Resource", kind: .Figure, unit: "IC Per Day", decimals: 5, is_family: true, meaning: "Daily industrial capacity the importer gives up for one resource, priced as the pair total is, labelled and painted as its delivered column" }
+        ]
+    }
+}
+fn trade_totals_descriptor() -> Descriptor {
+    Descriptor {
+        name: "economy.trade-totals", version: 3, choices: "", title: "Trade paid in IC over time", needs_content: true
+        key: "from>to for every directed trade pair the branch has held: the exporter's and the importer's canonical slots"
+        missing: "The sums run from the branch's first hour, across loads; an hour economy.trade refuses, a gap or hours missed at a load count nothing and leave every later total at least what was counted, naming why; a missing payment rate affects its resource and the pair total; a pair that stops trading keeps its total"
+        columns: [
+            Column { key: "from", label: "Exporter", kind: .Figure, meaning: "The exporting country's canonical holder slot" }
+            Column { key: "to", label: "Importer", kind: .Figure, meaning: "The importing country's canonical holder slot" }
+            Column { key: "since", label: "Since", kind: .Figure, meaning: "The hour the pair's paid IC per day last changed; the totals below are counted up to it" }
+            Column { key: "ic", label: "Paid", kind: .Figure, unit: "IC Per Day", decimals: 5, meaning: "The pair's paid IC per day since that hour, as economy.trade gives it, not recorded where economy.trade's was not" }
+            Column { key: "ic:", label: "Resource", kind: .Figure, unit: "IC Per Day", decimals: 5, is_family: true, meaning: "One resource's paid IC per day since that hour" }
+            Column { key: "banked:ic", label: "Paid", kind: .Figure, unit: "IC", meaning: "IC the importer paid for the pair from the branch's first hour up to the since hour, across loads, in twenty-fourths of hundred-thousandths of an IC (each hour adds its daily rate); at least, naming why, after a gap, a load that missed hours or an hour whose rate was not recorded" }
+            Column { key: "banked:ic:", label: "Resource", kind: .Figure, unit: "IC", is_family: true, meaning: "One resource's IC paid up to the since hour, counted as the pair total is" }
+        ]
+    }
+}
+fn licences_descriptor() -> Descriptor {
+    Descriptor {
+        name: "economy.licences", version: 1, choices: "", title: "Production licences between countries", needs_content: true
+        key: "from>to>design: the licensing country's canonical slot, the licensee's and the licensed design's variant handle, one row for each design licensed between a pair at the hour; ?>to>design for licensed production the licensee runs on a design no single licence it holds names"
+        missing: "The hour is refused, naming why, while who holds each tag, CountryLinks or ProductionLicenseRecords is not complete; a licence naming a country with no identity is left out and counted in the population refusal; a country licensing itself is left out. Licensed production reads not recorded, naming why, while ProductionLines or ProductionLineModifiers is not complete, and at least what was read where a line's licensing was not recorded; licence payments in IC read not recorded, naming why, where the licensee's civilian factory output is not known"
+        columns: [
+            Column { key: "from", label: "Licensed From", kind: .Figure, meaning: "The licensing country's canonical slot through CountryLinks, matching the #slot suffix in world.countries; empty on a row of licensed production tied to no single licence" }
+            Column { key: "to", label: "Licensed To", kind: .Figure, meaning: "The licensee's canonical slot through CountryLinks, matching the #slot suffix in world.countries" }
+            Column { key: "design", label: "Design", kind: .Text, meaning: "The licensed design (the licence's PARENT variant) named as the game names it at the hour, or the line's design on a row tied to no single licence" }
+            Column { key: "art", label: "Art", kind: .Art, meaning: "The licensed design's picture, as the design catalogue gives it" }
+            Column { key: "licences", label: "Licences", kind: .Figure, unit: "Licences", meaning: "Production licences the licensee holds from the licensing country for this design" }
+            Column { key: "required", label: "Owed", kind: .Figure, unit: "Civilian Factories", meaning: "Civilian factories the licensee owes for these licences (CEquipmentProductionLicense REQUIRED_CIC)" }
+            Column { key: "paid", label: "Licence Payments", kind: .Figure, unit: "Civilian Factories", meaning: "Civilian factories the licensee pays for these licences at the hour (LENDED_CIC: CLicensedProductionConsumer assigns each owned licence the lesser of what it owes and the factories left)" }
+            Column { key: "paid-ic", label: "Licence Payments", kind: .Figure, unit: "IC Per Day", decimals: 5, meaning: "Industrial capacity the paid factories give up each day: the paid factories times the licensee's civilian factory output at the hour, priced as economy.trade prices an importer's factories" }
+            Column { key: "production", label: "Licensed Production", kind: .Figure, unit: "IC Per Day", decimals: 5, meaning: "Industrial capacity per day the licensee's licensed production lines spend on the design (ProductionLines speed_raw in hundred-thousandths), each licensed line (ProductionLineModifiers.licensed) tied to the one licence the licensee holds whose PARENT or EQUIPMENT names the line's variant" }
+            Column { key: "unlinked", label: "Not Linked", kind: .Text, meaning: "On a row of licensed production tied to no single licence, why: no licence the licensee holds names the line's design, or several do; empty otherwise" }
+        ]
+    }
+}
+fn licence_totals_descriptor() -> Descriptor {
+    Descriptor {
+        name: "economy.licence-totals", version: 2, choices: "", title: "Licensed production and licence payments in IC over time", needs_content: true
+        key: "from>to>design for every design the branch has licensed between a pair, as economy.licences keys it, and ?>to>design for licensed production tied to no single licence"
+        missing: "The sums run from the branch's first hour, across loads; an hour economy.licences refuses, a gap or hours missed at a load count nothing and leave every later total at least what was counted, naming why; a licence that ends keeps its total"
+        columns: [
+            Column { key: "from", label: "Licensed From", kind: .Figure, meaning: "The licensing country's canonical slot; empty for licensed production tied to no single licence" }
+            Column { key: "to", label: "Licensed To", kind: .Figure, meaning: "The licensee's canonical slot" }
+            Column { key: "design", label: "Design", kind: .Text, meaning: "The licensed design, named from its kept design key" }
+            Column { key: "art", label: "Art", kind: .Art, meaning: "The licensed design's picture, from its kept design key" }
+            Column { key: "unlinked", label: "Not Linked", kind: .Text, meaning: "On a row of licensed production tied to no single licence, why, as economy.licences last gave it; empty otherwise" }
+            Column { key: "since", label: "Since", kind: .Figure, meaning: "The hour the row's rates last changed; the totals below are counted up to it" }
+            Column { key: "paid-ic", label: "Licence Payments", kind: .Figure, unit: "IC Per Day", decimals: 5, meaning: "Licence payments in IC per day since that hour, as economy.licences gives them" }
+            Column { key: "production", label: "Licensed Production", kind: .Figure, unit: "IC Per Day", decimals: 5, meaning: "Licensed production in IC per day since that hour, as economy.licences gives it" }
+            Column { key: "banked:paid-ic", label: "Licence Payments", kind: .Figure, unit: "IC", meaning: "Licence payments in IC up to the since hour, counted as licensed production is" }
+            Column { key: "banked:production", label: "Licensed Production", kind: .Figure, unit: "IC", meaning: "Licensed production in IC from the branch's first hour up to the since hour, across loads, in twenty-fourths of hundred-thousandths of an IC; at least, naming why, after a gap, a load that missed hours or an hour whose rate was not recorded" }
+        ]
+    }
+}
+priv const ICON_MEANING: str = "The design's icon as the game picks it at the hour: the recorded icon, else the equipment's fallback sprites and graphics pools over the creator's recorded ruling party, culture, faction and capital continent; a named placeholder when no picture matches or a fact is not recorded"
+fn market_inventory_descriptor() -> Descriptor {
+    Descriptor {
+        name: "economy.market-inventory", version: 1, choices: "", title: "Market inventory", needs_content: true
+        key: "The seller's recorded country id and the listed design's id (country:variant), with #n after a design listed a further n times by one seller; one row for every item a country lists on the international market at the hour"
+        missing: "The hour is refused, naming why, while who holds each tag or CountryMarket is not complete; a seller without a country keeps its recorded id with the reason; a seller whose inventory does not read is left out and counted in the population refusal; a design or price level the recording does not hold is not recorded with its reason"
+        columns: with_country([
+            Column { key: "equipment", label: "Equipment", kind: .Text, meaning: "The listed design's name, from the recording's own design definitions and localisation; not recorded with the reason when the recording does not name it" }
+            Column { key: "equipment-art", label: "Equipment Icon", kind: .Art, meaning: "The listed design's icon as the game picks it at the hour: the recorded icon, else the equipment's fallback sprites and graphics pools over the creator's recorded ruling party, culture, faction and capital continent; a named placeholder when no picture matches or a fact is not recorded" }
+            Column { key: "amount", label: "On Market", kind: .Figure, decimals: 5, meaning: "Units listed on the market (recorded in hundred-thousandths)" }
+            Column { key: "level", label: "Price", kind: .Text, meaning: "The seller's price level for this design: Low, Normal or High; Normal when the seller lists no level for it, as the game prices it; not recorded for a level this app does not know" }
+        ])
+    }
+}
+fn market_contracts_descriptor() -> Descriptor {
+    Descriptor {
+        name: "economy.market-contracts", version: 1, choices: "", title: "Market contracts", needs_content: true
+        key: "The contract's recorded terms key (seller id, handle and kind packed as one number); one row for every contract on the international market at the hour, and where its terms list several designs one row for each, keyed <terms key>/<variant>"
+        missing: "The hour is refused, naming why, while who holds each tag or MarketContractTerms is not complete; while PurchaseContracts is not complete, or holds no purchase between the contract's own seller and buyer, the purchase figures are not recorded with the reason; the buyer and seller without a country keep their recorded ids with the reason; terms that do not read are left out and counted in the population refusal"
+        columns: with_country([
+            Column { key: "buyer", label: "Buyer", kind: .Text, meaning: "The buying country at the hour; its recorded id with the reason when it has no country" }
+            Column { key: "buyer-art", label: "Buyer Flag", kind: .Art, meaning: "The buyer's recorded flag chain at the hour" }
+            Column { key: "equipment", label: "Equipment", kind: .Text, meaning: "The design sold, from the recording's own design definitions and localisation; one row for each design when the terms list several" }
+            Column { key: "equipment-art", label: "Equipment Icon", kind: .Art, meaning: ICON_MEANING }
+            Column { key: "price", label: "Price", kind: .Figure, unit: "CIC", decimals: 5, meaning: "The agreed price for the design in civilian industry (recorded in hundred-thousandths); not recorded when the terms hold none for it" }
+            Column { key: "convoys", label: "Convoys Used", kind: .Figure, meaning: "Convoys assigned to the contract's purchase" }
+            Column { key: "convoys-needed", label: "Convoys Needed", kind: .Figure, meaning: "Convoys the contract's purchase needs" }
+            Column { key: "collected", label: "Collected", kind: .Figure, unit: "CIC", decimals: 5, meaning: "Payment collected by the purchase in civilian industry (recorded in hundred-thousandths)" }
+            Column { key: "deliveries", label: "Deliveries", kind: .Figure, meaning: "Deliveries the purchase has completed" }
+        ])
+    }
+}
+fn market_requests_descriptor() -> Descriptor {
+    Descriptor {
+        name: "economy.market-requests", version: 1, choices: "", title: "Market requests", needs_content: true
+        key: "The request's recorded terms key (seller id, handle and kind packed as one number); one row for every open request on the international market at the hour, and where its terms list several designs one row for each, keyed <terms key>/<variant>"
+        missing: "The hour is refused, naming why, while who holds each tag or MarketContractTerms is not complete; the buyer and seller without a country keep their recorded ids with the reason; terms that do not read are left out and counted in the population refusal; a design or price level the recording does not hold is not recorded with its reason"
+        columns: with_country([
+            Column { key: "seller", label: "Seller", kind: .Text, meaning: "The country asked to sell, at the hour; its recorded id with the reason when it has no country" }
+            Column { key: "seller-art", label: "Seller Flag", kind: .Art, meaning: "The seller's recorded flag chain at the hour" }
+            Column { key: "equipment", label: "Wants", kind: .Text, meaning: "The wanted design's name, from the recording's own design definitions and localisation; one row for each design when the terms list several" }
+            Column { key: "equipment-art", label: "Equipment Icon", kind: .Art, meaning: "The wanted design's icon as the game picks it at the hour: the recorded icon, else the equipment's fallback sprites and graphics pools over the creator's recorded ruling party, culture, faction and capital continent; a named placeholder when no picture matches or a fact is not recorded" }
+            Column { key: "amount", label: "Amount", kind: .Figure, decimals: 5, meaning: "Units of the design wanted (recorded in hundred-thousandths); not applicable when the terms list no design" }
+            Column { key: "level", label: "Price Offered", kind: .Text, meaning: "The price level offered for the design: Low, Normal or High; Normal when the terms list no level for it, as the game prices it; not recorded for a level this app does not know" }
+        ])
+    }
+}
+fn lend_lease_descriptor() -> Descriptor {
+    Descriptor {
+        name: "economy.lend-lease", version: 5, choices: "", title: "Lend-lease agreements", needs_content: true
+        key: "The agreement's recorded key (giver id and handle packed as one number) and what it sends: key:variant for a design, key:fuel for fuel, key:terms for an agreement that lists neither; one row for every design and fuel of every lend-lease agreement at the hour"
+        missing: "The hour is refused, naming why, while who holds each tag or LendLeaseAgreements is not complete; a giver or receiver without a country keeps its recorded id with the reason; an agreement that does not read is left out and counted in the population refusal; fuel sent or lost that is not recorded is not recorded with the reason"
+        columns: with_country([
+            Column { key: "receiver", label: "Receiver", kind: .Text, meaning: "The receiving country at the hour; its recorded id with the reason when it has no country" }
+            Column { key: "receiver-art", label: "Receiver Flag", kind: .Art, meaning: "The receiver's recorded flag chain at the hour" }
+            Column { key: "equipment", label: "Equipment", kind: .Text, meaning: "The design sent, from the recording's own design definitions and localisation, or Fuel" }
+            Column { key: "equipment-art", label: "Equipment Icon", kind: .Art, meaning: "The game's fuel sprite or the design's recorded icon. The game picks fallback sprites and graphics pools using the creator's recorded ruling party, culture, faction and capital continent. A named placeholder identifies missing art or facts" }
+            Column { key: "monthly", label: "Per Month", kind: .Figure, decimals: 5, meaning: "Units sent a month (recorded in hundred-thousandths). Other active terms name the production share, one-time delivery or daily fuel rate. Past deliveries can have no active terms" }
+            Column { key: "delivered", label: "Delivered", kind: .Figure, decimals: 15, meaning: "Units delivered so far (recorded in hundred-thousandths; fuel in 32,768ths)" }
+            Column { key: "lost", label: "Lost On The Way", kind: .Figure, decimals: 15, meaning: "Units lost on the way (recorded in hundred-thousandths; fuel in 32,768ths)" }
+            Column { key: "last", label: "Last", kind: .Figure, meaning: "The game hour of the agreement's last delivery; not recorded when deliveries were made but the date was not, not applicable before any delivery" }
+            Column { key: "since", label: "Since", kind: .Figure, meaning: "The game hour the agreement became active" }
+            Column { key: "once", label: "Agreed", kind: .Figure, decimals: 5, meaning: "Equipment units in the current one-time delivery terms (recorded in hundred-thousandths). Empty for other schedules" }
+        ])
+    }
+}
+fn lend_lease_balance_descriptor() -> Descriptor {
+    Descriptor {
+        name: "economy.lend-lease-balance", version: 2, choices: "", title: "Lend-lease received and sent by country"
+        key: "The holder's tag and recorded slot (TAG#slot); one row for every held slot at the hour"
+        missing: "The hour is refused, naming why, while who holds each tag, CountryLinks or WarLendLeaseHistories is not complete; a held country without a history is a recorded zero, as the totals are the sums of the war histories; a history naming a country with no identity, or a slot no tag holds, is left out and counted"
+        columns: with_country([
+            Column { key: "industry-received", label: "Industry Received", kind: .Figure, decimals: 5, meaning: "Industry the country has received as lend-lease, summed over its war lend-lease histories (recorded in hundred-thousandths)" }
+            Column { key: "industry-sent", label: "Industry Sent", kind: .Figure, decimals: 5, meaning: "Industry the country has sent as lend-lease, summed over its war lend-lease histories (recorded in hundred-thousandths)" }
+            Column { key: "fuel-received", label: "Fuel Received", kind: .Figure, decimals: 5, meaning: "Fuel the country has received as lend-lease, summed over its war lend-lease histories (recorded in hundred-thousandths)" }
+            Column { key: "fuel-sent", label: "Fuel Sent", kind: .Figure, decimals: 5, meaning: "Fuel the country has sent as lend-lease, summed over its war lend-lease histories (recorded in hundred-thousandths)" }
+        ])
+    }
+}
+fn market_ledger_descriptor() -> Descriptor {
+    Descriptor {
+        name: "economy.market-ledger", version: 10, choices: "", shape: .Log, title: "Market ledger", needs_content: true
+        key: "One occurrence for every market contract or request the recording saw, from its first event or the first hour it read the contract's terms, whichever came first, and amended across a load too by the game's contract or request id, which the save keeps; its child rows are the contract's dated events, and a Terms row for each design its terms list, born with the terms"
+        missing: "An hour whose market events are not complete, or that no session recorded, is dark: the log places it as a gap, and inside a session every open contract's status becomes not recorded until its next event, and its delivered and paid figures become lower bounds naming the hours; events that do not record their own hour, or whether a removal ended a request or a contract, are left out; a contract or request open when a session joins the one before it goes on in its own occurrence when the joining session's first complete read of the contract terms holds the same id, its delivered and paid figures becoming lower bounds when the load's own hour was not read, and its status becomes not recorded, naming the load, when that read does not hold it; a contract open across hours no session recorded keeps the figures and status it last had, beside the placed gap, and the next session begins it again from its terms at its first hour as started before it was read; a request or contract that began and ended between two reads takes its terms from the copy the recorder made as it ended, and holds none in a recording made before that copy was made"
+        columns: [
+            Column { key: "date", label: "Date", kind: .Figure, meaning: "The game hour the request was posted or the contract accepted; when neither was seen, the hour its terms were first read or of its first recorded event, whichever came first. On a child row, the hour the event happened" }
+            Column { key: "equipment", label: "Equipment", kind: .Text, meaning: "The first design the contract's terms list, else the first design delivered, from the recording's own design definitions and localisation, followed by +N when the terms and deliveries name N other designs; on a child row the event's design or what the event was" }
+            Column { key: "equipment-art", label: "Equipment Icon", kind: .Art, meaning: ICON_MEANING }
+            Column { key: "seller", label: "Seller", kind: .Figure, meaning: "The seller's holder slot when the contract began; not recorded with the reason when the recording names no country" }
+            Column { key: "buyer", label: "Buyer", kind: .Figure, meaning: "The buyer's holder slot, from its terms or the first event naming one; not applicable while a request has no buyer" }
+            Column { key: "delivered", label: "Delivered", kind: .Figure, decimals: 5, meaning: "Units delivered by the hour: each design's latest certified cumulative total plus the deliveries witnessed after it; a lower bound with the reason while a delivery was refused or events were not recorded; on a child row the delivery's own amount" }
+            Column { key: "contracted", label: "Contracted", kind: .Figure, decimals: 5, meaning: "Units the terms contract, read at the contract's first event or the first hour its terms were read, else copied from its terms when it ended; not recorded when the terms were not" }
+            Column { key: "paid", label: "Paid", kind: .Figure, unit: "CIC", decimals: 5, meaning: "Civilian industry paid by the hour, summed from witnessed payments; a lower bound with the reason when a payment's amount or events were not recorded; on a child row the payment's own amount" }
+            Column { key: "status", label: "Status", kind: .Text, meaning: "Request posted, contract started, contract ended or request ended, by the latest event; not recorded with the reason while events were not recorded since the last one" }
+            Column { key: "events", label: "Events", kind: .Figure, meaning: "The contract's events recorded by the hour, each a child row" }
+            Column { key: "country", label: "country", kind: .Figure, is_indexed: true, meaning: "Every country party to the contract, by holder slot, from the hour each is known: the column a view filters on" }
+            Column { key: "contract-id", label: "Contract ID", kind: .Figure, meaning: "The id the game gives the contract or request, which its save keeps; empty when no event named one" }
+            Column { key: "price", label: "Price", kind: .Figure, unit: "CIC", decimals: 5, meaning: "On a Terms child row, the price the terms agree for that design in civilian industry (recorded in hundred-thousandths); not recorded when the terms hold none for it; empty on every other row" }
+            Column { key: "design", label: "Design", kind: .Figure, meaning: "On a Terms or delivery child row, the recorded id of the design it names; empty on every other row" }
+            Column { key: "design-delivered", label: "Design Delivered", kind: .Figure, decimals: 5, meaning: "On a delivery child row, the units of its design delivered by then, counted as the contract's Delivered counts them: the design's latest certified cumulative total plus the deliveries witnessed after it, a lower bound with the reason while one was refused or events were not recorded; empty on every other row" }
+        ]
+    }
+}

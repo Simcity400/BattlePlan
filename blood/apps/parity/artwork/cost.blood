@@ -1,0 +1,99 @@
+/// What pages of pictures take, and what happens to them when somebody stops the loading or the card comes and goes.
+namespace parity_artwork
+
+priv fn milliseconds(ns: u64) -> str { game.text.fixed(ns.to_f64() / 1_000_000.0, 3) }
+
+/// The pages of the file stand between lines of `--`. Each is loaded once, and once more, by one `Pictures`. The numbers: milliseconds that went by
+/// and that all processors worked, and how much memory the process has and had at most.
+fn cost(files: campaign.content.Files, mut known: campaign.content.Content, asked: Asked, opened: u64, worked: u64, stop: content.layers.Stop) needs { All } fails { Broken } {
+    let pages: Vec<Vec<campaign.art.Want>> = []
+    for text in read_text(asked.input)?.split("--\n") { pages.push(wants_of(text)?) }
+    let card = opened_card()?
+    let store = shade.Store.open(asked.library, .Some("${asked.work}/shaders-blood"))
+    let artwork = shade.Artwork.open(.Some(card.again()))
+    let pictures = campaign.art.Pictures.new()
+    let out = std.bytes.Bytes.new()
+    out.push_str("open\t${milliseconds(opened)}\t${milliseconds(worked)}\n")
+    for at in 0..pages.len() {
+        for turn in ["first", "again"] {
+            let (from, cpu) = (std.sys.Clock.now(), sys.process.process_ns())
+            let loaded = pictures.load(files, mut known, store, artwork, pages[at], stop)
+            let (passed, spent) = (std.sys.Clock.now() - from, sys.process.process_ns() - cpu)
+            let memory = sys.process.memory()
+            let good: u64 = 0
+            for own in loaded { if own.image is .Ok(_) { good += 1 } else if own.image is .Err(missing) { std.sys.Stdio.eprintln("${own.want.handle}: ${missing.reason}") } }
+            out.push_str("page $at $turn\t${milliseconds(passed)}\t${milliseconds(spent)}\t$good of ${loaded.len()}\tprivate ${memory.private} peak ${memory.peak_private} working ${memory.working_set}\n")
+        }
+    }
+    pictures.rest(store, artwork)
+    artwork.close()
+    shade.Store.close(move store)
+    wgpu.Card.close(move card)
+    write(asked.out, std.bytes.Bytes.into_vec(move out))?
+}
+
+priv fn same(a: Vec<campaign.art.Loaded>, b: Vec<campaign.art.Loaded>) -> bool {
+    if a.len() != b.len() { return false }
+    for at in 0..a.len() { if a[at].want != b[at].want || a[at].image != b[at].image { return false } }
+    true
+}
+priv fn passing(loaded: Vec<campaign.art.Loaded>) -> u64 {
+    let count: u64 = 0
+    for own in loaded { if own.image is .Err(missing) && missing.retry { count += 1 } }
+    count
+}
+priv fn note(what: str, right: bool) -> bool needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("${if right { "PASS" } else { "FAIL" }} held: $what")
+    right
+}
+
+priv fn two_cards() -> (wgpu.Card, wgpu.Card) needs { All } fails { Broken } {
+    let card = opened_card()?
+    let second = try opened_card()
+    match move second {
+        .Ok(other) => (move card, move other)
+        .Err(why) => {
+            wgpu.Card.close(move card)
+            fail broken(why.why)
+        }
+    }
+}
+
+/// The pictures of ASKS, all of which need a shader and can be drawn: without a card, with one, after a stop, on a lost card, and on another one.
+fn held(files: campaign.content.Files, mut known: campaign.content.Content, asked: Asked) -> bool needs { All } fails { Broken } {
+    let wants = wants_of(read_text(asked.input)?)?
+    let (card, other) = two_cards()?
+    let stop = content.layers.Stop.new()
+    let store = shade.Store.open(asked.library, .Some("${asked.work}/shaders-blood"))
+    let artwork = shade.Artwork.open(.None)
+    let pictures = campaign.art.Pictures.new()
+    let good = true
+    let without = pictures.load(files, mut known, store, artwork, wants, stop)
+    good = note("without a card every picture may come in a moment, ${passing(without)} of ${wants.len()}", passing(without) == wants.len() && wants.len() > 0) && good
+    artwork.take_card(.Some(card.again()))
+    let first = pictures.load(files, mut known, store, artwork, wants, stop)
+    let drawn: u64 = 0
+    for own in first { if own.image is .Ok(_) { drawn += 1 } }
+    good = note("with the card each of them is drawn, $drawn of ${wants.len()}", drawn == wants.len()) && good
+    pictures.rest(store, artwork)
+    let ended = content.layers.Stop.new()
+    ended.request()
+    let stopped = pictures.load(files, mut known, store, artwork, wants, ended)
+    good = note("a stop refuses them for a moment and keeps nothing, ${passing(stopped)} of ${wants.len()}", passing(stopped) == wants.len()) && good
+    let again = pictures.load(files, mut known, store, artwork, wants, stop)
+    good = note("after a stop and a rest they are the same pictures", same(first, again)) && good
+    pictures.rest(store, artwork)
+    card.destroy()
+    let lost = pictures.load(files, mut known, store, artwork, wants, stop)
+    good = note("on a lost card they may come in a moment, ${passing(lost)} of ${wants.len()}", passing(lost) == wants.len()) && good
+    artwork.take_card(.None)
+    wgpu.Card.close(move card)
+    artwork.take_card(.Some(other.again()))
+    let after = pictures.load(files, mut known, store, artwork, wants, stop)
+    good = note("another card draws the same pictures", same(first, after)) && good
+    pictures.rest(store, artwork)
+    artwork.close()
+    shade.Store.close(move store)
+    wgpu.Card.close(move other)
+    good
+}

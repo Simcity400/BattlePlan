@@ -1,9 +1,6 @@
 /// The names of pictures, as pages keep them and the app finds the picture by. `short` is written where there is none.
 ///
 /// Making a name costs a text; none of these looks at a file. Rust: `dataset::art`.
-///
-/// This is F3's file (blood/charts-joined) without `equipment_type` and `asset_picture`, whose parts the joined branch does not hold yet. Take F3's in its
-/// place when both meet.
 namespace facts.shared
 
 /// Pictures that stand in for one that the game does not have.
@@ -46,6 +43,14 @@ pub fn equipment_path(path: str, short: str) -> value.Art { art("$EQUIPMENT_PATH
 pub fn equipment_unresolved(why: str, short: str) -> value.Art { art("$EQUIPMENT_UNRESOLVED$why", short) }
 /// A flag by all names under which the game looks for it, in its order: `flag-chain/1/GER_fascism;GER`.
 pub fn flag(candidates: [str], short: str) -> value.Art { art("$FLAG${std.text.join(candidates.to_vec(), ";")}", short) }
+/// The picture of a type of equipment, for a country's own where the game has one.
+pub fn equipment_type(archetype: str, tag: Option<str>, short: str) -> value.Art needs { facts.kit.Content } {
+    match facts.kit.Content.equipment_type_icon(archetype, tag) {
+        .Ok(.Some(name)) => equipment_sprite(name, short)
+        .Ok(.None) => equipment_unresolved(NO_TYPE_PICTURE, short)
+        .Err(why) => equipment_unresolved(why, short)
+    }
+}
 /// The picture of a division template. `custom`: the number of the picture that the player chose (`custom_icon`).
 pub fn template_picture(custom: u16, unit: Option<str>, short: str) -> value.Art { art("$TEMPLATE$custom/${unit ?? ""}", short) }
 /// The number of a chosen picture out of what the recording has, or nothing for none.
@@ -60,6 +65,12 @@ pub fn portrait(kind: u32, identity: str, short: str) -> value.Art { art("$PORTR
 pub fn resource_picture(token: str, ordinal: u32, short: str) -> value.Art { art("$RESOURCE$ordinal/$token", short) }
 /// A picture that stands in a line of text.
 pub fn text_icon(name: str, short: str) -> value.Art { art("$TEXT_ICON$name", short) }
+pub fn asset_picture(asset: facts.rules.IconAsset, short: str) -> value.Art {
+    match asset {
+        .Sprite(name) => sprite(name, short)
+        .Texture(path) => portrait(1, path, short)
+    }
+}
 /// The same picture with a badge under it, or faded, in thousandths.
 pub fn badge(picture: value.Art) -> value.Art { art("$BADGE${picture.handle}", picture.short) }
 pub fn faded(picture: value.Art, permille: u32) -> value.Art { art("$ALPHA$permille/${picture.handle}", picture.short) }
