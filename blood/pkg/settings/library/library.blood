@@ -255,12 +255,9 @@ pub fn find(query: str, open: [OpenEntry], shelf: Shelf, offered: Option<view Ve
     let shown: Vec<u64> = [i for i in 0..open.len() if !searching || is_match(needle, open[i].name, open[i].path)]
     let taken: Vec<u64> = []
     for own in open { if own.path is .Some(path) && shelf.place(path) is .Some(at) { taken.push(at) } }
-    let count = if offered is .Some(only) { only.len() } else { shelf.entries.len() }
-    let listed: Vec<u64> = Vec.with_capacity(if searching { 0 } else { count })
-    for i in 0..count {
-        let at = if offered is .Some(only) { only[i] } else { i }
-        if (!searching || shelf.sought[at].contains(needle)) && !taken.contains(at) { listed.push(at) }
-    }
+    let listed: Vec<u64> = if searching { shelf.holding_text(needle) } else if offered is .Some(only) { only.to_owned() } else { Vec.from_fn(shelf.entries.len(), { at => at }) }
+    if searching && offered is .Some(only) { listed.retain({ at => only.contains(at) }) }
+    for at in taken { if listed.find_index({ held => held == at }) is .Some(place) { let _ = try listed.remove(place) } }
     let sole: Option<Sole> = .None
     if searching && settled && shown.len() + listed.len() == 1 {
         sole = .Some(if shown.is_empty() { Sole { enter: .Open(shelf.entries[listed[0]].path.clone()), name: shelf.label(listed[0]).to_owned() } } else { Sole { enter: .Show(open[shown[0]].role), name: open[shown[0]].name.to_owned() } })

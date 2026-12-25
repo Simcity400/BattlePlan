@@ -134,6 +134,15 @@ impl std.Ord for Path {
             let order = compare_prefixes(one, own, other, against)
             if !(order is .Equal) { return order }
         }
+        // As far as the texts are the same their parts are too: on from the last separator there.
+        let same = std.bytes.common_prefix_len(one, other)
+        if left.body == right.body && same > left.body {
+            while same > left.body && !separates(one[same - 1], left.only_back) { same -= 1 }
+            if same > left.body {
+                left = Front { prefix: .None, opens: .None, body: same, only_back: left.only_back }
+                right = left
+            }
+        }
         loop {
             let part = next_part(one, mut left)
             let against = next_part(other, mut right)
@@ -221,9 +230,12 @@ pub fn Path.way_from(path: Path, root: Path) -> Option<view str> from { path } {
         let part = next_part(folder, mut own)?
         if part.rank != against.rank || (part.rank is .Name && !(compare_spans(folder, part.span, above, against.span) is .Equal)) { return .None }
     }
+    let whole = front_of(folder)
     let first = next_part(folder, mut own)?
-    let last = last_part(folder, front_of(folder), mut end)?
-    .Some(path.text[first.span.from..last.span.to])
+    // Behind `\\?\C:` the way begins with its separator.
+    let from_ = if first.rank is .Root { whole.body - 1 } else { first.span.from }
+    let to = if last_part(folder, whole, mut end) is .Some(last) { last.span.to } else { whole.body }
+    .Some(path.text[from_..to])
 }
 priv fn name_at(bytes: [u8]) -> Option<Span> {
     let end = bytes.len()

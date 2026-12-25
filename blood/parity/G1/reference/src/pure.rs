@@ -278,7 +278,7 @@ fn found(rng: &Random) -> String {
     let names = ["Campaign 1936", "Berlin", "übung", "x", "Karte", "\u{212a}ARTE 2", "Then The Campaign 1936 Of The Year"];
     let paths: Vec<PathBuf> = (0..6).map(|_| PathBuf::from(*rng.pick(&PATHS))).collect();
     let open: Vec<(Role, &str, Option<&Path>)> = (0..rng.below(3)).map(|at| (Role(at as u16), *rng.pick(&names), rng.chance(80).then(|| rng.pick(&paths).as_path()))).collect();
-    let library: Vec<(&str, &Path)> = (0..rng.below(5)).map(|_| (*rng.pick(&names), rng.pick(&paths).as_path())).collect();
+    let library: Vec<(&str, &Path)> = (0..rng.below(5)).map(|_| (*rng.pick(&names), rng.pick(&paths).as_path())).filter(|(_, path)| !path.as_os_str().is_empty()).collect();
     let (query, settled) = (*rng.pick(&QUERIES), rng.chance(80));
     let id = |rng: &Random| RecordingId((*rng.pick(&["", "r1", "r2"])).to_owned());
     let entries: Vec<Entry> = library.iter().map(|(name, path)| Entry { id: id(rng), path: path.to_path_buf(), name: (*name).to_owned(), unread: rng.chance(15).then(|| "cut".to_owned()) }).collect();

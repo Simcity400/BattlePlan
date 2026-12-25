@@ -12,12 +12,14 @@ pub struct Shelf {
     priv unread: Vec<Entry>
     /// Empty for whoever is called by his name.
     priv labels: Vec<str>
-    /// What a search looks into, in small letters: label, file and folder, a line each.
-    priv sought: Vec<str>
+    /// What a search looks into, one text for all entries, so that it is gone through in one go: label, file and folder in small letters, a line
+    /// each, and where the text of each entry ends. A zero stands between two of them.
+    priv sought: str
+    priv ends: Vec<u32>
     /// Places in `entries`, in the order of the paths.
     priv by_path: Vec<u32>
 }
-pub fn Shelf.empty() -> Shelf { Shelf { entries: [], unread: [], labels: [], sought: [], by_path: [] } }
+pub fn Shelf.empty() -> Shelf { Shelf { entries: [], unread: [], labels: [], sought: "", ends: [], by_path: [] } }
 /// Sorts, names and lowers all of it: 3 us for each recording, so never in a frame.
 pub fn Shelf.of(move entries: Vec<Entry>, folder: settings.paths.Path) -> Shelf {
     let keyed: Vec<(str, Entry)> = Vec.with_capacity(entries.len())
@@ -42,15 +44,16 @@ priv fn Shelf.name_all(mut shelf: Shelf, folder: settings.paths.Path) {
         let before = twins.get(name) ?? 0
         let _ = twins.insert(name.clone(), before + 1)
     }
-    let (labels, sought): (Vec<str>, Vec<str>) = ([], [])
+    let labels: Vec<str> = Vec.with_capacity(lowered.len())
     for at in 0..lowered.len() {
         let label: str = ""
         if (twins.get(lowered[at]) ?? 0) > 1 { label = with_folder(shelf.entries[at], folder) }
-        sought.push(line_of(if label.is_empty() { shelf.entries[at].name } else { label }, shelf.entries[at].path))
+        shelf.sought.push(line_of(if label.is_empty() { shelf.entries[at].name } else { label }, shelf.entries[at].path))
+        shelf.ends.push(shelf.sought.len().to_u32())
+        shelf.sought.push("\0")
         labels.push(label)
     }
     shelf.labels = move labels
-    shelf.sought = move sought
 }
 priv fn line_of(label: str, path: settings.paths.Path) -> str {
     let (file, above) = path.names()
@@ -85,6 +88,24 @@ pub fn Shelf.place(shelf: Shelf, path: settings.paths.Path) -> Option<u64> {
 pub fn Shelf.holding(shelf: Shelf, path: settings.paths.Path) -> Option<view Entry> from { shelf } { if shelf.place(path) is .Some(at) { .Some(shelf.entries[at]) } else { .None } }
 /// Whether it is known of which campaign this file is. One that is being written needn't be looked at again then.
 pub fn Shelf.knows(shelf: Shelf, path: settings.paths.Path) -> bool { shelf.holding(path) is .Some(entry) && !entry.id.text.is_empty() }
+/// The places of all entries that hold this text, which is in small letters and not empty.
+fn Shelf.holding_text(shelf: Shelf, needle: str) -> Vec<u64> {
+    let all: [u8] = shelf.sought
+    let wanted: [u8] = needle
+    let places: Vec<u64> = []
+    let (at, from) = (0u64, 0u64)
+    while at < shelf.ends.len() {
+        let hit = std.bytes.find(all, from, all.len(), wanted)
+        if hit == all.len() { break }
+        while shelf.ends[at].to_u64() <= hit { at += 1 }
+        let end = shelf.ends[at].to_u64()
+        if hit + wanted.len() > end { from = hit + 1; continue }
+        places.push(at)
+        at += 1
+        from = end + 1
+    }
+    places
+}
 /// The places of the pinned recordings, in the order of the list.
 pub fn Shelf.pinned(shelf: Shelf, notes: settings.campaigns.CampaignNotes) -> Vec<u64> {
     let places: Vec<u64> = []

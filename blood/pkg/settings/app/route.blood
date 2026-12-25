@@ -432,11 +432,14 @@ priv fn App.remember(mut app: App, last: bool) -> Vec<AppEffect> {
         if slot.open_now() is .Some(open) {
             let header: Option<settings.campaigns.Pick> = if app.followed(role) is .Country(pick) { .Some(pick.to_owned()) } else { .None }
             let place: Option<settings.campaigns.Place> = if app.sample() is .Some(sample) { .Some(settings.campaigns.Place { hour: sample.hour(), header }) } else { .None }
-            edits.push(.Place(open.recording.id.clone(), place))
-            if last { edits.push(.Last(.Some(settings.campaigns.Last { path: open.recording.path.clone(), recording: open.recording.id.clone(), location: app.page() }))) }
+            if !app.notes.value().has_place(open.recording.id, place) { edits.push(.Place(open.recording.id.clone(), place)) }
+            let now = settings.campaigns.Last { path: open.recording.path.clone(), recording: open.recording.id.clone(), location: app.page() }
+            if last && !app.notes.value().is_last(now) { edits.push(.Last(.Some(now))) }
         }
     }
-    if is_empty && last { edits.push(.Last(.None)) }
+    if is_empty && last && app.notes.value().last.is_some() { edits.push(.Last(.None)) }
+    // Nothing is new, so a write that failed isn't tried again.
+    if edits.is_empty() { return [] }
     let effects: Vec<AppEffect> = []
     add(mut effects, try app.edit_notes(edits))
     effects
