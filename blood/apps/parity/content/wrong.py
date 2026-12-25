@@ -23,6 +23,19 @@ WRONG = {
     "k": ("descriptors come from the topmost layer first", f"{L}/reading.blood", "    while by_layer.len() > 0 {\n        let own = std.Vec.pop(mut by_layer) ?? []\n        for path in move own { out.push(path) }\n    }\n", "    for own in by_layer { for path in own { out.push(path.clone()) } }\n", L),
     "l": ("a folder is believed about a file that somebody is writing", f"{L}/inventory.blood", "    if told is .Some(state) && !doubted.contains(book_name(path)) { return stamp_in(state) }\n", "    if told is .Some(state) { return stamp_in(state) }\n", L),
     "n": ("a layer that is gone keeps its file", f"{L}/pieces.blood", "    if untidy != \"\" { tidy(untidy) }\n", "", L),
+    "A": ("a part that a recording's own file gave is written", f"{L}/pieces.blood", "    one.leaves.retain { leaf => leaf.rests.all({ row => may(row) }) }\n", "", L),
+    "B": ("a recording pushes out the parts that the installed game has kept", f"{L}/leaves.blood", "    if is_carried { if shelf.bytes.len() > FIRST_LEAF", "    if false { if shelf.bytes.len() > FIRST_LEAF", L),
+    "C": ("a piece behind a piece forgets what the first one lost", f"{L}/pieces.blood", "    if beside is .None { return value }\n", "", L),
+    "D": ("the installed words are looked for by the first reader", f"{L}/pieces.blood", "    if folder != \"\" { mount.find_installed_words() }\n", "", L),
+    "E": ("one chunk stays unpacked whoever reads", f"{L}/pack.blood", "kept.room = std.num.min(kept.room * 2, CHUNKS_IN_LOAD) }", "kept.room = CHUNKS_IN_REST }", L),
+    "G": ("shader stages with the size of a recording's own map are written", "pkg/shade/store.blood", "&& answer is .Ok(_) && !text.is_own {", "&& answer is .Ok(_) {", "pkg/shade"),
+    "H": ("the last file with a text counts", "pkg/content/texts/localisation.blood", "            if replaces { all.rows[at] =", "            if true { all.rows[at] =", "pkg/content/texts"),
+    "J": ("two stacks that are read side by side share one name for the words of their sprites", f"{G}/sprites.blood", '"dynamic words shown"', '"dynamic words"', I),
+    "K": ("of two readers in one opening the later one's parts alone are written", f"{L}/pieces.blood", "if own[0].leaves.is_empty() || other.path", "if true || other.path", L),
+    "M": ("a reader drops the parts that only another one asks for", f"{L}/leaves.blood", "        if shelf.is_shared {", "        if false {", L),
+    "S": ("the sort of the sprites copies every name that it looks at", f"{G}/resources.blood", "std.slice.cmp(name_in(files, a.file, a.at), name_in(files, b.file, b.at))", "std.slice.cmp(sprite_at(files, a.file, a.at).name, sprite_at(files, b.file, b.at).name)", G),
+    "T": ("an installation keeps parts beside what it has joined", f"{L}/leaves.blood", "    if layers.trail is .Some(_) && shelf.bytes.is_empty() && !layers.mount.carries_files() { return PartShelf { name: name.clone(), place: .None } }\n", "", L),
+    "I": ("the first sprite of a name counts", f"{G}/resources.blood", ".then(a.file.cmp(b.file)).then(a.at.cmp(b.at))", ".then(b.file.cmp(a.file)).then(b.at.cmp(a.at))", G),
 }
 if sys.argv[2:3] == ["together"]:
     # In one build and one run: each has to fail a test of its own.

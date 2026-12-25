@@ -353,3 +353,35 @@ test "the map shows the user's visual mods in windows and sprites, also at anoth
         }
     }
 }
+/// Reads the sprites of files by themselves, as a recording with files of its own does, for whom nothing is joined.
+priv fn sprites_alone(mount: content.layers.Mount, below: bool) -> u64 needs { content.Reading } fails { content.Failure } {
+    let layers = mount.layers()
+    content.gui.native.resources.Registry.load_with_objects(if below { layers.recorded_only() } else { layers.presentation() })?.files.len()
+}
+test "sprites of the shown files and of the recording's own are read side by side, and of unchanged files none is made anew" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-sprites")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let root = folder.path().replace("\\", "/")
+        put("$root/game/interface/icons.gfx", "spriteTypes = { spriteType = { name = GFX_own textureFile = own.dds } }")?
+        put("$root/game/common/synchronized_dynamic_tokens/words.txt", "made_word")?
+        put("$root/game/dlc/readme.txt", "")?
+        put("$root/user/settings.txt", "language=\"l_english\"\n")?
+        put("$root/user/dlc_load.json", "{\"disabled_dlcs\": [], \"enabled_mods\": []}")?
+        put("$root/user/mod/more.mod", "name=\"more\"\npath=\"$root/more\"\n")?
+        put("$root/more/interface/more.gfx", "spriteTypes = { spriteType = { name = GFX_more textureFile = more.dds } }")?
+        let options = content.layers.ResolveOptions { game_dir: "$root/game", user_dir: "$root/user", cache_dir: "" }
+        let never = content.layers.Stop.new()
+        for turn in 0u64..100 {
+            let (mount, _) = content.layers.gather(content.layers.GatherOptions { game_dir: "$root/game", user_dir: "$root/user", cache_dir: "", dlc_order: .None })?
+            defer { let _ = mount.close() }
+            mount.words = sample_words()
+            mount.words.identity = [7u8; 32]
+            mount.keep_in("$root/cache", "test")
+            let _ = content.layers.visual.apply(mut mount, options, [content.layers.visual.Choice { id: "mod/more.mod", name: "more" }], [], never)?
+            let read = std.tasks.par_map_dynamic([false, true], 1) { below => try sprites_alone(mount, below) }
+            assert read[0] is .Ok(2) && read[1] is .Ok(1)
+            assert mount.made().is_empty() == (turn > 0) && mount.keep_made().is_empty()
+        }
+    }
+}

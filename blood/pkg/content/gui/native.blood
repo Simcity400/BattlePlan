@@ -941,21 +941,6 @@ pub fn Context.read(mut context: Context, words: content.script.Vocabulary, byte
     context.unnamed = unnamed
     gui
 }
-/// Reads the files at once, as if none had an element without a name, and those again where that was wrong.
-pub fn Context.read_all(mut context: Context, words: content.script.Vocabulary, files: [Vec<u8>]) -> Vec<Gui> needs { std.tasks.Tasks } {
-    let first = std.tasks.par_map(files) { bytes => read_file(words, bytes, 0) }
-    let guis: Vec<Gui> = Vec.with_capacity(first.len())
-    let at: u64 = 0
-    for (gui, named) in move first {
-        if named != 0 && context.unnamed != 0 {
-            let (again, _) = read_file(words, files[at], context.unnamed)
-            guis.push(again)
-        } else { guis.push(gui) }
-        context.unnamed = context.unnamed.wrapping_add(named)
-        at += 1
-    }
-    guis
-}
 /// One file on its own, where no window knows how large the screen is.
 pub fn read(words: content.script.Vocabulary, bytes: [u8]) -> Gui { read_one(words, bytes, .None) }
 pub fn read_at(words: content.script.Vocabulary, bytes: [u8], viewport: [i32; 2]) -> Gui { read_one(words, bytes, .Some(viewport)) }
@@ -1013,16 +998,39 @@ pub fn read_layers_at(layers: content.layers.Layers, size: Option<[i32; 2]>) -> 
     finished(files, size)
 }
 priv fn read_into(layers: content.layers.Layers, mut files: Vec<(str, Gui)>, mut context: Context, paths: Vec<Vec<u8>>) needs { content.Reading } fails { content.Failure } {
-    let texts: Vec<Vec<u8>> = Vec.with_capacity(paths.len())
-    for read in move layers.read_paths(paths) { match read { .Ok(bytes) => texts.push(bytes), .Err(failure) => fail failure } }
+    // At once, as if none had an element without a name, and those again where that was wrong.
+    let shelf = layers.shelf("windows", "1", [])
+    let (read_held, read_left) = layers.taken<(Gui, i32)>(shelf, paths)
+    let read = std.tasks.par_map_dynamic(read_left, 1) { at => layers.part(shelf, paths[at], { stack => try read_from(stack, paths[at], 0) }) }
+    let first = layers.parts(shelf, read_held, read)?
     layers.check_stop()?
+    let again: Vec<(u64, i32)> = []
+    for at in 0..paths.len() {
+        let named = first[at].1
+        if named != 0 && context.unnamed != 0 {
+            again.push((at, context.unnamed))
+        }
+        context.unnamed = context.unnamed.wrapping_add(named)
+    }
+    let numbered = layers.shelf("numbered-windows", "1", [])
+    let numbered_names = [std.bytes.of_str("${one.1} ${std.text.from_utf8_lossy(paths[one.0])}") for one in again]
+    let (others_held, others_left) = layers.taken<(Gui, i32)>(numbered, numbered_names)
+    let others = std.tasks.par_map_dynamic(others_left, 1) { at => layers.part(numbered, numbered_names[at], { stack => try read_from(stack, paths[again[at].0], again[at].1) }) }
+    let from = files.len()
     let at: u64 = 0
-    for gui in move context.read_all(layers.grammar(), texts) {
+    for (gui, _) in move first {
         files.push((std.text.from_utf8_lossy(paths[at]), gui))
+        at += 1
+    }
+    at = 0
+    for (gui, _) in move layers.parts(numbered, others_held, others)? {
+        files[from + again[at].0].1 = gui
         at += 1
     }
     layers.check_stop()?
 }
+/// One file, whose elements without a name are counted from `unnamed` on; and how many there were.
+priv fn read_from(layers: content.layers.Layers, path: Vec<u8>, unnamed: i32) -> (Gui, i32) needs { content.Reading } fails { content.Failure } { read_file(layers.grammar(), layers.read(path)?, unnamed) }
 /// Only the files that may declare the window, or name it if none does. From an earlier opening if the files are the same.
 pub fn read_window_layers(layers: content.layers.Layers, window: str) -> Guis needs { content.Reading } fails { content.Failure } { layers.kept("window-${content.layers.file_word(window)}", "1 ${game.text.quoted(window)}", { stack => try read_window(stack, window) })? }
 priv fn read_window(layers: content.layers.Layers, window: str) -> Guis needs { content.Reading } fails { content.Failure } {

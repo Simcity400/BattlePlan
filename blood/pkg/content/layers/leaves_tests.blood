@@ -1,0 +1,369 @@
+/// Pieces of single files: a file that is another costs itself alone, and what is made of it goes nowhere.
+namespace content.layers
+
+/// Every idea with its file, read each by itself; and what had to be made, by its file's name.
+fn each_idea(mount: Mount) -> str needs { content.Reading } fails { content.Failure } {
+    let layers = mount.layers()
+    let after = layers.followed("two", { stack => try text_at(stack, "common/two.txt") })?
+    let paths = layers.listed("common/ideas/", ".txt")?
+    let shelf = layers.shelf("each", "1", ["two"])
+    let (held, left) = layers.taken<str>(shelf, paths)
+    let read = std.tasks.par_map_dynamic(left, 1) { place => layers.part(shelf, paths[place], { stack =>
+        let path: [u8] = paths[place]
+        stack.note_refused("noted ${std.text.from_utf8_lossy(path)}")
+        match (try text_at(stack, std.text.from_utf8_lossy(path))) { .Ok(text) => .Ok("$text$after"), .Err(failure) => .Err(failure) }
+    }) }
+    let out: str = ""
+    let at: u64 = 0
+    for text in move layers.parts(shelf, held, read)? {
+        let name = std.text.from_utf8_lossy(paths[at])
+        if !layers.notes.so_far().refused.contains("noted $name") { fail content.Failure.invalid("$name has lost its note") }
+        out.push("$name=$text;")
+        at += 1
+    }
+    out
+}
+fn read_and_kept(move mount: Mount, is_kept: bool, root: str) -> (str, Vec<str>) needs { content.Reading } fails { content.Failure } {
+    if is_kept { mount.keep_in("$root/cache/pieces", "1") }
+    let read = try each_idea(mount)
+    let made = [cut(one, 18, one.len()) for one in mount.made()]
+    let faults = mount.keep_made()
+    let _ = mount.close()
+    if faults.len() > 0 { fail content.Failure.invalid(std.text.join(faults, "; ")) }
+    (read?, made)
+}
+fn game_reads(root: str) -> (str, Vec<str>) needs { content.Reading } fails { content.Failure } {
+    let (mount, _) = gather(options_of(root))?
+    read_and_kept(mount, true, root)?
+}
+fn recording_reads(root: str, identity: Identity, bytes: Vec<u8>, is_kept: bool) -> (str, Vec<str>) needs { content.Reading } fails { content.Failure } { read_and_kept(mounted_again(root, identity, bytes)?, is_kept, root)? }
+
+test "a recording takes the parts of the files that it shares with the installed game, makes the others anew and writes none of these" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-parts")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let root = folder.path().replace("\\", "/")
+        installation(root)?
+        let (ideas, item) = ("$root/steamapps/common/Game/common/ideas", "$root/steamapps/workshop/content/394360/111/common/ideas/mod.txt")
+        put("$ideas/a.txt", "ideas = { secret = 1 }")?
+        put("$ideas/b.txt", "ideas = { b = 0 }")?
+        let (identity, bytes) = carried_in(root)?
+        let whole = recording_reads(root, identity, bytes, false)?.0
+        assert whole == "common/ideas/a.txt=ideas = { secret = 1 }two;common/ideas/b.txt=ideas = { b = 0 }two;common/ideas/mod.txt=ideas = { b = 1 }two;"
+        let nobody: Vec<str> = []
+        // A file of the same length, a longer one, one that was added, one that was taken away; and with the recording opened first or the game.
+        for (path, text, own) in [("$ideas/a.txt", "ideas = { openly = 1 }", "a.txt"), ("$ideas/a.txt", "ideas = { openly = 10 }", "a.txt"), ("$ideas/more.txt", "ideas = { }", ""), (item.clone(), "", "mod.txt")] {
+            for is_game_first in [true, false] {
+                std.sys.Fs.remove_tree("$root/cache")?
+                installation(root)?
+                put("$ideas/a.txt", "ideas = { secret = 1 }")?
+                if text == "" { std.sys.Fs.remove(path)? } else { put(path, text)? }
+                if is_game_first { let _ = game_reads(root)? }
+                for turn in 0u64..3 {
+                    let (read, made) = recording_reads(root, identity, bytes, true)?
+                    assert read == whole
+                    let wanted: Vec<str> = if turn == 0 && !is_game_first { ["a.txt", "b.txt", "mod.txt"] } else if own == "" { [] } else { [own.clone()] }
+                    assert made == wanted
+                    if own != "" { assert holding("$root/cache", if own == "a.txt" { "secret" } else { "ideas = { b = 1 }two" })?.0.is_empty() }
+                }
+                // The installed game makes what the recording could not, and takes the rest. Neither pushes the other's parts out.
+                let (now, made) = game_reads(root)?
+                assert now == game_reads(root)?.0 && now != whole && game_reads(root)?.1.is_empty()
+                if is_game_first { assert made.is_empty() } else { assert made == (if own == "a.txt" { ["a.txt"].to_vec() } else if own == "" { ["more.txt"].to_vec() } else { nobody }) }
+                let (between, again) = recording_reads(root, identity, bytes, true)?
+                assert between == whole && again.len() == (if own == "" { 0 } else { 1 })
+            }
+            if text != "" && path != "$ideas/a.txt" { std.sys.Fs.remove(path)? }
+        }
+    }
+}
+test "an updated game makes only the parts of the files that changed, and what is bent is made anew" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-parts-update")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let root = folder.path().replace("\\", "/")
+        installation(root)?
+        let game = "$root/steamapps/common/Game/common"
+        put("$game/ideas/b.txt", "ideas = { b = 0 }")?
+        assert game_reads(root)?.1 == ["a.txt", "b.txt", "mod.txt"] && game_reads(root)?.1.is_empty()
+        put("$game/ideas/b.txt", "ideas = { b = 9 }")?
+        let (changed, made) = game_reads(root)?
+        assert changed.contains("b.txt=ideas = { b = 9 }two;") && made == ["b.txt"]
+        put("$game/ideas/c.txt", "ideas = { c = 1 }")?
+        std.sys.Fs.remove("$game/ideas/a.txt")?
+        let (moved, fresh) = game_reads(root)?
+        assert moved == "common/ideas/b.txt=ideas = { b = 9 }two;common/ideas/c.txt=ideas = { c = 1 }two;common/ideas/mod.txt=ideas = { b = 1 }two;" && fresh == ["c.txt"] && game_reads(root)?.1.is_empty()
+        // What nobody asks for any more is gone.
+        assert holding("$root/cache/pieces", "{ a = 1 }")?.0.is_empty() && holding("$root/cache/pieces", "{ b = 0 }")?.0.is_empty()
+        // What all of them are made of besides.
+        put("$root/steamapps/common/Game/integrated_dlc/dlc002_two/common/two.txt", "too")?
+        let (other, all) = game_reads(root)?
+        assert other.contains("b.txt=ideas = { b = 9 }too;") && all == ["b.txt", "c.txt", "mod.txt"]
+        let files = std.sys.Fs.list("$root/cache/pieces")?
+        assert files.len() == 1
+        let path = "$root/cache/pieces/${files[0].name}"
+        let file = std.sys.Fs.read(path)?
+        for at in 0..file.len() {
+            if at % 7 != 0 { continue }
+            let bent = file.clone()
+            bent[at] = bent[at] ^ 16
+            std.sys.Fs.write(path, bent)?
+            assert game_reads(root)?.0 == other
+        }
+        // Bytes that say of themselves that they are whole, but lie elsewhere than they say, are none either.
+        let key: [u8; 32] = [0u8; 32]
+        for at in 0u64..32 { key[at] = file[8 + at] }
+        for at in content.kept.HEAD..std.num.min(file.len(), content.kept.HEAD + 200) {
+            let bent = file.clone()
+            bent[at] = 0xff
+            std.sys.Fs.write(path, content.kept.sealed(key, bent))?
+            let _ = game_reads(root)?
+            std.sys.Fs.write(path, file)?
+        }
+        assert game_reads(root)?.1.is_empty()
+    }
+}
+test "a recording that adds a part to the file leaves the installed game's others there" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-parts-beside")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let root = folder.path().replace("\\", "/")
+        installation(root)?
+        let ideas = "$root/steamapps/common/Game/common/ideas"
+        put("$ideas/a.txt", "ideas = { secret = 1 }")?
+        put("$ideas/c.txt", "ideas = { c = 1 }")?
+        let (identity, bytes) = carried_in(root)?
+        // The game was opened with another a.txt and without c.txt, which it has now as the recording has it.
+        put("$ideas/a.txt", "ideas = { openly = 10 }")?
+        std.sys.Fs.remove("$ideas/c.txt")?
+        assert game_reads(root)?.1 == ["a.txt", "mod.txt"]
+        put("$ideas/c.txt", "ideas = { c = 1 }")?
+        assert recording_reads(root, identity, bytes, true)?.1 == ["a.txt", "c.txt"]
+        assert game_reads(root)?.1.is_empty() && recording_reads(root, identity, bytes, true)?.1 == ["a.txt"]
+    }
+}
+/// Reads some files by themselves, as one of several readers whose parts lie in one file. The names of those that had to be made.
+fn shares(mount: Mount, names: [str]) needs { content.Reading } fails { content.Failure } {
+    let layers = mount.layers()
+    let paths = [std.bytes.of_str("common/ideas/$name") for name in names]
+    let shelf = layers.shelf("shared", "1", [])
+    shelf.is_shared = true
+    let (held, left) = layers.taken<str>(shelf, paths)
+    let made = std.tasks.par_map_dynamic(left, 1) { at => layers.part(shelf, paths[at], { stack => try text_at(stack, std.text.from_utf8_lossy(paths[at])) }) }
+    let _ = layers.parts(shelf, held, made)?
+}
+fn shared_in(root: str, readers: Vec<Vec<str>>) -> Vec<str> needs { content.Reading } fails { content.Failure } {
+    let (mount, _) = gather(options_of(root))?
+    mount.keep_in("$root/cache/pieces", "1")
+    let done: Result<(), content.Failure> = .Ok(())
+    for names in readers { if (try shares(mount, names)) is .Err(failure) { done = .Err(failure.clone()) } }
+    let made = [cut(one, 20, one.len()) for one in mount.made()]
+    let _ = mount.keep_made()
+    let _ = mount.close()
+    done?
+    made
+}
+test "of two readers in one opening whose parts lie in one file both have theirs written" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-parts-shared")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let root = folder.path().replace("\\", "/")
+        installation(root)?
+        let ideas = "$root/steamapps/common/Game/common/ideas"
+        put("$ideas/b.txt", "ideas = { b = 0 }")?
+        assert shared_in(root, [["a.txt", "b.txt"], ["b.txt", "mod.txt"]])? == ["a.txt", "b.txt", "b.txt", "mod.txt"]
+        assert shared_in(root, [["a.txt", "b.txt", "mod.txt"]])?.is_empty()
+    }
+}
+test "a reader that makes a part anew leaves those there that only another one asks for, unless their files are others" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-parts-unasked")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let root = folder.path().replace("\\", "/")
+        installation(root)?
+        let ideas = "$root/steamapps/common/Game/common/ideas"
+        put("$ideas/b.txt", "ideas = { b = 0 }")?
+        assert shared_in(root, [["a.txt", "b.txt", "mod.txt"]])? == ["a.txt", "b.txt", "mod.txt"]
+        put("$ideas/a.txt", "ideas = { a = 77 }")?
+        assert shared_in(root, [["a.txt", "b.txt"]])? == ["a.txt"]
+        assert shared_in(root, [["a.txt", "b.txt", "mod.txt"]])?.is_empty()
+        assert holding("$root/cache/pieces", "{ a = 1 }")?.0.is_empty() && holding("$root/cache/pieces", "{ a = 77 }")?.0.len() == 1
+    }
+}
+/// All ideas as one text, each from a part.
+fn from_parts(layers: Layers) -> str needs { content.Reading } fails { content.Failure } {
+    let paths = layers.listed("common/ideas/", ".txt")?
+    let shelf = layers.shelf("each", "1", [])
+    let (held, left) = layers.taken<str>(shelf, paths)
+    let made = std.tasks.par_map_dynamic(left, 1) { at => layers.part(shelf, paths[at], { stack => try text_at(stack, std.text.from_utf8_lossy(paths[at])) }) }
+    std.text.join(layers.parts(shelf, held, made)?, ";")
+}
+fn joined_game(root: str) -> (str, Vec<str>) needs { content.Reading } fails { content.Failure } {
+    let (mount, _) = gather(options_of(root))?
+    joined_ideas(move mount, root)?
+}
+/// The same as one piece; and what was made for it.
+fn joined_ideas(move mount: Mount, root: str) -> (str, Vec<str>) needs { content.Reading } fails { content.Failure } {
+    mount.keep_in("$root/cache/pieces", "1")
+    let read = try mount.layers().kept_joined("all", "1", { stack => try from_parts(stack) })
+    let made = mount.made()
+    let _ = mount.keep_made()
+    let _ = mount.close()
+    (read?, made)
+}
+test "an installation keeps what is joined whole, and parts beside it only once a recording has begun them" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-parts-joined")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let root = folder.path().replace("\\", "/")
+        installation(root)?
+        let ideas = "$root/steamapps/common/Game/common/ideas"
+        put("$ideas/a.txt", "ideas = { secret = 1 }")?
+        let (identity, bytes) = carried_in(root)?
+        let whole: str = "ideas = { secret = 1 };ideas = { b = 1 }"
+        assert joined_game(root)? == (whole.clone(), ["all"].to_vec()) && joined_game(root)? == (whole.clone(), [])
+        put("$ideas/a.txt", "ideas = { openly = 10 }")?
+        let now: str = "ideas = { openly = 10 };ideas = { b = 1 }"
+        assert joined_game(root)? == (now.clone(), ["all"].to_vec()) && std.sys.Fs.list("$root/cache/pieces")?.len() == 1
+        // The recording joins its own, and begins the parts with what the game has as well.
+        assert joined_ideas(mounted_again(root, identity, bytes)?, root)? == (whole.clone(), ["each common/ideas/a.txt", "each common/ideas/mod.txt"].to_vec())
+        assert joined_ideas(mounted_again(root, identity, bytes)?, root)? == (whole, ["each common/ideas/a.txt"].to_vec()) && holding("$root/cache", "secret")?.0.is_empty()
+        assert std.sys.Fs.list("$root/cache/pieces")?.len() == 2 && joined_game(root)? == (now, [])
+        put("$ideas/a.txt", "ideas = { openly = 11 }")?
+        assert joined_game(root)?.1 == ["each common/ideas/a.txt", "all"]
+        put("$ideas/a.txt", "ideas = { openly = 12 }")?
+        assert joined_game(root)?.1 == ["each common/ideas/a.txt", "all"]
+    }
+}
+test "what is made of something that was not wholly read is not kept, nor what is made of that" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-parts-chain")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let root = folder.path().replace("\\", "/")
+        installation(root)?
+        put("$root/steamapps/common/Game/common/ideas/a.txt", "ideas = { secret = 1 }")?
+        let (identity, bytes) = carried_in(root)?
+        put("$root/steamapps/common/Game/common/ideas/a.txt", "ideas = { openly = 10 }")?
+        let mount = mounted_again(root, identity, bytes)?
+        mount.keep_in("$root/cache/pieces", "1")
+        // The words of the installed game are looked for before any reader begins, not by one of them under the lock.
+        let known = mount.pieces.held.with { mut held => held.installed.len() }
+        // A file that the recording has otherwise, one that both have, and one that nobody has.
+        let own = [mount.layers().is_recordings_own("common/ideas/a.txt"), mount.layers().is_recordings_own("common/two.txt"), mount.layers().is_recordings_own("common/none.txt")]
+        let read = try chained(mount.layers())
+        let failed = mount.failed_reads()
+        let faults = mount.keep_made()
+        let _ = mount.close()
+        assert failed == 1 && known == 1 && own == [true, false, false] && faults.is_empty()
+        assert read? == ("colours of two of ideas = { secret = 1 }", ["part of two of ideas = { secret = 1 }"].to_vec())
+        assert holding("$root/cache", "secret")?.0.is_empty()
+    }
+}
+fn chained(layers: Layers) -> (str, Vec<str>) needs { content.Reading } fails { content.Failure } {
+    let rules = layers.followed("rules", { stack =>
+        // As a file that the system refuses.
+        stack.mount.standing.count(content.Failure.invalid("refused"))
+        try text_at(stack, "common/ideas/a.txt")
+    })?
+    let names = layers.kept_after("names", "1", ["rules"], { stack => match (try text_at(stack, "common/two.txt")) { .Ok(two) => .Ok("$two of $rules"), .Err(failure) => .Err(failure) } })?
+    let colours = layers.kept_after("colours", "1", ["names"], { _ => .Ok("colours of $names") })?
+    let shelf = layers.shelf("each", "1", ["names"])
+    let (held, _) = layers.taken<str>(shelf, [b"one"])
+    let read: Vec<Result<Part<str>, content.Failure>> = []
+    read.push(layers.part(shelf, b"one", { _ => .Ok("part of $names") }))
+    (colours, layers.parts(shelf, held, read)?)
+}
+test "a recording's files beside the installed ones lie as if all had been sorted together" {
+    let rng: u64 = 7
+    for turn in 0u64..60 {
+        let (names, given): (Vec<u8>, Vec<Member>) = ([], [])
+        let taken: Set<str> = Set.new()
+        for _ in 0..turn {
+            let path = made_path(mut rng)
+            if !taken.insert(path.clone()) { continue }
+            given.push(Member { from: names.len(), length: path.len().to_u32(), size: 1 + drawn(mut rng, 3) })
+            names.push_str(path)
+        }
+        let installed = arranged(names, given)
+        let carried: Vec<Carried> = []
+        let own: std.BTreeSet<str> = std.BTreeSet.new()
+        for _ in 0..turn / 2 {
+            let path = made_path(mut rng)
+            if !is_art(content.parser.lower(path)) { let _ = own.insert(path) }
+        }
+        own.for_each { path => carried.push(Carried { path: std.bytes.of_str(path), file: carried.len().to_u32(), beaten: false, length: 1 + drawn(mut rng, 3), digest: [0u8; 32] }) }
+        let joined = with_carried(installed, carried)
+        let sorted = sorted_together(installed, carried)
+        assert told_inventory(joined) == told_inventory(sorted)
+    }
+}
+@overflow(wrap)
+fn drawn(mut rng: u64, below: u64) -> u64 {
+    rng = rng * 0x5851_f42d_4c95_7f2d + 0x1405_7b7e_f767_814f
+    (rng >> 33) % below
+}
+/// Few names, so that many meet, also in other letters; facts, artwork and what is neither.
+fn made_path(mut rng: u64) -> str {
+    let folder = ["common/ideas", "Common/ideas", "gfx/flags", "gfx/entities", "map", "map/terrain", "music", "interface"][drawn(mut rng, 8)]
+    let name = ["a", "A", "b", "b2", "Z", "é"][drawn(mut rng, 6)]
+    "$folder/$name${[".txt", ".dds", ".gfx", ".TXT"][drawn(mut rng, 4)]}"
+}
+/// As the join was before it went through both in one walk.
+fn sorted_together(installed: Inventory, carried: Vec<Carried>) -> Inventory {
+    let (names, files): (Vec<u8>, Vec<Member>) = ([], [])
+    for at in 0..installed.members.len() {
+        if installed.members[at].covered && !is_art(installed.lower(at)) { continue }
+        let own = installed.members[at]
+        own.from = names.len()
+        names.push_bytes(installed.path(at))
+        files.push(own)
+    }
+    for own in carried {
+        let from = names.len()
+        names.push_bytes(own.path)
+        let (is_own, is_extra) = if find_member(installed, content.parser.lower(own.path)) is .Some(at) {
+            let is_named = installed.path(at) == own.path.view_of()
+            (!is_named || installed.members[at].size != own.length, !is_named)
+        } else { (true, true) }
+        files.push(Member { from, length: own.path.len().to_u32(), fact: .Some(own.file), beaten: own.beaten, is_own, is_extra })
+    }
+    let out = arranged(names, files)
+    for at in 0..installed.members.len() {
+        let lower = installed.lower(at)
+        if installed.members[at].covered && !is_art(lower) && !carried.any({ own => content.parser.lower(own.path).view_of() == lower }) { out.left_out.push(lower.to_vec()) }
+    }
+    out
+}
+fn told_inventory(own: Inventory) -> str {
+    let out: str = "${own.covers} ${own.covered_bytes} ${content.kept.tag(own.dated)}"
+    for at in 0..own.members.len() {
+        let one: view Member = own.members[at]
+        out.push("\n${std.text.from_utf8_lossy(own.path(at))} ${std.text.from_utf8_lossy(own.lower(at))} ${one.covered} ${one.is_own} ${one.is_extra} ${if one.fact is .Some(file) { "$file" } else { "-" }} ${one.size}")
+    }
+    let left = own.left_out.clone()
+    left.sort()
+    left.dedup()
+    for lower in left { out.push("\nleft ${std.text.from_utf8_lossy(lower)}") }
+    out.push("\n${std.text.join(["$place" for place in own.by_lower], " ")}")
+    out
+}
+test "files read in turn from many chunks unpack each hardly more than once, though nobody has said that he loads" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-parts-chunks")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let root = folder.path().replace("\\", "/")
+        installation(root)?
+        for at in 0u64..60 { put("$root/steamapps/common/Game/common/many/${100 + at}.txt", "$at has a text of its own that is so long")? }
+        let (identity, bytes) = carried_in_chunks(root, 400)?
+        let mount = mounted_again(root, identity, bytes)?
+        defer { let _ = mount.close() }
+        let layers = mount.layers()
+        // From the two halves in turn, as two threads would ask.
+        for at in 0u64..30 { for place in [100 + at, 130 + at] { assert layers.read(std.bytes.of_str("common/many/$place.txt"))?.len() > 30 } }
+        let (unpacked, chunks) = mount.packs[0].unpacked()
+        assert chunks > 6 && unpacked <= chunks + 4
+        // Whoever has read everything asks whether it still holds, and then hardly anything stays in memory.
+        mount.admit()?
+        assert mount.packs[0].kept.with({ mut kept => kept.chunks.len() }) <= 1
+    }
+}

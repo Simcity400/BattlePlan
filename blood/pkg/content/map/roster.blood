@@ -2,20 +2,32 @@
 namespace content.map.mesh.descriptors
 
 /// What one file gives.
+@derive(content.kept.Keep)
 priv enum FileOutcome {
     /// It declares nothing of ours.
     Skip
     Parsed(ParsedFile)
     Unreadable { why: str, names: std.BTreeSet<str>, path: str }
 }
+@derive(content.kept.Keep)
 priv struct ParsedFile {
-    document: content.parser.Document
-    /// The same file as the game's own reader takes it.
-    items: Vec<content.parser.Item>
+    said: Vec<Said>
     /// The names a visual mod's broken file has, where the recorded one stands in for it.
     overlay_names: Option<std.BTreeSet<str>>
     logged: Vec<str>
 }
+/// A declaration by itself, in the order in which it counts: whatever hangs on other files is settled when all are read.
+@derive(content.kept.Keep)
+priv enum Said {
+    /// Another kind of object with a mesh's name has no mesh, and takes the name from it.
+    Object { name: str, mesh: Option<Box<MeshDefinition>> }
+    Animation(AnimationDefinition)
+    Light { name: str, fields: Vec<content.parser.Item> }
+    Entity(Box<SaidEntity>)
+}
+/// The names that an entity gives, never without one of its own; and the rest, if the reader can make something of it.
+@derive(content.kept.Keep)
+priv struct SaidEntity { name: str, parent: str, mesh: str, version: i32, definition: Option<EntityDefinition> }
 
 /// The block an item of a descriptor stands in.
 @derive(Copy, Eq, Hash)
@@ -233,15 +245,48 @@ priv fn unsettled_state(fields: [content.parser.Item]) -> Option<str> {
     .None
 }
 
-priv fn read_settled(family: Family, words: content.script.Vocabulary, bytes: [u8], path: str, move document: content.parser.Document) -> ParsedFile fails { content.Failure } {
+/// `items` are the same file as the game's own reader takes it.
+priv fn read_settled(family: Family, words: content.script.Vocabulary, bytes: [u8], path: str, document: content.parser.Document) -> ParsedFile needs { sys.maths.C } fails { content.Failure } {
     settled_states(document, path)?
     let (items, logged) = family.read(words, bytes, path)?
-    // What nobody asks for goes at once: the trees of all files together are far larger than the roster.
-    document.items.retain { item => family == .Assets && (item.keyword_is("animation") || item.keyword_is("light")) }
-    if family == .Assets { items.retain { item => item.keyword_is("entity") } }
-    ParsedFile { document, items, overlay_names: .None, logged }
+    ParsedFile { said: match family { .Objects => said_objects(items), .Assets => said_assets(document.items, items, content.layers.folder_text(std.bytes.of_str(path)) ?? "") }, overlay_names: .None, logged }
 }
-priv fn read_file(layers: content.layers.Layers, file: [u8], family: Family) -> FileOutcome needs { content.Reading } {
+priv fn said_objects(items: [content.parser.Item]) -> Vec<Said> {
+    let out: Vec<Said> = []
+    for item in items {
+        if !item.keyword_is("objectTypes") { continue }
+        let .Some(own) = item.value.items() else { continue }
+        for object in own {
+            if object.keyword_is("pdxmesh") {
+                let .Some(mesh) = mesh_definition(object.value) else { continue }
+                out.push(.Object { name: mesh.name.clone(), mesh: .Some(Box.new(mesh)) })
+            } else if object.keyword_is("arrowType") || object.keyword_is("animatedmaptext") || object.keyword_is("pdxparticle") {
+                let .Some(fields) = object.value.items() else { continue }
+                if content.map.last_text(fields, "name") is .Some(name) { out.push(.Object { name: name.clone(), mesh: .None }) }
+            }
+        }
+    }
+    out
+}
+/// Movements and lights first, then the entities. A movement's file lies in `directory`.
+priv fn said_assets(document: [content.parser.Item], items: [content.parser.Item], directory: str) -> Vec<Said> needs { sys.maths.C } {
+    let out: Vec<Said> = []
+    for item in document {
+        if item.keyword_is("animation") {
+            if animation_definition(item.value, directory) is .Some(animation) { out.push(.Animation(animation.clone())) }
+        } else if item.keyword_is("light") && item.value.items() is .Some(fields) { out.push(.Light { name: content.map.last_text(fields, "name") ?? "", fields: fields.to_vec() }) }
+    }
+    for item in items {
+        if !item.keyword_is("entity") { continue }
+        let .Some(fields) = item.value.items() else { continue }
+        let name = content.map.last_text(fields, "name") ?? ""
+        if name.is_empty() { continue }
+        let version: i32 = if content.map.last_keyword(fields, "version") is .Some(said) && said.scalar() is .Some(text) { content.parser.decimal_i32(text) } else { 0 }
+        out.push(.Entity(Box.new(SaidEntity { name, parent: content.map.last_text(fields, "clone") ?? "", mesh: content.map.last_text(fields, "pdxmesh") ?? "", version, definition: entity_definition(item.value) })))
+    }
+    out
+}
+priv fn read_file(layers: content.layers.Layers, file: [u8], family: Family) -> FileOutcome needs { content.Reading, sys.maths.C } {
     let path = std.text.from_utf8_lossy(file)
     let bytes = layers.read_uncovered(file) catch { content.Failure { why, .. } => return .Unreadable { why: "$path ($why)", names: std.BTreeSet.new(), path } }
     if !family.mentioned(bytes) { return .Skip }
@@ -268,7 +313,7 @@ priv fn read_file(layers: content.layers.Layers, file: [u8], family: Family) -> 
     }
     .Unreadable { why: "$path ($why)", names, path }
 }
-priv fn read_recorded(recorded: content.layers.Layers, file: [u8], path: str, family: Family) -> ParsedFile needs { content.Reading } fails { content.Failure } {
+priv fn read_recorded(recorded: content.layers.Layers, file: [u8], path: str, family: Family) -> ParsedFile needs { content.Reading, sys.maths.C } fails { content.Failure } {
     let bytes = recorded.read_uncovered(file)?
     read_settled(family, recorded.grammar(), bytes, path, parse_tree(bytes)?)?
 }
@@ -282,24 +327,31 @@ pub fn Roster.read(layers: content.layers.Layers) -> Roster needs { content.Read
     let gfx = layers.descriptor_paths("gfx", [".gfx", ".asset"])?
     let object_paths = content.map.object_file_order(interface, gfx)
     let asset_paths = content.layers.load_order("gfx/", ".asset", gfx)
-    let object_files = std.tasks.par_map(object_paths) { path => read_file(layers, path, .Objects) }
+    let objects_shelf = layers.shelf("objects", "1", [])
+    let (object_read_held, object_read_left) = layers.taken<FileOutcome>(objects_shelf, object_paths)
+    let object_read = std.tasks.par_map_dynamic(object_read_left, 1) { at => layers.part(objects_shelf, object_paths[at], { stack => .Ok(read_file(stack, object_paths[at], .Objects)) }) }
+    let object_files = layers.parts(objects_shelf, object_read_held, object_read)?
 
     let empty = RosterDescriptors { meshes: std.BTreeMap.new(), animations: std.BTreeMap.new(), entities: [], attachments: Map.new() }
     let building = Building { roster: Roster { descriptors: empty, lights: std.BTreeMap.new(), logged: [], unreadable: [], unreadable_names: std.BTreeMap.new(), clones: std.BTreeMap.new() }, entities: Map.new() }
     // Another kind of object with a mesh's name takes the name from it.
-    let objects: std.BTreeMap<str, Option<MeshDefinition>> = std.BTreeMap.new()
+    let objects: Map<str, Option<MeshDefinition>> = Map.new()
     let at: u64 = 0
     for outcome in move object_files {
         let path = std.text.from_utf8_lossy(object_paths[at])
         at += 1
         let taken = building.roster.take(outcome)
         let .Some(parsed) = taken else { continue }
-        let registered = add_objects(parsed.items, mut objects)
-        if parsed.overlay_names is .Some(names) { building.roster.record_overlay_refusals(names, registered, [], path) }
+        let ParsedFile { said, overlay_names, .. } = move parsed
+        let registered = add_objects(said, mut objects)
+        if overlay_names is .Some(names) { building.roster.record_overlay_refusals(names, registered, [], path) }
     }
-    objects.for_each { name, mesh => if mesh is .Some(own) { building.roster.descriptors.meshes.insert(name.clone(), own.clone()) } }
+    for (name, mesh) in move objects.into_entries() { if move mesh is .Some(own) { building.roster.descriptors.meshes.insert(name, own) } }
 
-    let asset_files = std.tasks.par_map(asset_paths) { path => read_file(layers, path, .Assets) }
+    let assets_shelf = layers.shelf("assets", "1", [])
+    let (asset_read_held, asset_read_left) = layers.taken<FileOutcome>(assets_shelf, asset_paths)
+    let asset_read = std.tasks.par_map_dynamic(asset_read_left, 1) { at => layers.part(assets_shelf, asset_paths[at], { stack => .Ok(read_file(stack, asset_paths[at], .Assets)) }) }
+    let asset_files = layers.parts(assets_shelf, asset_read_held, asset_read)?
     let animations: std.BTreeMap<str, Vec<AnimationDefinition>> = std.BTreeMap.new()
     at = 0
     for outcome in move asset_files {
@@ -310,31 +362,34 @@ pub fn Roster.read(layers: content.layers.Layers) -> Roster needs { content.Read
         let .Some(parsed) = taken else { continue }
         let directory = content.layers.folder_text(file)
         let registered: std.BTreeSet<str> = std.BTreeSet.new()
-        for item in parsed.document.items {
-            if item.keyword_is("animation") {
-                let .Some(animation) = animation_definition(item.value, directory ?? "") else { continue }
-                if directory is .None { fail content.Failure.invalid("$path: animation ${animation.name} names its file from this file's folder, whose name isn't UTF-8") }
-                if animation.name.len() > ANIMATION_NAME { fail content.Failure.invalid("$path: animation ${animation.name} is longer than the $ANIMATION_NAME bytes the engine keeps") }
-                let _ = registered.insert(animation.name.clone())
-                let declared = animations.remove(animation.name) ?? []
-                let name = animation.name.clone()
-                declared.push(animation)
-                animations.insert(name, declared)
-            } else if item.keyword_is("light") && item.value.items() is .Some(fields) {
-                let name = content.map.last_text(fields, "name") ?? ""
-                if name.len() > ANIMATION_NAME { fail content.Failure.invalid("$path: light $name is longer than the $ANIMATION_NAME bytes the engine keeps") }
-                if !name.is_empty() { let _ = registered.insert(name.clone()) }
-                building.roster.lights.insert(name, fields.to_vec())
+        let clones: Vec<(str, str)> = []
+        let ParsedFile { said, overlay_names, .. } = move parsed
+        for one in move said {
+            match move one {
+                .Animation(animation) => {
+                    if directory is .None { fail content.Failure.invalid("$path: animation ${animation.name} names its file from this file's folder, whose name isn't UTF-8") }
+                    if animation.name.len() > ANIMATION_NAME { fail content.Failure.invalid("$path: animation ${animation.name} is longer than the $ANIMATION_NAME bytes the engine keeps") }
+                    let _ = registered.insert(animation.name.clone())
+                    let declared = animations.remove(animation.name) ?? []
+                    let name = animation.name.clone()
+                    declared.push(animation)
+                    animations.insert(name, declared)
+                }
+                .Light { name, fields } => {
+                    if name.len() > ANIMATION_NAME { fail content.Failure.invalid("$path: light $name is longer than the $ANIMATION_NAME bytes the engine keeps") }
+                    if !name.is_empty() { let _ = registered.insert(name.clone()) }
+                    building.roster.lights.insert(name, fields)
+                }
+                .Entity(held) => {
+                    let entity = std.Box.take(mut held)
+                    if !entity.parent.is_empty() { clones.push((entity.name.clone(), entity.parent.clone())) }
+                    let declared = building.declare(entity, file, path)?
+                    if declared is .Some(name) { let _ = registered.insert(name.clone()) }
+                }
+                .Object { .. } => {}
             }
         }
-        let clones: Vec<(str, str)> = []
-        for item in parsed.items {
-            if !item.keyword_is("entity") { continue }
-            if item.value.items() is .Some(fields) && content.map.last_text(fields, "name") is .Some(name) && !name.is_empty() && content.map.last_text(fields, "clone") is .Some(parent) && !parent.is_empty() { clones.push((name.clone(), parent.clone())) }
-            let declared = building.declare(item.value, file, path)?
-            if declared is .Some(name) { let _ = registered.insert(name.clone()) }
-        }
-        if parsed.overlay_names is .Some(names) { building.roster.record_overlay_refusals(names, registered, clones, path) }
+        if overlay_names is .Some(names) { building.roster.record_overlay_refusals(names, registered, clones, path) }
     }
     for (name, declarations) in move animations.entries_cloned() { building.roster.descriptors.animations.insert(name, loaded_animation(layers, declarations)?) }
     building.finish()
@@ -363,23 +418,14 @@ priv fn Roster.record_overlay_refusals(mut roster: Roster, names: std.BTreeSet<s
     refused.for_each { name => if !roster.unreadable_names.contains(name) { roster.unreadable_names.insert(name.clone(), path.clone()) } }
 }
 
-priv fn add_objects(items: [content.parser.Item], mut objects: std.BTreeMap<str, Option<MeshDefinition>>) -> std.BTreeSet<str> {
+priv fn add_objects(move said: Vec<Said>, mut objects: Map<str, Option<MeshDefinition>>) -> std.BTreeSet<str> {
     let registered: std.BTreeSet<str> = std.BTreeSet.new()
-    for item in items {
-        if !item.keyword_is("objectTypes") { continue }
-        let .Some(own) = item.value.items() else { continue }
-        for object in own {
-            if object.keyword_is("pdxmesh") {
-                let .Some(mesh) = mesh_definition(object.value) else { continue }
-                let _ = registered.insert(mesh.name.clone())
-                objects.insert(mesh.name.clone(), .Some(mesh))
-            } else if object.keyword_is("arrowType") || object.keyword_is("animatedmaptext") || object.keyword_is("pdxparticle") {
-                let .Some(fields) = object.value.items() else { continue }
-                let .Some(name) = content.map.last_text(fields, "name") else { continue }
-                if !name.is_empty() { let _ = registered.insert(name.clone()) }
-                objects.insert(name, .None)
-            }
-        }
+    for one in move said {
+        let .Object { name, mesh } = move one else { continue }
+        if !name.is_empty() { let _ = registered.insert(name.clone()) }
+        let own: Option<MeshDefinition> = .None
+        if move mesh is .Some(held) { own = .Some(std.Box.take(mut held)) }
+        objects.insert(name, own)
     }
     registered
 }
@@ -403,16 +449,11 @@ priv fn loaded_animation(layers: content.layers.Layers, declarations: [Animation
 }
 
 /// Declares an entity as the game does, and gives its name if it is kept.
-priv fn Building.declare(mut building: Building, value: content.parser.Value, file: [u8], path: str) -> Option<str> needs { sys.maths.C } fails { content.Failure } {
-    let .Some(fields) = value.items() else { return .None }
-    let name = content.map.last_text(fields, "name") ?? ""
-    if name.is_empty() { return .None }
-    let parent = content.map.last_text(fields, "clone") ?? ""
-    let mesh = content.map.last_text(fields, "pdxmesh") ?? ""
+priv fn Building.declare(mut building: Building, move said: SaidEntity, file: [u8], path: str) -> Option<str> fails { content.Failure } {
+    let SaidEntity { name, parent, mesh, version, definition: made } = move said
     short_enough(path, name, name)?
     short_enough(path, name, parent)?
     short_enough(path, name, mesh)?
-    let version: i32 = if content.map.last_keyword(fields, "version") is .Some(said) && said.scalar() is .Some(text) { content.parser.decimal_i32(text) } else { 0 }
     if !parent.is_empty() && building.roster.unreadable_names.get_cloned(parent) is .Some(unread) && !building.roster.unreadable_names.contains(name) { building.roster.unreadable_names.insert(name.clone(), unread) }
     if !parent.is_empty() && !building.entities.contains(parent) {
         building.roster.logged.push("$name in $path: the engine drops it, finding no entity $parent to clone yet")
@@ -420,8 +461,7 @@ priv fn Building.declare(mut building: Building, value: content.parser.Value, fi
     }
     // An older version than the one that is there is not taken.
     if building.entities.get_view(name) is .Some(stored) && version < stored.version { return .None }
-    let .Some(made) = entity_definition(value) else { return .None }
-    let definition = made
+    let .Some(definition) = move made else { return .None }
     for state in definition.states { if state.unsupported is .Some(why) { building.roster.logged.push("$name in $path: state ${game.text.quoted(state.name)} is unsupported: $why") } }
     definition.name = name.clone()
     definition.sources = [file.to_vec()]
@@ -449,7 +489,8 @@ priv fn Building.declare(mut building: Building, value: content.parser.Value, fi
         building.entities.insert(name.clone(), Declared { definition, version: stored })
     } else {
         building.roster.clones.insert(name.clone(), parent.clone())
-        if building.entities.get_cloned(parent) is .Some(held) { building.entities.insert(name.clone(), Declared { definition: overlay(held.definition, definition), version: held.version }) }
+        let made: Option<Declared> = if building.entities.get_view(parent) is .Some(held) { .Some(Declared { definition: overlay(held.definition, definition), version: held.version }) } else { .None }
+        if move made is .Some(own) { building.entities.insert(name.clone(), own) }
     }
     .Some(name)
 }
@@ -485,7 +526,7 @@ priv fn Building.finish(move building: Building) -> Roster {
     let links: Map<str, Vec<str>> = Map.new()
     for own in roster.descriptors.entities {
         // An entity may declare one place twice; then the later attachment counts.
-        if !own.attachments.is_empty() && roster.lookup().inherit(own.name) is .Some(whole) { links.insert(own.name.clone(), [attachment.entity.clone() for attachment in whole.attachments]) }
+        if !own.attachments.is_empty() && roster.lookup().attached(own.name) is .Some(whole) { links.insert(own.name.clone(), [attachment.entity.clone() for attachment in whole]) }
     }
     roster.descriptors.attachments = links
     roster

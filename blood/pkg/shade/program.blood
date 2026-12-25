@@ -39,26 +39,26 @@ struct Named {
 
 /// Both stages of a technique from the store, whose texts are put together at each call. Its refusals name the effect and the
 /// technique, as the Rust app's do.
-pub fn Store.technique(store: Store, program: content.gui.pdxshader.program.Program, technique: content.gui.pdxshader.program.Technique, defines: [str]) -> Compiled needs { Compiling, std.sys.Fs } fails { ShaderFault } { store.both(program, technique, defines, .None, .None)?.0 }
+pub fn Store.technique(store: Store, program: content.gui.pdxshader.program.Program, technique: content.gui.pdxshader.program.Technique, defines: [str]) -> Compiled needs { Compiling, std.sys.Fs } fails { ShaderFault } { store.both(program, technique, defines, .None, .None, false)?.0 }
 
-/// The same with the names of the stages. `vertex` and `pixel` are what `Store.asked` has of the texts.
-fn Store.both(store: Store, program: content.gui.pdxshader.program.Program, technique: content.gui.pdxshader.program.Technique, defines: [str], vertex: Option<StageText>, pixel: Option<StageText>) -> (Compiled, [Name; 2]) needs { Compiling, std.sys.Fs } fails { ShaderFault } {
+/// The same with the names of the stages. `vertex` and `pixel` are what `Store.asked` has of the texts. `is_own`: no answer is written.
+fn Store.both(store: Store, program: content.gui.pdxshader.program.Program, technique: content.gui.pdxshader.program.Technique, defines: [str], vertex: Option<StageText>, pixel: Option<StageText>, is_own: bool) -> (Compiled, [Name; 2]) needs { Compiling, std.sys.Fs } fails { ShaderFault } {
     let own = "effect ${game.text.quoted(program.effect)}, technique ${game.text.quoted(technique.name)}: "
-    store.put_together(program, technique, defines, vertex, pixel) catch { ShaderFault { why } => fail ShaderFault { why: if why.starts_with(own) { why } else { "$own$why" } } }
+    store.put_together(program, technique, defines, vertex, pixel, is_own) catch { ShaderFault { why } => fail ShaderFault { why: if why.starts_with(own) { why } else { "$own$why" } } }
 }
 
-priv fn Store.put_together(store: Store, program: content.gui.pdxshader.program.Program, technique: content.gui.pdxshader.program.Technique, defines: [str], vertex: Option<StageText>, pixel: Option<StageText>) -> (Compiled, [Name; 2]) needs { Compiling, std.sys.Fs } fails { ShaderFault } {
-    let first = store.stage(program, technique, .Vertex, defines, vertex)?
-    let second = store.stage(program, technique, .Pixel, defines, pixel)?
+priv fn Store.put_together(store: Store, program: content.gui.pdxshader.program.Program, technique: content.gui.pdxshader.program.Technique, defines: [str], vertex: Option<StageText>, pixel: Option<StageText>, is_own: bool) -> (Compiled, [Name; 2]) needs { Compiling, std.sys.Fs } fails { ShaderFault } {
+    let first = store.stage(program, technique, .Vertex, defines, vertex, is_own)?
+    let second = store.stage(program, technique, .Pixel, defines, pixel, is_own)?
     check_link(first.half.spirv, second.half.spirv)?
     let joins = first.half.facts.independent && second.half.facts.independent
     (Compiled { name: "${program.effect}:${technique.name}", vertex: first.half, pixel: second.half, joins }, [first.name, second.name])
 }
 
 /// One stage. What was asked before needs no text as long as its answer is there.
-priv fn Store.stage(store: Store, program: content.gui.pdxshader.program.Program, technique: content.gui.pdxshader.program.Technique, stage: Stage, defines: [str], asked: Option<StageText>) -> Named needs { Compiling, std.sys.Fs } fails { ShaderFault } {
+priv fn Store.stage(store: Store, program: content.gui.pdxshader.program.Program, technique: content.gui.pdxshader.program.Technique, stage: Stage, defines: [str], asked: Option<StageText>, is_own: bool) -> Named needs { Compiling, std.sys.Fs } fails { ShaderFault } {
     if asked is .Some(text) { if store.half(text)? is .Some(known) { return known } }
-    let text = stage_text(program, technique, stage, defines)?
+    let text = StageText { is_own, ..stage_text(program, technique, stage, defines)? }
     let _ = store.whole_answer(text)?
     store.half(text)? ?? fail ShaderFault { why: "${stage.name()}: the compiler's answer is gone" }
 }

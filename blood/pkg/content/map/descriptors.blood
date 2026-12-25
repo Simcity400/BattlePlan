@@ -205,8 +205,8 @@ pub fn DescriptorView.entity_count(descriptors: DescriptorView) -> u64 { descrip
 /// Every entity, sorted by name; aliases are left out.
 pub fn DescriptorView.entities(descriptors: DescriptorView) -> [EntityDefinition] from { descriptors } { descriptors.entities }
 
-pub fn DescriptorView.inherit(descriptors: DescriptorView, name: str) -> Option<InheritedEntity> from { descriptors } {
-    // The names of the entity and of those it is cloned from, the nearest first. One that comes again ends it.
+/// The names of the entity and of those it is cloned from, the nearest first. One that comes again ends it.
+priv fn DescriptorView.chain(descriptors: DescriptorView, name: str) -> Vec<str> {
     let chain: Vec<str> = []
     let seen: Vec<str> = []
     let wanted = name.clone()
@@ -217,6 +217,31 @@ pub fn DescriptorView.inherit(descriptors: DescriptorView, name: str) -> Option<
         seen.push(parent.clone())
         wanted = parent.clone()
     }
+    chain
+}
+/// What is attached to it, its own and what it has from those that it is cloned from. None for a name that no entity has.
+fn DescriptorView.attached(descriptors: DescriptorView, name: str) -> Option<Vec<view Attachment>> from { descriptors } {
+    let chain = descriptors.chain(name)
+    if chain.is_empty() { .None } else { .Some(descriptors.attached_along(chain)) }
+}
+priv fn DescriptorView.attached_along(descriptors: DescriptorView, chain: Vec<str>) -> Vec<view Attachment> from { descriptors } {
+    let out: Vec<view Attachment> = []
+    let link = chain.len()
+    while link > 0 {
+        link -= 1
+        let .Some(own) = descriptors.entity(chain[link]) else { continue }
+        for at in 0..own.attachments.len() {
+            let attachment: view Attachment = own.attachments[at]
+            let held: Option<u64> = .None
+            for slot in 0..out.len() { if held is .None && same_slot(out[slot], attachment) { held = .Some(slot) } }
+            if held is .Some(slot) { out[slot] = attachment } else { out.push(attachment) }
+        }
+    }
+    out
+}
+
+pub fn DescriptorView.inherit(descriptors: DescriptorView, name: str) -> Option<InheritedEntity> from { descriptors } {
+    let chain = descriptors.chain(name)
     if chain.is_empty() { return .None }
     let out = InheritedEntity { mesh: .None, unbound_mesh: .None, scale: .None, cull_radius: .None, default_state: .None, attachments: [], states: [], get_state_from_parent: .None, locators: std.BTreeMap.new(), game_data: .None, sources: [] }
     let states: Vec<view EntityState> = []
@@ -254,17 +279,7 @@ pub fn DescriptorView.inherit(descriptors: DescriptorView, name: str) -> Option<
             if state.name == name { out.states.push(state) }
         }
     }
-    let link = chain.len()
-    while link > 0 {
-        link -= 1
-        let .Some(own) = descriptors.entity(chain[link]) else { continue }
-        for at in 0..own.attachments.len() {
-            let attachment: view Attachment = own.attachments[at]
-            let held: Option<u64> = .None
-            for slot in 0..out.attachments.len() { if held is .None && same_slot(out.attachments[slot], attachment) { held = .Some(slot) } }
-            if held is .Some(slot) { out.attachments[slot] = attachment } else { out.attachments.push(attachment) }
-        }
-    }
+    out.attachments = descriptors.attached_along(chain)
     .Some(out)
 }
 priv fn lent(text: Option<str>) -> Option<view str> from { text } { if text is .Some(own) { .Some(own) } else { .None } }

@@ -52,11 +52,18 @@ pub linear struct Pack {
     /// One for each chunk: whoever unpacks it holds it.
     priv unpacking: Vec<std.sync.Mutex<()>>
 }
-/// `unpacked` counts how often one was, for tests and reports.
-priv struct KeptChunks { chunks: Vec<(u64, Vec<u8>)>, loads: u64, unpacked: u64 }
-/// How many chunks stay unpacked, two megabytes each: while many files are read side by side, and else.
+/// `unpacked` counts how often one was, for tests and reports. `room` is how many stay when nobody has said that he loads: it doubles whenever one
+/// that was `seen` has to be unpacked again, for then many files are read side by side, and `rest` ends that.
+priv struct KeptChunks { chunks: Vec<(u64, Vec<u8>)> = [], loads: u64 = 0, unpacked: u64 = 0, room: u64 = CHUNKS_IN_REST, seen: Set<u64> = Set.new() }
+/// How many chunks stay unpacked, two megabytes each: at most, while many files are read side by side, and at least.
 priv const CHUNKS_IN_LOAD: u64 = 16
 priv const CHUNKS_IN_REST: u64 = 1
+priv fn KeptChunks.limit(kept: KeptChunks) -> u64 { if kept.loads > 0 { CHUNKS_IN_LOAD } else { kept.room } }
+/// Notes that a chunk had to be unpacked.
+priv fn KeptChunks.miss(mut kept: KeptChunks, index: u64) {
+    kept.unpacked += 1
+    if !kept.seen.insert(index) { kept.room = std.num.min(kept.room * 2, CHUNKS_IN_LOAD) }
+}
 
 priv struct Input { bytes: Vec<u8>, at: u64 }
 priv fn Input.take(mut input: Input, count: u64) -> Vec<u8> fails { content.Failure } {
@@ -162,7 +169,7 @@ pub fn Pack.open(move place: PackPlace, length: u64) -> Pack needs { content.Rea
     let fingerprint = std.crypto.sha256(input.bytes)
     let unpacking: Vec<std.sync.Mutex<()>> = Vec.new_linear()
     for _ in 0..chunks.len() { unpacking.push_linear(std.sync.Mutex.new(())) }
-    Pack { language, exe_hash, vanilla_hash, layers, executable, install_backed: rule == 2, fingerprint, equipment, pieces, chunks, place, kept: std.sync.Mutex.new(KeptChunks { chunks: [], loads: 0, unpacked: 0 }), unpacking: move unpacking }
+    Pack { language, exe_hash, vanilla_hash, layers, executable, install_backed: rule == 2, fingerprint, equipment, pieces, chunks, place, kept: std.sync.Mutex.new(KeptChunks {}), unpacking: move unpacking }
 }
 /// How many files it holds. Files with the same bytes are held once.
 pub fn Pack.count(pack: Pack) -> u64 { pack.pieces.len() }
@@ -258,7 +265,7 @@ priv fn Pack.part(pack: Pack, index: u64, from: u64, to: u64) -> Vec<u8> needs {
             let part = raw[from..to].to_vec()
             pack.kept.with { mut kept =>
                 kept.chunks.push((index, std.mem.replace(mut raw, [])))
-                kept.leave(if kept.loads > 0 { CHUNKS_IN_LOAD } else { CHUNKS_IN_REST })
+                kept.leave(kept.limit())
             }
             part
         }
@@ -266,7 +273,7 @@ priv fn Pack.part(pack: Pack, index: u64, from: u64, to: u64) -> Vec<u8> needs {
 }
 priv fn Pack.unpacked_chunk(pack: Pack, index: u64) -> Vec<u8> needs { content.Reading } fails { content.Failure } {
     let chunk = pack.chunks[index]
-    pack.kept.with { mut kept => kept.unpacked += 1 }
+    pack.kept.with { mut kept => kept.miss(index) }
     unpacked(read_place(pack.place, chunk.at, chunk.packed.to_u64())?, chunk.raw.to_u64())?
 }
 priv fn Pack.held_part(pack: Pack, index: u64, from: u64, to: u64) -> Option<Vec<u8>> { pack.kept.with { mut kept => kept.part(index, from, to) } }
@@ -288,8 +295,15 @@ fn Pack.begin_load(pack: Pack) { pack.kept.with { mut kept => kept.loads += 1 } 
 fn Pack.end_load(pack: Pack) {
     pack.kept.with { mut kept =>
         kept.loads -= 1
-        if kept.loads == 0 { kept.leave(CHUNKS_IN_REST) }
+        if kept.loads == 0 { kept.rest() }
     }
+}
+/// Whoever read is done, unless another one says that he still loads.
+fn Pack.rest(pack: Pack) { pack.kept.with { mut kept => if kept.loads == 0 { kept.rest() } } }
+priv fn KeptChunks.rest(mut kept: KeptChunks) {
+    kept.room = CHUNKS_IN_REST
+    kept.seen = Set.new()
+    kept.leave(CHUNKS_IN_REST)
 }
 
 /// A file of the pack, checked against its digest.

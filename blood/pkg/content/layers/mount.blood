@@ -122,6 +122,8 @@ pub fn Mount.loading<T: ?Discard>(mount: Mount, work: () -> T) -> T {
     defer mount.load(false)
     work()
 }
+/// The work that read this mount's files is done: hardly anything of a recording stays unpacked.
+fn Mount.rest(mount: Mount) { for at in 0..mount.packs.len() { mount.packs[at].rest() } }
 priv fn Mount.load(mount: Mount, begins: bool) { for at in 0..mount.packs.len() { if begins { mount.packs[at].begin_load() } else { mount.packs[at].end_load() } } }
 
 /// A layer whose files are not those of the recording.

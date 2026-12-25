@@ -13,9 +13,11 @@ pub struct Effect {
     priv edited: Vec<(u64, content.gui.pdxshader.program.Program)>
     /// The recording's own file, where a visual mod shows another one.
     priv recorded: Option<Box<Effect>>
+    /// Its globals tell the size of a map that a recording carries and that is not the installed one: no answer for it is written.
+    priv is_own: bool
 }
 
-fn Store.effect_of(store: Store, program: content.gui.pdxshader.program.Program, globals: Vec<str>, caller: Vec<str>, move recorded: Option<Box<Effect>>) -> Effect {
+fn Store.effect_of(store: Store, program: content.gui.pdxshader.program.Program, globals: Vec<str>, caller: Vec<str>, move recorded: Option<Box<Effect>>, is_own: bool) -> Effect {
     let edited: Vec<(u64, content.gui.pdxshader.program.Program)> = []
     for at in 0..program.techniques.len() {
         match without_zero_work(program, program.techniques[at].name) {
@@ -25,7 +27,7 @@ fn Store.effect_of(store: Store, program: content.gui.pdxshader.program.Program,
             .Other => ()
         }
     }
-    Effect { program: program.clone(), number: store.next_effect(), globals: globals.clone(), caller: caller.clone(), edited, recorded }
+    Effect { program: program.clone(), number: store.next_effect(), globals: globals.clone(), caller: caller.clone(), edited, recorded, is_own }
 }
 
 priv fn Store.next_effect(store: Store) -> u64 {
@@ -37,6 +39,7 @@ priv fn Store.next_effect(store: Store) -> u64 {
 
 /// Reads and checks a file. With visual mods every technique that the recording's own file has must be there and compile.
 pub fn Store.effect(store: Store, layers: content.layers.Layers, file: [u8], globals: Vec<str>, caller: Vec<str>) -> Effect needs { content.Reading, Compiling } fails { ShaderFault } {
+    let is_own = globals.any({ line => line.starts_with(MAP_SIZE) }) && layers.is_recordings_own("map/provinces.bmp")
     let shown = try content.gui.pdxshader.program.read(layers, file)
     let name = std.text.from_utf8_lossy(file)
     let own: Option<Effect> = .None
@@ -45,10 +48,10 @@ pub fn Store.effect(store: Store, layers: content.layers.Layers, file: [u8], glo
         if base is .Ok(own_base) {
             if shown is .Err(refused) {
                 layers.note_overlay_refusal("shader $name (${refused.why})")
-                own = .Some(store.effect_of(own_base, globals, caller, .None))
+                own = .Some(store.effect_of(own_base, globals, caller, .None, is_own))
             } else if shown is .Ok(program) && program.identity != own_base.identity {
-                let base_effect = store.effect_of(own_base, globals, caller, .None)
-                let effect = store.effect_of(program, globals, caller, .Some(Box.new(base_effect.clone())))
+                let base_effect = store.effect_of(own_base, globals, caller, .None, is_own)
+                let effect = store.effect_of(program, globals, caller, .Some(Box.new(base_effect.clone())), is_own)
                 if store.refusal(effect, base_effect) is .Some(why) {
                     layers.note_overlay_refusal("shader $name ($why)")
                     own = .Some(base_effect)
@@ -60,7 +63,7 @@ pub fn Store.effect(store: Store, layers: content.layers.Layers, file: [u8], glo
     }
     let effect = if own is .Some(chosen) { chosen.clone() } else {
         match shown {
-            .Ok(program) => store.effect_of(program, globals, caller, .None)
+            .Ok(program) => store.effect_of(program, globals, caller, .None, is_own)
             .Err(refused) => fail ShaderFault { why: refused.why.clone() }
         }
     }
@@ -187,7 +190,7 @@ priv fn Store.shown(store: Store, effect: Effect, technique: str) -> (Compiled, 
     let source = effect.source(place)
     let (number, written) = (effect.number, effect.edited.is_empty())
     let (vertex, pixel) = store.asked.with { mut asked => (asked.lookup((number, written, place, true)), asked.lookup((number, written, place, false))) }
-    store.both(source, source.techniques[place], effect.defines(), vertex, pixel)?
+    store.both(source, source.techniques[place], effect.defines(), vertex, pixel, effect.is_own)?
 }
 
 /// A text that still has to be compiled.
@@ -209,7 +212,8 @@ pub fn Store.missing(store: Store, effect: Effect, techniques: [str]) -> Vec<Mis
         for stage in [Stage.Vertex, Stage.Pixel] {
             let made = try stage_text(source, source.techniques[place], stage, effect.defines())
             let .Ok(text) = made else { continue }
-            let (where_, known) = ((effect.number, effect.edited.is_empty(), place, stage == .Vertex), StageText { stage, hlsl: "", declared: text.declared.clone(), key: text.key })
+            text.is_own = effect.is_own
+            let (where_, known) = ((effect.number, effect.edited.is_empty(), place, stage == .Vertex), StageText { stage, hlsl: "", declared: text.declared.clone(), key: text.key, is_own: text.is_own })
             store.asked.with { mut asked => asked.insert(where_, known) }
             if store.unanswered(text, mut seen) is .Some(lean) { out.push(Missing { text: text.clone(), weight: lean.text.len(), key: lean.key }) }
         }
@@ -226,7 +230,7 @@ pub fn Effect.texts(effect: Effect, techniques: [str]) -> Vec<StageText> {
         let source = effect.source(place)
         for stage in [Stage.Vertex, Stage.Pixel] {
             let text = try stage_text(source, source.techniques[place], stage, effect.defines())
-            if text is .Ok(own) { out.push(own.clone()) }
+            if move text is .Ok(own) { out.push(StageText { is_own: effect.is_own, ..own }) }
         }
     }
     out

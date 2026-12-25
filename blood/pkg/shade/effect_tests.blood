@@ -20,11 +20,11 @@ priv fn kept_places(store: Store) -> Vec<u64> {
 test "what was worked out for an effect goes with it, and nothing else does" {
     let half = Half { raw: [], spirv: Spirv.read(module_with([(STORE, [19, 12, 0, 0, 0, 0], 2)]))?, facts: Facts {}, clock: Clock {}, key: [0; 32] }
     let store = Store.open("no such library", .None)
-    let base = store.effect_of(empty_file(), [], [], .None)
-    let shown = store.effect_of(empty_file(), [], [], .Some(Box.new(base.clone())))
-    let variant = store.effect_of(empty_file(), [], ["A"], .None)
-    let of_variant = store.effect_of(empty_file(), [], ["B"], .None)
-    let other = store.effect_of(empty_file(), [], [], .None)
+    let base = store.effect_of(empty_file(), [], [], .None, false)
+    let shown = store.effect_of(empty_file(), [], [], .Some(Box.new(base.clone())), false)
+    let variant = store.effect_of(empty_file(), [], ["A"], .None, false)
+    let of_variant = store.effect_of(empty_file(), [], ["B"], .None, false)
+    let other = store.effect_of(empty_file(), [], [], .None, false)
     let all = [base.clone(), shown.clone(), variant.clone(), of_variant.clone(), other.clone()]
     // Every effect has a pixel stage of its own, and all have one vertex stage.
     let stage = [Name.of([key; 32]) for key in 0u8..6]
@@ -45,7 +45,7 @@ test "what was worked out for an effect goes with it, and nothing else does" {
     let (stages, asked) = (store.halves.with({ mut halves => halves.keys() }), store.asked.with({ mut asked => asked.keys().len() }))
     // Told once more, or of one that nobody ever asked for anything, it has nothing to do.
     store.release(shown)
-    store.release(store.effect_of(empty_file(), [], [], .None))
+    store.release(store.effect_of(empty_file(), [], [], .None, false))
     let again = kept_places(store)
     Store.close(move store)
     assert there && gone && kept == [other.number, other.number] && left == [other.number] && again == kept && asked == 1

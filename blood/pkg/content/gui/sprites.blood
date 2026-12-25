@@ -307,18 +307,19 @@ pub fn read_layers(layers: content.layers.Layers) -> Vec<(str, Sprites)> needs {
 pub fn read_object_layers(layers: content.layers.Layers) -> Vec<(str, Sprites)> needs { content.Reading } fails { content.Failure } { read_paths(layers, object_gfx_order(layers)?)? }
 priv fn read_paths(layers: content.layers.Layers, order: Vec<Vec<u8>>) -> Vec<(str, Sprites)> needs { content.Reading } fails { content.Failure } {
     layers.check_stop()?
-    let dynamic = read_dynamic_tokens(layers)?
-    let read = std.tasks.par_map(order) { path => try read_one(layers, path, dynamic) }
+    // Both stacks are read side by side where a visual mod is shown, and each rests on its own words.
+    let words = if layers.shows_visual_mods() { "dynamic words shown" } else { "dynamic words" }
+    let dynamic = layers.followed(words, { stack => try read_dynamic_tokens(stack) })?
+    let shelf = layers.shelf("sprites", "1", [words])
+    // The interface alone has fewer files than what is read with the objects beside the models.
+    shelf.is_shared = true
+    let (read_held, read_left) = layers.taken<Sprites>(shelf, order)
+    let read = std.tasks.par_map_dynamic(read_left, 1) { at => layers.part(shelf, order[at], { stack => try read_one(stack, order[at], dynamic) }) }
     let out: Vec<(str, Sprites)> = Vec.with_capacity(read.len())
     let at: u64 = 0
-    for one in move read {
-        match move one {
-            .Ok(file) => {
-                if file.overlay_fallback is .Some(refusal) { layers.note_overlay_refusal(refusal.clone()) }
-                out.push((std.text.from_utf8_lossy(order[at]), file))
-            }
-            .Err(failure) => fail failure
-        }
+    for file in move layers.parts(shelf, read_held, read)? {
+        if file.overlay_fallback is .Some(refusal) { layers.note_overlay_refusal(refusal.clone()) }
+        out.push((std.text.from_utf8_lossy(order[at]), file))
         at += 1
     }
     out
@@ -398,6 +399,22 @@ fn content_path(raw: [u8]) -> Vec<u8> {
     }
     out
 }
+/// Whether nothing at all is wrong with a sprite, said without a copy of anything: almost none has a refusal.
+priv fn is_usable(facts: SpriteFacts) -> bool {
+    if facts.refusals.len() > 0 || !std.bytes.is_valid_utf8(facts.name) { return false }
+    if facts.kind.plain() is .Some(own) { return own.frames >= 0 && std.bytes.is_valid_utf8(own.texture) }
+    match facts.kind { .CorneredTile(_) | .Text(_) | .Resizeable(_) => (try usable(facts)) is .Ok(_), _ => true }
+}
+/// The lines of `Refused.of` alone.
+pub fn refused_lines(files: [(str, Sprites)]) -> Vec<str> {
+    let out: Vec<str> = []
+    for (path, file) in files {
+        for refusal in file.refusals { out.push("$path: ${refusal.text()}") }
+        for facts in file.sprites { if !is_usable(facts) && (try usable(facts)) is .Err(refused) { out.push(refused_line(path, facts, refused.why)) } }
+    }
+    out
+}
+priv fn refused_line(path: str, facts: SpriteFacts, why: str) -> str { "$path: sprite ${game.text.quoted(std.text.from_utf8_lossy(facts.name))} is refused: $why" }
 /// The sprites that can't be shown, by name, and a line for each refusal.
 @derive(Eq)
 pub struct Refused { pub names: std.BTreeMap<str, str>, pub lines: Vec<str> }
@@ -410,8 +427,7 @@ pub fn Refused.of(files: [(str, Sprites)]) -> Refused {
             match shown {
                 .Ok(own) => { let _ = out.names.remove(own.0) }
                 .Err(refused) => {
-                    let name = std.text.from_utf8_lossy(facts.name)
-                    out.lines.push("$path: sprite ${game.text.quoted(name)} is refused: ${refused.why}")
+                    out.lines.push(refused_line(path, facts, refused.why))
                     let own = try std.text.from_utf8_slice(facts.name)
                     if own is .Ok(known) { out.names.insert(known.clone(), "$path: ${refused.why}") }
                 }

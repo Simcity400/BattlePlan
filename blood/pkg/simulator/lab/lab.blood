@@ -60,8 +60,8 @@ pub fn Lab.open(layers: content.layers.Layers, starts: Starts, rules: Result<Vec
 /// The game's texts in `LANGUAGE`.
 pub fn texts(layers: content.layers.Layers) -> content.texts.localisation.Localisation needs { content.Reading } fails { content.Failure } {
     // Without visual mods they are those that the map shows in this language, and are kept under its name for them.
-    let (name, form) = if layers.presentation().without_overlays() is .None { ("texts-$LANGUAGE", "2 $LANGUAGE") } else { ("simulator-texts", "1") }
-    layers.kept(name, form, { stack => try content.texts.localisation.read(stack, LANGUAGE) })?
+    if layers.presentation().without_overlays() is .None { return content.texts.localisation.kept(layers, LANGUAGE)? }
+    layers.kept_joined("simulator-texts", "2", { stack => try content.texts.localisation.read(stack, LANGUAGE) })?
 }
 
 /// What the catalogue and the navies come to.

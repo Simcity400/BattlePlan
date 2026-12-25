@@ -183,52 +183,56 @@ pub fn observe_files(layers: content.layers.Layers, language: str) needs { conte
     let _ = layers.scan_paths(paths, false, { _, _ => 0u8 })?
 }
 
-/// A text with the first plain file that has it; none for one that only a `replace` file has.
-priv struct Kept { file: Option<u64>, value: str }
+/// The texts of one file as they come: their keys and values one behind the other, and how long each is.
+@derive(content.kept.Keep)
+priv struct FileTexts { texts: str, rows: Vec<(u32, u32)>, logged: Vec<str>, refused: Vec<str> }
+priv fn FileTexts.of(move parsed: ParsedFile) -> FileTexts {
+    let ParsedFile { entries, logged, refused, .. } = move parsed
+    let bytes: u64 = 0
+    for (key, value) in entries { bytes += key.len() + value.len() }
+    let texts = std.bytes.Bytes.with_capacity(bytes)
+    let rows: Vec<(u32, u32)> = Vec.with_capacity(entries.len())
+    for (key, value) in entries {
+        texts.push_str(key)
+        texts.push_str(value)
+        rows.push((key.len().to_u32(), value.len().to_u32()))
+    }
+    FileTexts { texts: std.bytes.Bytes.into_str_lossy(move texts), rows, logged, refused }
+}
 priv fn read_one(layers: content.layers.Layers, file: TextFile, language: str) -> ParsedFile needs { content.Reading } fails { content.Failure } {
     let path = content.layers.normalize_path(file.path)?
     parse_file(if layers.unproven_layer(file.layer) is .Some(_) { layers.read_unproven(file.layer, path)? } else { layers.read(path)? }, language)
 }
 
+/// Every text of the stack, from an earlier opening if the files are the same.
+pub fn kept(layers: content.layers.Layers, language: str) -> Localisation needs { content.Reading } fails { content.Failure } { layers.kept_joined("texts-${content.layers.file_word(std.bytes.of_str(language))}", "3 $language", { stack => try read(stack, language) })? }
 /// Every text of the stack. The first file that has a text counts, but one in a `replace` folder goes over all.
 pub fn read(layers: content.layers.Layers, language: str) -> Localisation needs { content.Reading } fails { content.Failure } {
     let own = carried(layers, language)
     let files = text_files(layers, own)?
-    let map: Map<str, Kept> = Map.new()
     let (logged, refused, duplicates): (Vec<str>, Vec<str>, Vec<str>) = ([], [], [])
     // Texts of layers that the game did not prove it loaded.
     let unproven: std.BTreeMap<u64, std.BTreeSet<str>> = std.BTreeMap.new()
-    let from: u64 = 0
-    while from < files.len() {
-        layers.check_stop()?
-        let to = std.num.min(from + 64, files.len())
-        let read = std.tasks.par_map(files.view_of()[from..to]) { file => try read_one(layers, file, own) }
-        for at in from..to {
-            let parsed = match read[at - from] { .Ok(told) => told, .Err(failure) => fail failure.clone() }
-            let shown = std.text.from_utf8_lossy(files[at].path)
-            if layers.unproven_layer(files[at].layer) is .Some(_) {
-                add_keys(mut unproven, files[at].layer, parsed.entries)
-                continue
-            }
-            for (key, value) in parsed.entries {
-                let before = map.index_of(key) catch { std.NotFound {} => std.u64.MAX }
-                if before == std.u64.MAX {
-                    map.insert(key.clone(), Kept { file: if files[at].replaces { .None } else { .Some(at) }, value: value.clone() })
-                    continue
-                }
-                let kept = map.values_view()[before].file
-                if files[at].replaces {
-                    map.insert(key.clone(), Kept { file: kept, value: value.clone() })
-                } else if kept is .Some(first) {
-                    duplicates.push("$key ${std.text.from_utf8_lossy(files[first].path)} $shown")
-                } else {
-                    map.insert(key.clone(), Kept { file: .Some(at), value: value.clone() })
-                }
-            }
-            for line in parsed.logged { logged.push("$shown:$line") }
-            for line in parsed.refused { refused.push("$shown:$line") }
-        }
-        from = to
+    let proven = [at for at in 0..files.len() if layers.unproven_layer(files[at].layer) is .None]
+    for file in files { if layers.unproven_layer(file.layer) is .Some(_) { add_keys(mut unproven, file.layer, read_one(layers, file, own)?.entries) } }
+    let parts = [files[at].path.clone() for at in proven]
+    let shelf = layers.shelf("texts", "1 $own", [])
+    let (held, left) = layers.taken<FileTexts>(shelf, parts)
+    let made = std.tasks.par_map_dynamic(left, 1) { at => layers.part(shelf, parts[at], { stack => match (try read_one(stack, files[proven[at]], own)) { .Ok(parsed) => .Ok(FileTexts.of(parsed)), .Err(failure) => .Err(failure) } }) }
+    let read = layers.parts(shelf, held, made)?
+    let (bytes, count): (u64, u64) = (0, 0)
+    for file in read {
+        bytes += file.texts.len()
+        count += file.rows.len()
+    }
+    let gathered = Gathered.room_for(bytes, count)?
+    for number in 0..read.len() {
+        let file: view FileTexts = read[number]
+        let shown = std.text.from_utf8_lossy(parts[number])
+        for line in file.logged { logged.push("$shown:$line") }
+        for line in file.refused { refused.push("$shown:$line") }
+        // The first plain file counts, and over it the last of a `replace` folder. Those lie behind the plain ones.
+        for (key, first) in gathered.add(file.texts, file.rows, number.to_u32(), files[proven[number]].replaces) { duplicates.push("$key ${std.text.from_utf8_lossy(parts[first.to_u64()])} $shown") }
     }
     let reach = content.layers.reach.of(layers)
     for (layer, below, path) in reach.text_copies() { add_keys(mut unproven, layer, parse_file(layers.read_copy(below, path)?, own).entries) }
@@ -241,14 +245,17 @@ pub fn read(layers: content.layers.Layers, language: str) -> Localisation needs 
         let name = layers.layer(layer).name()
         let why: str = if layers.unproven_layer(layer) is .Some(told) { told.to_owned() } else { "" }
         keys.for_each { key =>
-            let _ = map.remove(key)
             if !withheld.contains(key) { withheld.insert(key.clone(), "the text $key is withheld: $name defines it, and $why") }
         }
         refused.push("${keys.len()} texts that $name defines are withheld: $why")
     }
-    let entries: std.BTreeMap<str, str> = std.BTreeMap.new()
-    for (key, kept) in move map.into_entries() { entries.insert(key, kept.value) }
-    let out = content.texts.localisation.Localisation.packed_from(own, entries)?
+    // What an unproven layer says over is known of no other.
+    if unproven.len() > 0 {
+        let gone: std.BTreeSet<str> = std.BTreeSet.new()
+        unproven.for_each { _, keys => keys.for_each { key => let _ = gone.insert(key.clone()) } }
+        gathered.leave_out(gone)
+    }
+    let out = gathered.finish(own)
     out.logged = logged
     out.refused = refused
     out.duplicates = duplicates
