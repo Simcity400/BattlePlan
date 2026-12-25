@@ -416,8 +416,11 @@ priv fn record.file.TableDirectory.lies_behind(table: record.file.TableDirectory
     !extents.any({ extent => extent.offset < floor })
 }
 
-/// Writes the root behind everything it names. The sections are on the disk before it, so that a root that can be read never
-/// names one that is not there.
+/// How much a disk writes whole or not at all.
+priv const SECTOR: u64 = 512
+
+/// Writes the root behind everything it names, and the footer once all of that is on the disk: whoever finds a footer after a power cut finds
+/// its revision whole. The footer lies within one sector, so that there is never half of one.
 fn Writer.publish(mut writer: Writer, move open: Vec<record.file.RunRef>) needs { Writing } fails { NotWritten } {
     if writer.is_list_old {
         let raw = encode_run_list(writer.finished)
@@ -425,11 +428,12 @@ fn Writer.publish(mut writer: Writer, move open: Vec<record.file.RunRef>) needs 
         writer.is_list_old = false
     }
     let root = encode_root(record.file.Root { revision: writer.newest.number + 1, facts: writer.facts.clone(), forms: writer.forms.clone(), finished: writer.finished_list, open, named: writer.named.clone() })
+    let over = (writer.file.len() + root.len()) % SECTOR
+    if over > SECTOR - record.file.FOOTER_BYTES { writer.file.append(Vec.zeroed_u8(SECTOR - over))? }
+    let at = writer.file.len()
+    writer.file.append(root)?
     writer.file.sync()?
-    let tail = std.bytes.Bytes.with_capacity(root.len() + record.file.FOOTER_BYTES)
-    tail.push_bytes(root)
-    tail.push_bytes(encode_footer(writer.file.len(), root))
-    writer.file.append(tail)?
+    writer.file.append(encode_footer(at, root))?
     writer.file.sync()?
     writer.newest = record.file.RevisionPlace { number: writer.newest.number + 1, length: writer.file.len(), digest: record.file.digest_of(root) }
 }
