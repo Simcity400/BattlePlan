@@ -83,3 +83,4 @@ void sys_process_close(uint64_t process) { close((int)(process >> 32) - 1); }
 
 uint64_t sys_heap_committed(void) { struct mallinfo2 held = mallinfo2(); return held.arena + held.hblkhd; }
 int32_t sys_heap_segmented(void) { return 0; }
+void sys_heap_return_kept(void) {}

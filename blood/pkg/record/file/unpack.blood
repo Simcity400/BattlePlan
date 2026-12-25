@@ -13,6 +13,10 @@ const BASE_BYTES: u64 = 25
 @derive(Copy, Eq)
 pub enum ZstdDecoder { Library, Own }
 
+/// The most room for stored bytes that is kept for the next section. What unpacks a longer one takes many times as long as to make its room, and nobody
+/// needs the stored bytes while the section is decoded: with as many threads as there are, that is where an opening has its most memory.
+const STORED_KEPT: u64 = 131_072
+
 /// Keeps a decoder's working memory from one section to the next. Each thread has its own.
 pub linear struct Unpacker {
     priv zstd: codec.zstd.Unpacker
@@ -53,7 +57,7 @@ fn Unpacker.read(mut u: Unpacker, fd: std.os.Fd, length: u64, extent: Extent, mu
         read_stored(fd, length, extent, mut stored)?
         u.unpack_section(fd, length, extent, stored.view_of(), mut room)?
     }
-    u.stored = move stored
+    if stored.cap() <= STORED_KEPT { u.stored = move stored }
     done?
 }
 
@@ -95,7 +99,12 @@ priv fn Unpacker.unpack_into(mut u: Unpacker, codec: Codec, stored: [u8], raw: u
     check_length(length, raw)?
 }
 
-priv fn make_room(mut room: Vec<u8>, raw: u32) { if room.len() < raw.to_u64() { room = Vec.zeroed_u8(raw.to_u64()) } }
+priv fn make_room(mut room: Vec<u8>, raw: u32) {
+    if room.len() < raw.to_u64() {
+        room = []   // so that the short one is not held beside the new one
+        room = Vec.zeroed_u8(raw.to_u64())
+    }
+}
 
 priv fn check_length(length: u64, raw: u32) fails { Refused } { if length != raw.to_u64() { fail damaged("a section", "decompresses to $length bytes, not $raw") } }
 

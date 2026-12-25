@@ -62,7 +62,10 @@ fn main() {
                     pace::start();
                     pace::stop();
                 }
-                2001 => {
+                2001 | 2004 => {
+                    if turn.operation == 2004 {
+                        engine_heap::return_freed_memory_promptly();
+                    }
                     let at = asked.hours[turn.input % asked.hours.len()];
                     pace::start();
                     pace::wait();
@@ -73,6 +76,12 @@ fn main() {
                     let planes = asked.read(&reader, &line, &generation, at);
                     pace::stop();
                     tell(hours::digest(&planes));
+                    if turn.operation == 2004 {
+                        drop(planes);
+                        drop(line);
+                        drop(reader);
+                        engine_heap::return_freed();
+                    }
                 }
                 2002 | 2010 => {
                     let at = asked.hours[(turn.input + round) % asked.hours.len()];

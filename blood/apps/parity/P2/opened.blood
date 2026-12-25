@@ -54,3 +54,32 @@ pub fn tell_opening(path: str, with_threads: bool, mut out: std.bytes.Bytes) -> 
     out.push_bytes(steps.out.view_of())
     0
 }
+
+/// How many openings may still warm up the threads' own memory, and how much more a later one may hold than any of these.
+priv const FIRST_OPENINGS: u64 = 20
+priv const MORE_HELD: u64 = 4_194_304
+
+/// Opens the recording again and again and gives freed memory back behind each, as the app does. Windows' heap stops handing back what is freed after
+/// about forty of them, 14 MiB of Spain, unless `sys.heap.return_freed` asks for it in the one way that helps.
+pub fn open_again(path: str, times: u64, mut out: std.bytes.Bytes) -> u8 needs { record.file.Reading, std.tasks.Tasks, sys.process.Native, sys.heap.Native } fails { Failed } {
+    let (first, later): (u64, u64) = (0, 0)
+    for at in 0..times {
+        read_all_epochs(path)?
+        sys.heap.return_freed()
+        let held = sys.process.memory().private
+        if at < FIRST_OPENINGS { first = std.num.max(first, held) } else { later = std.num.max(later, held) }
+    }
+    out.push_str("$times openings: ${mib(first)} MiB committed at most after the first $FIRST_OPENINGS, ${mib(later)} after a later one\n")
+    if later > first + MORE_HELD { 1 } else { 0 }
+}
+
+/// Opens the recording and decodes every column of its last run at the run's last hour, some on each thread.
+priv fn read_all_epochs(path: str) needs { record.file.Reading, std.tasks.Tasks } fails { Failed } {
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let on = record.file.Recording.open(path, mut unpacker) catch { why => fail Failed { message: why.text() } }
+    defer on.close()
+    let _ = on.take_links()
+    on.hold_epochs()
+    let _ = record.hour.Histories.of(on, mut unpacker)
+}
