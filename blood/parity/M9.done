@@ -1,0 +1,44 @@
+Unit M9: pkg/map/models, and pkg/map/base/tied_blocks.blood
+commit     348cb79b30 on blood/M9, with blood/map-joined at 595a7f3650. Judged program: --final, SHA-256 13981007d9a5
+reference  crates/ at the commit of blood/M9-reference, asked by blood/apps/parity/M9/reference (reference.py lays it in and builds it)
+compiler   the pin of blood/toolchain/pin.toml; the patched one accepts it and passes the same tests
+reader     none yet
+
+COMPARED
+The whole, on Boat (Wine 9), with the program of 0b184feca8 (SHA-256 7341b7954d48):
+    every model and pose of the plain game      16 of 16 parts   14,702 groups   809,286 lines, 0 differ
+    every model and pose of a total conversion  16 of 16 parts    7,569 groups   331,132 lines, 0 differ
+    a share of them with two made visual mods                       250 groups    19,487 lines, 0 differ
+    crowds: all 60 of the plain game, 26 of five other stacks     1,321 groups   138,559 lines, 0 differ
+    table of seven stacks                                         8,719 groups   106,436 lines, 0 differ
+    ways                                                              1 group      3,000 lines, 0 differ
+    all: 32,562 groups, 1,407,900 lines, 0 differ; commands: {'=== exit 0': 44}
+    The mods of the campaign's stack and of uk8's bring no mesh, movement or entity, so their models are the plain game's.
+    1,649 times how far a model reaches was one apart in the last place, as Wine's hypot is; on Windows the two are equal.
+Behind it came what a shard copies and lets go of (3802a913c1, 1ce11fe1fb, 348cb79b30) and the refusal `portrait`. That was compared again, not
+the whole: with 1ab32a458862, the program of 3802a913c1, on Boat all 60 crowds of the plain game, 14 of three other stacks, two tables and
+shares of models and poses of four stacks: 0 differ.
+On Windows with the RTX 5090, with the judged program itself:
+    pictures of the plain game, 24 scenes          311 pictures, 0 differ
+    pictures with two visual mods, 3 scenes         39 pictures, 0 differ
+    the wall scene and seven more                   73 pictures, 0 differ
+    all: 46 groups, 5,058 lines, 0 differ. Every picture shows something. In half of the kinds some models came through a shard
+
+WRONG VALUES
+12, in twelve lines of ten files, all found; without one nothing differs. Two were missed at first, because no case reached them: things around
+the map of which only some are shown (the made stack `few` is new since then) and the edge of the map's copies (other scenes). They were found
+with the programs of 0b184feca8 and 3802a913c1, and not looked for again with the last one.
+
+TESTS
+python tools/blood.py test pkg/map/models
+    ok listed=0 picked=4 executed=4 passed=4 failed=0 skipped=0 refused=0
+The same with the patched compiler, BLOOD_RT_SCRUB=1, --guard and BLOOD_CPU=generic, on 348cb79b30.
+
+COST: M9.toml. The table is older than the reported state and was not measured again on Boat; it says so. One round here with the last program:
+whole pictures of 600 unlike figures 6 to 18 times faster than the Rust app's.
+
+NOT COVERED
+    `Crowd.finish`, `ModelsView.forget_pixels` and the pictures of a figure that is followed: they need the whole picture (M2) and M5's word.
+    The words for strikes that cannot be shown (strikes_cut_off, _unavailable, _not_recorded, _unplaced): nobody calls them yet (M14).
+    `Library.programs` of a shard: a unit test, no comparison.
+    `portrait` refuses every name: it is written in the round after the review.

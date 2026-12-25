@@ -121,6 +121,14 @@ its worker there, as it is shipped, and spreads playing over all processors; our
 The first picture is left out: the Rust app makes its pipelines in it, ours in `ModelsView.open` before, so the two say nothing about each
 other. Under ten times faster stay `record`, which is one set of calls into wgpu for each draw, and `animate` of very many units: a step for
 each of some ten parts of every figure, and the joints that lead to each sound and puff of smoke."""
+joining = """
+Models that join while the film runs, here on Windows with the last program, one round, 157 models and 8 new ones: cutting the shards 0.9 to 1.3
+milliseconds, merging the library 0.12, merging the art 0.01, all between two pictures and once for each unit type seen for the first time. The
+copies of names and numbers are what cutting costs. That is more than the 20 microseconds of settled-map.md. The Rust side was not timed for it."""
+memory = """
+What the heap has from the system when it has given back what nobody uses, on Windows, 600 unlike figures of 400 entities: the Rust app 230 MB
+before they are read, 357 with them, 395 behind the last picture; ours 459, 464 and 516. So the models add 165 MB there and 56 here. That ours
+begins higher is the basis (M1), of which this comparison loads more than the Rust side does."""
 
 [[cost]]
 step = "load"
