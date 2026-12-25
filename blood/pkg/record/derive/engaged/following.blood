@@ -17,6 +17,8 @@ pub struct MarksFold {
 
 /// How many hours are read together. More take more memory, fewer read the beginnings of the sections more often.
 priv const HOURS_AT_ONCE: i32 = 1_024
+/// After how many tables that had to be read anew for an hour somebody else gets a word. Beginning a stretch costs less than that many.
+priv const READS_AT_ONCE: u32 = 64
 
 /// Before the first hour of a run.
 pub fn MarksFold.of_run(run: record.file.RunDirectory) -> MarksFold { MarksFold.at(run.run, run.first, run.start.join is .Some(_), run.start.loaded == .Some(run.first)) }
@@ -30,11 +32,12 @@ pub fn MarksFold.at(run: u32, first: i32, joined: bool, loaded: bool) -> MarksFo
 pub fn MarksFold.next(own: MarksFold) -> i32 { own.next }
 
 /// Goes on up to `through` and gives the marks of the hours that it passed, from hour `told_from` on. `goes_on` is asked after every
-/// `HOURS_AT_ONCE` hours; whoever says no goes on another time. It belongs on a thread of its own.
+/// `HOURS_AT_ONCE` hours, and sooner where damage has tables read hour by hour; whoever says no goes on another time. Each call gets further by
+/// an hour at least. It belongs on a thread of its own.
 pub fn MarksFold.follow(mut own: MarksFold, on: record.file.Recording, through: i32, told_from: i32, goes_on: () -> bool) -> RunMarks needs { record.file.Reading, std.tasks.Tasks } {
     let writer = MarksWriter.new(own.run, std.num.max(own.next, told_from))
     while own.next <= through {
-        own.pass(on, std.num.min(through, own.next.saturating_add(HOURS_AT_ONCE - 1)), told_from, mut writer)
+        own.pass(on, std.num.min(through, own.next.saturating_add(HOURS_AT_ONCE - 1)), told_from, goes_on, mut writer)
         if !goes_on() { break }
     }
     writer.done()
@@ -64,8 +67,8 @@ priv fn needs_battle(table: record.tables.Table) -> Option<CombatKind> {
 /// What the countries of an hour are read from.
 priv fn is_of_countries(table: record.tables.Table) -> bool { table is .CountryLinks | .Players | .HumanControllers | .FactionMembers | .WarRelations | .Subjects | .CountryCounterInputs | .ReservedCountryNaming }
 
-/// The hours from `own.next` to `until`.
-priv fn MarksFold.pass(mut own: MarksFold, on: record.file.Recording, until: i32, told_from: i32, mut writer: MarksWriter) needs { record.file.Reading, std.tasks.Tasks } {
+/// The hours from `own.next` to `until`, or fewer when many tables have to be read anew and `goes_on` says no.
+priv fn MarksFold.pass(mut own: MarksFold, on: record.file.Recording, until: i32, told_from: i32, goes_on: () -> bool, mut writer: MarksWriter) needs { record.file.Reading, std.tasks.Tasks } {
     let kept = record.hour.Kept.nothing()
     let first = own.next
     let wishes = wishes_between(on, kept, own.run, first, until)
@@ -82,7 +85,12 @@ priv fn MarksFold.pass(mut own: MarksFold, on: record.file.Recording, until: i32
     }
     let frame = record.derive.Frame.empty(first)
     let is_new = true
+    let reads: u32 = 0
     for hour in first..until + 1 {
+        if reads >= READS_AT_ONCE {
+            if !goes_on() { return }
+            reads = 0
+        }
         frame.hour = hour
         let (changed, countries_changed) = (is_new, is_new)
         for at in 0..walks.len() {
@@ -95,7 +103,7 @@ priv fn MarksFold.pass(mut own: MarksFold, on: record.file.Recording, until: i32
             if !walks[at].is_left && walks[at].planes.held.holds(hour) { continue }
             changed = true
             if is_of_countries(table) { countries_changed = true }
-            walks[at].go_to(on, kept, steps[at], hour)
+            if walks[at].go_to(on, kept, steps[at], hour) { reads += 1 }
             frame.put(record.derive.held_at(walks[at].wanted, walks[at].keys, walks[at].refused, walks[at].planes))
         }
         own.next = hour + 1
@@ -135,12 +143,14 @@ priv fn wishes_between(on: record.file.Recording, kept: record.hour.Kept, run: u
     wishes
 }
 
-/// Takes a table to another hour: by its steps, or read anew where they do not lead there.
-priv fn Walk.go_to(mut walk: Walk, on: record.file.Recording, kept: record.hour.Kept, steps: record.hour.Steps, hour: i32) needs { record.file.Reading, std.tasks.Tasks } {
+/// Takes a table to another hour: by its steps, or read anew where they do not lead there. Whether it had to be read.
+priv fn Walk.go_to(mut walk: Walk, on: record.file.Recording, kept: record.hour.Kept, steps: record.hour.Steps, hour: i32) -> bool needs { record.file.Reading, std.tasks.Tasks } {
     walk.is_left = false
-    if walk.planes.at.hour == hour { return }
+    if walk.planes.at.hour == hour { return false }
     let moved = record.hour.Moved.nothing()
-    if !walk.planes.step(steps, hour, mut moved) { walk.read_at(on, kept, hour) }
+    if walk.planes.step(steps, hour, mut moved) { return false }
+    walk.read_at(on, kept, hour)
+    true
 }
 
 priv fn Walk.read_at(mut walk: Walk, on: record.file.Recording, kept: record.hour.Kept, hour: i32) needs { record.file.Reading, std.tasks.Tasks } {
