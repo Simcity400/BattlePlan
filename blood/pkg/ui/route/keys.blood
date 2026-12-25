@@ -140,7 +140,7 @@ fn Router.press_key(mut r: Router, layers: [Layer], focused: Option<Place>, key:
     let types = if focused is .Some(p) { p.sense.types } else { false }
     told.push(.Key { to: if focused is .Some(p) { .Some(p.key) } else { .None }, key, mods, repeat })
     let keeps = if focused is .Some(p) { p.sense.keeps } else { Keeps {} }
-    if focused is .Some(p) { if p.sense.clicks && !p.sense.types && (key is .Enter || key is .Space) { told.push(.Clicked { key: p.key, button: .Primary, count: 1, at: p.rect.centre(), mods, by_keys: true }) } }
+    if focused is .Some(p) { if p.sense.clicks && !p.sense.types && (key is .Enter || key is .Space) { told.push(.Clicked { key: p.key, count: 1, at: p.rect.centre(), mods, by_keys: true }) } }
     // Enter is the end of what is typed.
     if types && key is .Enter && !mods.ctrl { return r.focus(layers, .None, mut told) }
     let is_row_key = key is .Up || key is .Down
@@ -188,7 +188,7 @@ pub fn Router.asked(mut r: Router, layers: [Layer], key: draw.marks.Key, action:
     match action {
         .Click => {
             if !p.sense.clicks { return false }
-            told.push(.Clicked { key, button: .Primary, count: 1, at: p.rect.centre(), mods: window.input.Mods {}, by_keys: true })
+            told.push(.Clicked { key, count: 1, at: p.rect.centre(), mods: window.input.Mods {}, by_keys: true })
             true
         }
         .Focus => {

@@ -13,10 +13,10 @@ import random
 import tempfile
 
 import pace_judge
-from pace_judge import CORES, COUNTS, FOR_NOTHING, FORM, NOT_MET, Failed, Run, interval, median, middle, quantile, row_named, shown, student, tell
+from pace_judge import BY_THE_MEDIAN, CORES, COUNTS, FOR_NOTHING, FORM, GOAL, NOT_MET, Failed, Run, goal_ms, interval, mean, median, middle, quantile, row_named, shown, student, tell
 from pace_program import COUNT_STAGES, EMPTY_CACHE, SETTLED, Program, lengths, orders
 
-NOTHING, ONE, TWO, CHAIN, FIRST_IS_LONG, KEEPS, THREADS_END, TAKES_AND_GIVES, HANDS_OVER, WORKS_LATER, WAITS_UNTOLD, READS_A_FIELD, UNEVEN_STAGES, OTHERS_WORK_ON, OTHERS_WORK_ASIDE, SIDE_BY_SIDE, HANDED_UNSAID, HANDED_TWICE, WAITS_SO_LONG, WAITS_TWICE, OTHERS_MARK, LOCKED_OUT, WAITS_LOCKED_OUT, HELPS_THE_HELPER, WAITS_BETWEEN, LONG_WORK = range(26)
+NOTHING, ONE, TWO, CHAIN, FIRST_IS_LONG, KEEPS, THREADS_END, TAKES_AND_GIVES, HANDS_OVER, WORKS_LATER, WAITS_UNTOLD, READS_A_FIELD, UNEVEN_STAGES, OTHERS_WORK_ON, OTHERS_WORK_ASIDE, SIDE_BY_SIDE, HANDED_UNSAID, HANDED_TWICE, WAITS_SO_LONG, WAITS_TWICE, OTHERS_MARK, LOCKED_OUT, WAITS_LOCKED_OUT, HELPS_THE_HELPER, WAITS_BETWEEN, LONG_WORK, CARD_COMES_AFTER, CARD_IS_AWAITED = range(28)
 SAID = "f23b0fd46474a52f"
 PROGRAMS = ("rust", "blood", "control")
 SIDES = (*PROGRAMS, *(side + "_added" for side in PROGRAMS))
@@ -38,14 +38,18 @@ def held_by_interval(times, ratio):
 
 def made_up(ratio=0.08, rust_ms=1.0, row=None, clock="thread", at=0, control=1.0, added=1.0, rates=1.0, past=0.5, answers=None, behind=None, settled=None, inputs=1,
             starts_scatter=0.0, tail=(1.0, 1.0), memory=(100.0, 80.0), peak=None, card=(0.0, 0.0), card_ms=(0.0, 0.0), sends=(1, 1), cards=(1, 1), others=(1.0, 1.0), outside=(0.0, 0.0), untold_ms=None,
-            starts=20, pairs=6, count=10, cores=CORES, given=None, emptied=False, began="2026-01-01 10:00:00", ended="2026-01-01 10:10:00", programs=None, spikes=None, first=None, first_cards=None, first_card_ms=None, operation=0, asked=0, recording="r"):
+            starts=20, pairs=6, count=10, cores=CORES, given=None, emptied=False, began="2026-01-01 10:00:00", ended="2026-01-01 10:10:00", programs=None, spikes=None, first=None, first_cards=None, first_card_ms=None, spikes_of=(), operation=0, asked=0, recording="r"):
     """The lines of a run made up of these. Pairs are (Rust, Blood). `answers` and `behind` are functions of side, pair and round,
     `untold_ms` one of side, pair, round and start: what passes in it beyond the chain, and whether that is in a wait that was told of.
     The pair of the first turn after the start is "first". `starts_scatter` is how far Blood's starts lie to both sides, `tail` how much
     longer one round in ten takes, `peak` what was held at most, in MiB like `memory` and `card`. `card_ms` is how much of a round the
     card takes, `sends` and `cards` how many sends and times of it a program tells of, `others` how much more all threads do than the
     chain says. `spikes` names for a side the one round of a start, by pair and place, that takes so many times as long, `first` how
-    much longer the first round after the start takes, `first_cards` and `first_card_ms` what the program tells of the card in the first turn alone."""
+    much longer the first round after the start takes, `first_cards` and `first_card_ms` what the program tells of the card in the first turn alone, `spikes_of`
+    the starts in which Blood's first round takes a hundred times as long. `added` is the share of the work added to Blood that shows:
+    a tenth of its length, in a row with a goal in milliseconds at least a tenth of that."""
+    least_added = 0.1 * row_named(row).get("goal_ms", 0) if row else 0
+    added_ms = {"rust": max(least_added, 0.1 * rust_ms), "blood": max(least_added, 0.1 * rust_ms * ratio)}
     rng = random.Random(3)
     peak = peak or memory
 
@@ -53,7 +57,7 @@ def made_up(ratio=0.08, rust_ms=1.0, row=None, clock="thread", at=0, control=1.0
         return cards[ours] if pair != "first" or first_cards is None else first_cards
 
     base = {"rust": rust_ms, "blood": rust_ms * ratio, "control": rust_ms * control}
-    more = {"rust_added": 0.1 * rust_ms, "control_added": 0.1 * rust_ms, "blood_added": 0.1 * rust_ms * ratio * added}
+    more = {"rust_added": added_ms["rust"], "control_added": added_ms["rust"], "blood_added": added_ms["blood"] * added}
     said, off = answers or (lambda side, pair, place: "a"), behind or (lambda side, pair, place: 0)
     names = {"rust": "r", "blood": "b", "control": "r"} | (programs or {})
     lines = [{"kind": "pairs", "form": FORM, "operation": operation, "input": asked, "clock": clock, "at": at, "name": row or "made up", "row": row, "began": began, "count": count, "warm": 0, "cores": cores, "threads": 2,
@@ -64,7 +68,7 @@ def made_up(ratio=0.08, rust_ms=1.0, row=None, clock="thread", at=0, control=1.0
         where, factor = (spikes or {}).get(side, (None, 1))
         shift = math.exp(starts_scatter if start % 2 else -starts_scatter) if ours else 1
         for place in range(count):
-            slower = shift * (tail[ours] if place == 9 else 1) * (factor if (pair, place) == where else 1) * (first or {}).get(side, 1) ** (pair == "first" and place == 0)
+            slower = shift * (tail[ours] if place == 9 else 1) * (factor if (pair, place) == where else 1) * (first or {}).get(side, 1) ** (pair == "first" and place == 0) * (100 if start in spikes_of and side == "blood" and (pair, place) == ("first", 0) else 1)
             length = 1e6 * (base[side.removesuffix("_added")] * rng.gauss(1, 0.01) * slower + more.get(side, 0))
             on_card = length if clock == "card" else (first_card_ms if ours and pair == "first" and first_card_ms else card_ms[ours]) * 1e6
             waits_ms, waited = untold_ms(side, pair, place, start) if untold_ms else (0, 0)
@@ -76,7 +80,7 @@ def made_up(ratio=0.08, rust_ms=1.0, row=None, clock="thread", at=0, control=1.0
     for start in range(starts):
         lines.append({"start": start, "probes": {side: (100.0, 1.0) for side in PROGRAMS}, "rates": {side: 4.7e9 * (rates if side == "blood" else 1) for side in PROGRAMS},
                       "given": {side: 2 * CORES for side in PROGRAMS} | (given or {}), "first": {side: turn(side, start, "first") for side in PROGRAMS},
-                      "floor": dict.fromkeys(("rust", "blood"), 200.0), "added_ns": {"rust": rust_ms * 1e5, "blood": rust_ms * ratio * 1e5}})
+                      "floor": dict.fromkeys(("rust", "blood"), 200.0), "added_ns": {side: ms * 1e6 for side, ms in added_ms.items()}})
         lines += [{"start": start, "pair": pair, "at": asked, "sides": {side: turn(side, start, pair) for side in SIDES}} for pair in range(pairs)]
         if settled:
             lines += [{"start": start, "at": each, "exact": [settled] * count} for each in (asked, "first")]
@@ -99,8 +103,8 @@ def prove_judging(check):
     def stage(before, waited=0, after=0.0, busiest=0.0, helpers=0.0, timer=0.0, alone=None, gave_up=0):
         return {"wall": 9e6, "alone": (9 if alone is None else alone) * 1e6, "ran": before * 1e6, "before": before * 1e6, "after": after * 1e6, "busiest": busiest * 1e6, "helpers": helpers * 1e6, "timer": timer * 1e6, "waited": waited, "gave_up": gave_up}
 
-    def counted(stages, card=0.0, by="chain"):
-        return lengths({**dict.fromkeys(("thread", "wall", "process", "outside", "behind", "cards", "sent"), 0), "card": card, "stages": stages}, 4)[by] / 1e6
+    def counted(stages, card=0.0, awaited=0.0, by="chain"):
+        return lengths({**dict.fromkeys(("thread", "wall", "process", "outside", "behind", "cards", "sent"), 0), "card": card, "awaited": awaited, "stages": stages}, 4)[by] / 1e6
 
     check("a chain of 3 ms of work while others do 5 and 8 that nobody waits for, ms", counted([stage(3, busiest=5, helpers=8)]), 3, 0)
     check("a chain of 1 ms, then 2 beside a helper of 3, ms", counted([stage(1, 1, after=2, busiest=3, helpers=3)]), 4, 0)
@@ -114,11 +118,16 @@ def prove_judging(check):
     check("9 ms pass and the thread ran 3, and it gave up the processor by itself: untold, ms", counted([locked_out], by="untold"), 6, 0)
     check("the same while the card works 6 ms: untold, ms", counted([locked_out], 6e6, by="untold"), 6, 0)
     check("1 ms, then 8 that pass in a wait for a helper's 2: how much longer, ms", counted([helped], by="longer"), 6, 0)
-    check("the same with 5 ms of the card: how much longer, ms", counted([helped], 5e6, by="longer"), 1, 0)
+    check("the same with 5 ms of the card behind the clock: how much longer, ms", counted([helped], 5e6, by="longer"), 6, 0)
+    check("the same with 5 ms of the card that the frame waited for: how much longer, ms", counted([helped], 5e6, 5e6, by="longer"), 1, 0)
+    for_the_card = stage(0, 1, alone=0)
+    check("a wait for a helper, 9 ms for the card's 8, and 2 of the card behind the clock: how much longer, ms", counted([helped, for_the_card], 10e6, 8e6, by="longer"), 7, 0)
+    check("the same: the chain, ms", counted([helped, for_the_card], 10e6, 8e6), 13, 0)
     check("the same with a wait of the thread's own before it: untold and longer, ms", counted([sent], by="untold") * 100 + counted([sent], by="longer"), 107, 0)
     check("no input left out in turns of 18 and a last one of 17", float(pace_judge.uneven(125, [(18 * at, 18) for at in range(6)] + [(108, 17)]) == ""), 1, 0)
-    check("the last of six left out", float("1 of the row's 6 inputs" in pace_judge.uneven(6, [(0, 5)] * 24)), 1, 0)
-    check("five of six done twice as often", float("one was done 24 times in a start and another 48 times" in pace_judge.uneven(6, [(0, 11)] * 24)), 1, 0)
+    check("the last of six left out", float(pace_judge.uneven(6, [(0, 5)] * 24) == "1 of the row's 6 inputs were left out: 5"), 1, 0)
+    check("many of 125 left out, and which", float(pace_judge.uneven(125, [(0, 10), (11, 3)]) == "112 of the row's 125 inputs were left out: 10, 14 to 124"), 1, 0)
+    check("five of six done twice as often, and which", float("some were done 24 times in a start and others 48 times: 0 to 4" in pace_judge.uneven(6, [(0, 11)] * 24)), 1, 0)
     plain = tell(Run(made_up()), quiet)
     check("a made-up run of 0.08: the ratio", plain["ratio"], 0.08, 0.001)
     check("a made-up run of 0.08: Rust's length, ms", plain["length_rust"][0] / 1e6, 1.0, 0.005)
@@ -214,20 +223,31 @@ def prove_rows(check):
     fails("as much work behind the clock as Rust", set(), ordinary, 0.8, outside=(45.0, 45.0))
     waits, card, own, cores, inputs = "no wait untold", "the card's time of every picture", "the row's own operation and recording", "held to four cores", "every input of the row"
     lengths_of = {"a tenth of Rust", "a tenth of the baseline"}
-    stays_open("0.02 ms in every round that the thread waits and does not say", {waits}, ordinary, 0.8, untold_ms=in_rounds(0.02, 0, "all"))
-    stays_open("the same in one round of a start", {waits}, ordinary, 0.8, untold_ms=in_rounds(0.02, 0, (4, 6)))
-    stays_open("the same in the very first round", {waits}, ordinary, 0.8, untold_ms=in_rounds(0.02, 0, ("first", 0)))
-    stays_open("the same in a picture that takes the card 2 ms", {waits}, ordinary, 0.8, card_ms=(2, 2), untold_ms=in_rounds(0.02, 0, "all"))
+    stays_open("0.025 ms in every round that the thread waits and does not say", {waits}, ordinary, 0.8, untold_ms=in_rounds(0.025, 0, "all"))
+    stays_open("the same in one round of a start", {waits}, ordinary, 0.8, untold_ms=in_rounds(0.025, 0, (4, 6)))
+    stays_open("the same in the very first round", {waits}, ordinary, 0.8, untold_ms=in_rounds(0.025, 0, ("first", 0)))
+    stays_open("the same in a picture that takes the card 2 ms", {waits}, ordinary, 0.8, card_ms=(2, 2), untold_ms=in_rounds(0.025, 0, "all"))
+    stays_open("the same in one round of one start among 1,400", {waits}, ordinary, 0.8, untold_ms=lambda side, pair, place, start: (0.025 * (side == "blood" and (pair, place, start) == (4, 6, 2)), 0))
     stays_open("2.3 ms that the thread waits, in a picture that takes the card 2.3", {waits} | lengths_of, ordinary, 0.8, card_ms=(2.3, 2.3), untold_ms=in_rounds(2.3, 0, "all"))
-    stays_open("the same in every tenth round, now here and now there", {waits}, ordinary, 0.8, untold_ms=lambda side, pair, place, start: (0.02 * ((place + start) % 10 == 0), 0))
-    fails("the same in every fiftieth round, now here and now there", set(), ordinary, 0.8, untold_ms=lambda side, pair, place, start: (0.02 * ((place + start + (0 if pair == "first" else pair)) % 50 == 0), 0))
-    fails("0.005 ms that the thread waits", set(), ordinary, 0.8, untold_ms=in_rounds(0.005, 0, "all"))
+    fails("0.015 ms that the thread waits", set(), ordinary, 0.8, untold_ms=in_rounds(0.015, 0, "all"))
+    named = tell(Run(row_run(ordinary, 0.8, untold_ms=lambda side, pair, place, start: (0.025 * (side == "blood" and (pair, place, start) == (4, 6, 2)), 0))), quiet)["conditions"][waits][1]
+    check(f"{ordinary['name']}, a wait that nobody told of: that its place is named", float("most of all for 25.00 us in start 3, pair 5, round 7" in named), 1, 0)
     fails("20 ms in every round, each time in all starts but one", set(), ordinary, 0.8, untold_ms=lambda side, pair, place, start: (20 * (start != place), 1))
+
+    def cold_in_most(side, pair, place, start):
+        return 200 * (side == "blood" and (pair, place) == (4, 6) and start != 7), 1
+
+    left_out = []
+    tell(Run(row_run(ordinary, 0.8, untold_ms=cold_in_most)), left_out.append)
+    check(f"{ordinary['name']}, one wait of 200 ms in all starts but one: that it is told as left out, and where", float("longer than in the best start: 0.00 us at the median, 200.000 ms in half of the starts in pair 5, round 7" in " ".join(left_out)), 1, 0)
     fails("waits 0.7 ms longer than what they were for, 4.4 in all", set(), ordinary, 0.8, untold_ms=in_rounds(0.7, 1, "all"))
     stays_open("waits 2.3 ms longer than what they were for, 6 in all", lengths_of, ordinary, 0.8, untold_ms=in_rounds(2.3, 1, "all"))
     stays_open("one wait 60 ms longer than what it was for", {slowest}, ordinary, 0.8, untold_ms=in_rounds(60, 1, (4, 6)))
     stays_open("the first wait after the start 60 ms longer than what it was for", {first, slowest}, ordinary, 0.8, untold_ms=in_rounds(60, 1, ("first", 0)))
     pan = row_named("dashboard_pan_warm_p50")
+    stays_open("0.012 ms in one round that nobody told of, where the goal is 0.099", {waits}, pan, 1, ratio=0.05, untold_ms=in_rounds(0.012, 0, (4, 6)))
+    fails("0.008 ms in every round that nobody told of, where the goal is 0.099", set(), pan, 1, ratio=0.05, untold_ms=in_rounds(0.008, 0, "all"))
+    stays_open("0.008 ms in one round that nobody told of, where a tenth of Rust is 0.06", {waits}, still, 0.6 / still["baseline_ms"], ratio=0.05, untold_ms=in_rounds(0.008, 0, (4, 6)))
     stays_open("0.19 ms in every round that nobody told of, where the goal is 0.099", {waits} | lengths_of, pan, 1, untold_ms=in_rounds(0.19, 0, "all"))
     stays_open("waits 0.03 ms longer than what they were for, where the goal is 0.099", lengths_of, pan, 1, untold_ms=in_rounds(0.03, 1, "all"))
     stays_open("the time of the card is missing in the first turn alone", {card}, ordinary, 0.8, first_cards=0)
@@ -259,9 +279,19 @@ def prove_rows(check):
     load = row_named("recording_first_open")
     fails("the first opening of each start alone takes 4 s, one of twenty", {first_goal}, load, 1, ratio=0.0005, starts=5, pairs=1, count=20, first={"blood": 100})
     stays_open("the first opening of each start alone waits 4 s longer than what for", {first_goal}, load, 1, ratio=0.0005, starts=5, pairs=1, count=20, untold_ms=in_rounds(4000, 1, ("first", 0)))
+    fails("an opening of 14 ms whose 100 ms of added work read as 115", set(), load, 1, ratio=14 / load["baseline_ms"], added=1.15, count=20)
+    for row, share, blood_ms in ((load, 1, 14), (load, 1, 150), (load, 1, 855), (drag, 3, 0.7), (drag, 3, 2)):
+        for seen in (0.0, 0.5, 1.3):
+            off = tell(Run(row_run(row, share, ratio=blood_ms / row["baseline_ms"] / share, added=seen, **({} if row is drag else {"count": 20}))), quiet)
+            check(f"{row['name']}, {blood_ms} ms, and {seen:.0%} of the added work is read back: that it counts for nothing", float(off["faults"] == ["what was added to blood is not read back"]), 1, 0)
+    fails("the first opening of one start in twenty takes 4 s", set(), load, 1, ratio=0.0005, pairs=1, count=20, spikes_of=[7])
+    fails("the first openings of two starts in twenty take 4 s", {first_goal}, load, 1, ratio=0.0005, pairs=1, count=20, spikes_of=[7, 8])
     stays_open("frames of 3 ms with waits 1.5 longer than what they were for", {whole, turn_goal, first_goal}, drag, 3, ratio=0.5, untold_ms=in_rounds(1.5, 1, "all"))
     fails("ten times the old baseline, which stood still", set(), still, 100, ratio=0.09)
     fails("a fifth of Rust", {"a tenth of Rust"}, still, 1, ratio=0.2)
+    third = row_named("dashboard_seek_warm_p50")
+    fails("waits 200 ms longer than what they were for, at one input of three", set(), third, 5, ratio=0.01, untold_ms=lambda side, pair, place, start: (200 * (side == "blood" and place % 3 == 2), 1))
+    stays_open("the same at two inputs of three", lengths_of, third, 5, ratio=0.01, untold_ms=lambda side, pair, place, start: (200 * (side == "blood" and place % 3 > 0), 1))
     times = [{"began": f"2026-01-01 1{at}:00:00", "ended": f"2026-01-01 1{at}:10:00"} for at in range(5)]
     good = [row_run(ordinary, 0.8, emptied=at == 1, **time) for at, time in enumerate(times[:3])]
 
@@ -305,13 +335,15 @@ def prove_rows(check):
     def three(row=ordinary, share=0.8, **changes):
         return [row_run(row, share, emptied=at == 1, **times[at], **changes) for at in range(3)]
 
-    waits = [*good[:2], row_run(ordinary, 0.8, untold_ms=in_rounds(0.02, 0, (4, 6)), **times[2])]
-    judged("a wait in one run that nobody told of, and in the others not", COUNTS, waits, but="on the free machine")
+    waits = [*good[:2], row_run(ordinary, 0.8, untold_ms=in_rounds(0.025, 0, (4, 6)), **times[2])]
+    judged("a wait in one run that nobody told of, and in the others not", FOR_NOTHING, waits, "no wait untold stays open in 1 of 3 runs")
+    judged("three right runs with waits 0.7 ms longer than what they were for", COUNTS, three(untold_ms=in_rounds(0.7, 1, "all")), "with all that passed beyond the chain 0.0951")
     judged("a wait in every run that nobody told of", FOR_NOTHING, three(untold_ms=in_rounds(200, 0, (4, 6))), "no wait untold stays open in 3 of 3 runs")
     judged("a wait in every run that nobody told of, and that a free machine does not show", FOR_NOTHING, [*three(untold_ms=in_rounds(200, 0, "all")), on_a_free_machine(4.3, ordinary)], "no wait untold stays open in 3 of 3 runs")
     judged("waits 200 ms longer than what they were for, and a free machine does not show it", FOR_NOTHING, [*three(untold_ms=in_rounds(200, 1, "all")), on_a_free_machine(4.3, ordinary)], "a tenth of the baseline stays open in 3 of 3 runs")
     judged("waits 200 ms longer in one run, and in the others not", COUNTS, [*good[:2], row_run(ordinary, 0.8, untold_ms=in_rounds(200, 1, "all"), **times[2])], "MET")
-    judged("waits 200 ms longer in each run, and in each it is another half of the starts", COUNTS, [row_run(ordinary, 0.8, emptied=at == 1, **times[at], untold_ms=lambda side, pair, place, start, at=at: (200 * ((start + place + at) % 3 > 0), 1)) for at in range(3)], "MET")
+    judged("waits 200 ms longer in each run, and in each it is another half of the starts", COUNTS, [row_run(ordinary, 0.8, emptied=at == 1, **times[at], untold_ms=lambda side, pair, place, start, at=at: (200 * ((start + place + at) % 3 > 0), 1)) for at in range(3)], "than in the best start: 200.000 ms at the median")
+    judged("three right runs, and no wait took longer than in the best start", COUNTS, good, "than in the best start: nothing")
     judged("a miss in runs with a wait that nobody told of", FOR_NOTHING, three(ratio=0.3, untold_ms=in_rounds(200, 0, (4, 6))), "a tenth of Rust fails where another stays open in 3 of 3 runs")
     judged("three right runs and one on a free machine", COUNTS, [*good, on_a_free_machine(4.3, ordinary)], "on the free machine 1.25 to 1.25 times the chain passes")
     judged("a stand-in that misses the goal", FOR_NOTHING, [*three(drag, 3, ratio=5, card_ms=(0.5, 0.5), operation=2011), *free(30, operation=2011)], "the goal fails where another stays open in 3 of 3 runs")
@@ -323,7 +355,7 @@ def prove_rows(check):
     judged("a goal in milliseconds, one frame in ten of 3.8 ms", NOT_MET, [*drags, *free(3.2)[:2], tenth_slower(on_a_free_machine(3.2, at=2), 3.8)], "together 4.300 ms")
     judged("a goal in milliseconds, the first frame of a start on a free machine takes 5 ms", NOT_MET, [*drags, *free(3.2, first_ms=5)], "5.000 ms pass on a free machine in the first turn after the start")
     judged("a goal in milliseconds, the same where the first turn has so many frames that one is no twentieth", NOT_MET, [*drags, *free(3.2, first_ms=5, rounds=24)], "5.000 ms pass on a free machine in the first round after the start")
-    judged("a goal in milliseconds, the card takes 2 ms in the first turn after the start", NOT_MET, [*three(drag, 3, ratio=0.5, card_ms=(0.5, 0.5), first_card_ms=2), *free(3.2)], "in the first turn after the start and 2.000 ms the card takes, together 5.200 ms")
+    judged("a goal in milliseconds, the card takes 2 ms in the first turn after the start", NOT_MET, [*three(drag, 3, ratio=0.5, card_ms=(0.5, 0.5), first_card_ms=2, starts=5, pairs=24), *free(3.2)], "in the first turn after the start and 2.000 ms the card takes, together 5.200 ms")
     judged("a goal in milliseconds, five of six jumps on the free machine", FOR_NOTHING, [*drags, *free(3.2, rounds=5, starts=8)], "1 of the row's 6 inputs were left out")
     judged("a goal in milliseconds, two runs on a free machine", FOR_NOTHING, [*drags, *free(3.2)[:2]], "2 runs at different times on a free machine")
     judged("a goal in milliseconds, three runs on a free machine at once", FOR_NOTHING, [*drags, *(on_a_free_machine(3.2, emptied=True) for _ in range(3))], "1 runs at different times on a free machine")
@@ -358,13 +390,18 @@ class MadeUp(Program):
     """`pace_prove.py LENGTH_MS [WORD ..]`: a program that answers turns without working, and that is none: nothing is started. One
     nanosecond is one cycle. An emptied cache makes a round twice as long, every other round has a stage more, the second stage is a
     wait. WORDs: a `late` program shows the hour before in every third round unless it may take its time, a `never` one always,
-    a `slow` one takes a hundred times as long in its very first round, one with `inputs=6,5,40` forty times as long at every sixth input, a `blind` one shows no picture, a `cardless` one doesn't say how long the
+    a `slow` one takes a hundred times as long in its very first round, one with `inputs=6,5,40` forty times as long at every sixth input, one with `new=101,24`
+    24 times as long in its first 101 rounds, one with `jumps=0.25,10` ten times as long in a quarter of its rounds, whichever they are, a `blind` one shows no picture, a `cardless` one doesn't say how long the
     card took, the `same` one answers alike in every round of a turn, one that `waits` does so for
-    20 ms in the last round of a turn and tells nobody, a `held` one takes 20 ms longer than it should in each wait that it tells of."""
+    20 ms in the last round of a turn and tells nobody, one with `held=20` takes 20 ms longer than it should in each wait that it tells of. The card takes a tenth of a round,
+    or `card=2.2` ms; an `awaited` one says that the frame waited for it."""
 
     def start(self, words, threads):
-        self.length_ms, self.words, self.fresh, self.processors_given = float(words[1]), words[2:], True, threads or 16
-        self.rng, self.lines = random.Random(self.name), deque([f"pace 4 1000000000 10000000 1.0 {self.processors_given} 1000"])
+        self.length_ms, self.words, self.done, self.processors_given = float(words[1]), words[2:], 0, threads or 16
+        self.rng, self.lines = random.Random(self.name), deque([f"pace 5 1000000000 10000000 1.0 {self.processors_given} 1000"])
+
+    def told(self, name, *otherwise):
+        return next((tuple(map(float, word.removeprefix(name + "=").split(","))) for word in self.words if word.startswith(name + "=")), otherwise)
 
     def line(self):
         return self.lines.popleft()
@@ -388,15 +425,15 @@ class MadeUp(Program):
         for place in range(warm, warm + count):
             length = 200 if words[0] == "known" else self.length_ms * 1e6 * self.rng.gauss(1, 0.002) * (2 if flags & EMPTY_CACHE else 1)
             if words[0] == "turn":
-                length, self.fresh = length * (100 if self.fresh and "slow" in self.words else 1), False
-                for period, first, times in (map(int, word[7:].split(",")) for word in self.words if word.startswith("inputs=")):
-                    length *= times if (at + place) % period >= first else 1
+                (rounds, longer), (period, first, times), (share, higher) = self.told("new", int("slow" in self.words), 100), self.told("inputs", 1, 1, 1), self.told("jumps", 0, 1)
+                length *= (longer if self.done < rounds else 1) * (times if (at + place) % period >= first else 1) * (higher if share and self.rng.random() < share else 1)
+                self.done += 1
             behind = int("never" in self.words or "late" in self.words and place % 3 == 0 and not flags & SETTLED)
             stages = [length / 2] * 2 if place % 2 else [length / 4, length / 2, length / 4]
-            unsaid, held = 20e6 * ("waits" in self.words and place == warm + count - 1), 20e6 * ("held" in self.words)
+            unsaid, held, card = 20e6 * ("waits" in self.words and place == warm + count - 1), self.told("held", 0)[0] * 1e6, self.told("card", length / 1e7)[0] * 1e6
             told = [self.stage_line(stage, at == 1, unsaid * (at == 0), held) for at, stage in enumerate((*stages, extra))] if flags & COUNT_STAGES else []
             cards, answer = int("cardless" not in self.words), "-" if "blind" in self.words else f"{operation:04x}{at + place * ('same' not in self.words) - behind:012x}"
-            self.lines.append(" ".join([f"sample {length + extra - stages[1]:.0f} {(length + extra) / 100:.0f} {length + extra:.0f} {after * 1000} {length / 10:.1f} {cards} 1 {answer} {behind}", *told]))
+            self.lines.append(" ".join([f"sample {length + extra - stages[1]:.0f} {(length + extra) / 100:.0f} {length + extra:.0f} {after * 1000} {card:.1f} {card * ('awaited' in self.words):.1f} {cards} 1 {answer} {behind}", *told]))
         self.lines.append(" ".join(["done", *[str(80 << 20)] * 5]))
 
 
@@ -464,9 +501,10 @@ def prove_commands(check):
             check(f"a chain whose rounds have two stages or three, {first} at first: how it ends", code, 0, 0)
             check(f"a chain whose rounds have two stages or three, {first} at first: rounds with a third", float(any(f"in {some} rounds" in told for some in ("8 of 20", "12 of 20", "12 of 24"))), 1, 0)
         code, told, _ = call("chain", "--operation", 3, "--program", program(1.5, "waits"), "--starts", 3, "--pairs", 4, "--count", 5)
-        check("a chain with 20 ms in one round of a turn that nothing accounts for: that it says so", float("A WAIT THAT NOBODY TOLD OF in 4 of the 21 rounds" in told), 1, 0)
-        code, told, _ = call("chain", "--operation", 3, "--program", program(1.5, "held"), "--starts", 3, "--pairs", 4)
-        check("a chain with 20 ms more in each wait than what it was for: that it says so", float("took 19.850 ms longer than what they were for" in told), 1, 0)
+        check("a chain with 20 ms in one round of a turn that nothing accounts for: that it says so", float("A WAIT THAT NOBODY TOLD OF in 12 of the 63 rounds" in told), 1, 0)
+        for how, more in (((), "20.000"), (("awaited",), "19.850")):
+            code, told, _ = call("chain", "--operation", 3, "--program", program(1.5, "held=20", *how), "--starts", 3, "--pairs", 4)
+            check(f"a chain with 20 ms more in each wait than what it was for, {'the card in it' if how else 'and the card behind it'}: that it says so", float(f"took {more} ms longer than what they were for" in told), 1, 0)
         names = ["first", "emptied", "last"]
 
         def alone(name, command, *more):
@@ -505,22 +543,73 @@ def prove_turns(check, paired, kept, program, folder, call):
     check("a storm of 125 changes, one too few pairs: that the row stays open", paired("storm short", program(100), program(4), "--pairs", 6, row=storm)[2]["conditions"]["every input of the row"][0] is None, True, 0)
     check("a storm that is slow from its tenth change on: conditions that fail", float(paired("storm slow", program(100), program(4, "inputs=125,10,100"), "--pairs", 0, "--starts", 5, row=storm)[2]["conditions"]["a tenth of the baseline"][0] is False), 1, 0)
 
-    def judged(what, wanted, row, rust, blood, *more, free=()):
+    def of_a_run(row, rust, blood):
+        told = paired("one run", rust, blood, "--pairs", 0, row=row)[2]
+        return told["length_blood"][0] / 1e6, told["ratio"], told["conditions"]
+
+    changes = "dashboard_storm_change"
+    length, _, held = of_a_run(changes, program(63.78), program(2.5, "inputs=300,240,24"))
+    check("a storm whose last 60 changes of 300 take 60 ms, the others 2.5, a tenth of it on the card: the mean of all, ms", length, 15.4, 0.1)
+    check("a storm whose last 60 changes of 300 take 60 ms, the others 2.5: that the row is missed", float(held["a tenth of the baseline"][0] is False), 1, 0)
+    length, _, held = of_a_run(changes, program(63.78), program(2.5, "new=101,24"))
+    check("a storm that takes 60 ms a change in the first five turns after the start, then 2.5: each input with all its rounds, ms", length, 7.735, 0.05)
+    check("a storm that takes 60 ms a change in the first five turns after the start, then 2.5: that the row is missed", float(held["a tenth of the baseline"][0] is False), 1, 0)
+    length, ratio, held = of_a_run("dashboard_drag_settle", program(60, "inputs=4,3,2"), program(1.2, "inputs=4,3,13"))
+    check("a drag that settles in 1.2 ms three times and once in 15.6, a tenth of it on the card: the slowest, ms", length, 17.16, 0.1)
+    check("a drag that settles in 1.2 ms three times and once in 15.6, beside Rust's 60 and once 120: the slowest beside the slowest", ratio, 0.13, 0.002)
+    check("a drag that settles in 1.2 ms three times and once in 15.6: that the row is missed", float(held["a tenth of the baseline"][0] is False), 1, 0)
+    check("a drag that settles, in turns of two sweeps: how it ends", paired("two sweeps", program(119), program(5), "--count", 2, "--pairs", 12, row="dashboard_drag_settle")[0], FOR_NOTHING, 0)
+    seek = "map_seek_warm_p50"
+    for how, what, holds in ((("card=2.2",), "the card takes 2.2 behind the clock", None), (("card=2.2", "awaited"), "that is the card's time", True)):
+        _, _, held = of_a_run(seek, program(70), program(4, "held=2.2", *how))
+        check(f"a seek of 4 ms with a wait 2.2 longer than what helpers did, and {what}: whether 8.4 ms or 6.2 are held against 7", float(held["a tenth of the baseline"][0] is holds), 1, 0)
+    for row, blood, more in (("recording_first_open", program(14, "same"), 100), ("map_drag_cold_p50", program(0.2), 0.4), ("map_drag_cold_p50", program(20), 2.2)):
+        paired("added", program(50, "same"), blood, "--pairs", 1, row=row)
+        check(f"{row}: work added to Blood, ms", median([line["added_ns"]["blood"] for line in kept("added") if "added_ns" in line]) / 1e6, more, 0.02 * more)
+
+    def judged(what, wanted, row, rust, blood, *more, free=(), told=""):
         files = [folder / f"{what}{kind}{at}" for kind in ("pair", "free") for at in range(3)]
         for at in range(3):
             call("run", "--row", row, "--rust", rust, "--blood", blood, "--out", files[at], *more, *["--empty-cache"][at != 1:])
             call("chain", "--row", row, "--program", blood, "--wall", "--out", files[3 + at], *free, *["--empty-cache"][at != 1:])
         code, said, _ = call("judge", *files)
-        check(f"{what}, by the commands as the head of pace.py writes them: how the row is judged", code, wanted, 0)
+        check(f"{told or what}, by the commands as the head of pace.py writes them: how the row is judged", code, wanted, 0)
         return said
 
+    prove_medians(check, paired, kept, program, judged)
     few = ("--starts", 5, "--pairs", 1, "--count", 20)
-    judged("six jumps of 1.5 ms", COUNTS, "map_drag_cold_p50", program(6), program(1.5))
+    said = judged("six jumps of 1.5 ms", COUNTS, "map_drag_cold_p50", program(6), program(1.5))
+    check("six jumps of 1.5 ms, a goal at the 95th percentile: that the verdict says nothing of a median", float(BY_THE_MEDIAN not in said), 1, 0)
     judged("six jumps of 1.5 ms once more, with a round to warm up", COUNTS, "map_drag_warm_p50", program(6), program(1.5))
     judged("six jumps of 1.5 ms, the last of 60", NOT_MET, "map_drag_cold_p50", program(6), program(1.5, "inputs=6,5,40"))
     judged("openings of 40 ms", COUNTS, "recording_first_open", program(850, "same"), program(40, "same"), "--rust-count", 1, *few, free=("--starts", 6, "--pairs", 3, "--count", 20))
     said = judged("openings of 40 ms, the first of each start 4 s", NOT_MET, "recording_first_open", program(850, "same"), program(40, "slow", "same"), "--rust-count", 1, *few, free=("--starts", 6, "--pairs", 3, "--count", 20))
     check("openings of 40 ms, the first of each start 4 s: that both name the first round", float("the goal in the first round after the start fails in 3 of 3 runs" in said and "pass on a free machine in the first round after the start" in said), 1, 0)
+
+
+def prove_medians(check, paired, kept, program, judged):
+    """Rows called _p50, by the lead's word of 25 December: three runs each that the mean of the inputs would have judged the other way.
+    An emptied cache makes every round of a made-up program twice as long."""
+    def by_the_mean(row, run):
+        """Whether the row would hold in a run by the mean of its inputs: beside Rust, and beside its baseline if it has one."""
+        ours, theirs = (mean([one["chain"] for one in run.rounds(side)]) for side in ("blood", "rust"))
+        return ours <= GOAL * theirs and (not goal_ms(row) or ours <= goal_ms(row) * 1e6)
+
+    for name, what, rust, blood, met in (
+            ("map_pan_cold_p50", "Rust takes 5 ms seven times and 300 once, Blood 3 each time", (5, "inputs=8,7,60"), (3,), False),
+            ("dashboard_seek_warm_p50", "Blood is nearly free at one input of three, and with the cache emptied takes 1.1 times the goal at the others", (100,), (0.05, "inputs=3,1,47"), False),
+            ("dashboard_storm_seek_near_p50", "Blood is nearly free at 42 inputs of 125, and with the cache emptied takes 1.1 times the goal at the others", (120,), (0.05, "inputs=125,42,60"), False),
+            ("map_pan_warm_p50", "Blood takes 0.6 ms seven times and 15 once, Rust 15 seven times and 45 once", (15, "inputs=8,7,3"), (0.6, "inputs=8,7,25"), True),
+            ("dashboard_seek_warm_p50", "Blood takes a quarter of the goal at two inputs of three and five times the goal at the last", (100,), (1.1, "inputs=3,2,20"), True),
+            ("dashboard_storm_seek_near_p50", "Blood takes a quarter of the goal at 84 inputs of 125 and five times the goal at the others", (120,), (1.4, "inputs=125,84,20"), True)):
+        row = row_named(name)
+        said = judged("the median", COUNTS if met else NOT_MET, name, program(*rust), program(*blood), "--starts", 5, told=f"{name}, {what}")
+        check(f"{name}, {what}: that the mean would have said {'NOT met' if met else 'MET'}", float(all(by_the_mean(row, Run(kept(f"the medianpair{at}"))) for at in range(3)) is not met), 1, 0)
+        check(f"{name}, {what}: that it is {BY_THE_MEDIAN}", float(BY_THE_MEDIAN in said and f"{name}: {'MET' if met else 'NOT met'};" in said), 1, 0)
+    told = paired("half", program(60), program(1, "inputs=8,4,20"), "--pairs", 0, row="map_pan_cold_p50")[2]
+    check("eight inputs, four at 1 ms and four at 20, a tenth of it on the card: the fourth of them counts as in measure.rs, ms", told["length_blood"][0] / 1e6, 1.1, 0.01)
+    told = paired("jumps", program(5, "jumps=0.25,10"), program(1), "--pairs", 0, row="dashboard_play_frame_p50")[2]
+    check("frames of which Rust draws a quarter in ten times the time, each time others, and Blood each in a fifth of the usual: the ratio", told["ratio"], 0.2, 0.004)
 
 
 def prove_clocks(check, program, with_card):
@@ -532,12 +621,13 @@ def prove_clocks(check, program, with_card):
         return [lengths(one, CORES) for one in rounds], memory
 
     def unsaid(rounds):
-        return sum(one["untold"] >= pace_judge.UNTOLD_US * 1000 for one in rounds)
+        return sum(one["untold"] > pace_judge.UNTOLD_US * 1000 for one in rounds)
 
     check("processors it was given", program.processors, 2 * CORES, 0)
     said, _ = program.turn(1004, 0, 1, 5, marks=1)
     check("what a program says: stages, answer, hours behind, card", sum((len(one["stages"]), one["answer"], one["behind"], one["card"]) == (3, SAID, (at + 1) % 3, 6000.0) for at, one in enumerate(said)), 5, 0)
     check("what a program says: two sends and the card's time for both", sum((one["sent"], one["cards"]) == (2, 2) for one in said), 5, 0)
+    check("what a program says: the card's time that the frame waited for, us", median([one["awaited"] for one in said]) / 1000, 1.0, 0)
     check("what a program says: waits in the second stage and the third", sum([stage["waited"] for stage in one["stages"]] == [0, 1, 1] for one in said), 5, 0)
     check("what a program says: a timer of 3 ms in the second stage and in no other", sum([stage["timer"] for stage in one["stages"]] == [0, 3e6, 0] for one in said), 5, 0)
     check("a stage with nothing in it behind a mark, us", median([one["stages"][-1]["before"] + one["stages"][-1]["after"] for one in said]) / 1000, 1.0, 1.0)
@@ -570,7 +660,7 @@ def prove_clocks(check, program, with_card):
     on_one = [lengths(each, 1) for each in program.turn(CHAIN, 0, 1, 100, what="known", marks=1)[0]]
     check("one unit, two side by side on one core, 3 ms of a timer: ms", least(on_one, "chain") / 1e6, 5 * unit / 1e6 + 3, 0.15 * unit / 1e6)
     check("one unit, two side by side, 3 ms of a timer: ms", least(side, "chain") / 1e6, 3 * unit / 1e6 + 3, 0.1 * unit / 1e6)
-    check("three stages, the waits among them told of: rounds of 100 in which 10 us and more are untold", unsaid(side), 0, 1)
+    check("three stages, the waits among them told of: rounds of 100 in which more than 20 us are untold", unsaid(side), 0, 1)
     longer, _ = known(CHAIN, count=100, extra_ns=1_000_000, marks=1)
     check("1 ms added to a chain, ms", (least(longer, "chain") - least(side, "chain")) / 1e6, 1.0, 0.1)
     plain, _ = known(CHAIN)
@@ -590,7 +680,7 @@ def prove_clocks(check, program, with_card):
         rounds = known(kind, count=count, marks=1)[0]
         check(f"{what}: units at best", least(rounds, "chain") / unit, units, 0.05 * units)
         check(f"{what}: units at the median", median([each["chain"] for each in rounds]) / unit, units, 0.15 * units)
-        check(f"{what}: rounds of {count} in which 10 us and more are untold", unsaid(rounds), 0, 1)
+        check(f"{what}: rounds of {count} in which more than 20 us are untold", unsaid(rounds), 0, 1)
         if kind == OTHERS_WORK_ON:
             check(f"{what}: the chain / the own thread, in the round where it is most", max(each["chain"] / each["thread"] for each in rounds), 1.0, 0.02)
     limited, _ = known(WAITS_SO_LONG, count=20, marks=1)
@@ -606,16 +696,19 @@ def prove_clocks(check, program, with_card):
           sum(each["untold"] for each in (*known(ONE, marks=1)[0], *known(LONG_WORK, count=20, marks=1)[0])) / 1000, 0, 0)
     for kind, what in ((LOCKED_OUT, "a lock that a helper holds for a twentieth of a unit"), (WAITS_LOCKED_OUT, "the same before a wait that is told of")):
         locked, _ = known(kind, count=60, marks=1)
-        check(f"{what}: rounds of 60 in which a wait of 10 us and more is untold", unsaid(locked), 60, 3)
-    marked, _ = known(OTHERS_MARK, count=40, marks=1)
-    check("two units while a helper waits and marks, aside: stages in all rounds", sum(len(each["stages"]) for each in marked), 40, 0)
-    check("two units while a helper waits and marks, aside: units at the median", median([each["chain"] for each in marked]) / unit, 2, 0.2)
-    check("two units while a helper waits and marks, aside: rounds of 40 in which 10 us and more are untold", unsaid(marked), 0, 1)
+        check(f"{what}: rounds of 60 in which a wait of more than 20 us is untold", unsaid(locked), 60, 3)
+    after, _ = known(SIDE_BY_SIDE, count=20, extra_ns=20e6, marks=1)
+    check("a wait that is told of, then 20 ms of work: rounds of 20 in which more than 20 us are untold", unsaid(after), 0, 1)
     between, _ = known(WAITS_BETWEEN, count=20, marks=1)
     check("a wait and a mark behind each round: stages in all rounds", sum(len(each["stages"]) for each in between), 20, 0)
     on, _ = known(HELPS_THE_HELPER, count=60, marks=1)
     check("one unit, a helper's two and then another's one: units of the chain at best", least(on, "chain") / unit, 3, 0.15)
     check("one unit, a helper's two and then another's one: units with what the wait took longer, at best", min(each["chain"] + each["longer"] for each in on) / unit, 4, 0.2)
+    for kind, what, units, passed, awaited in ((CARD_COMES_AFTER, "the same and a unit on the card behind the clock", 4, 5, 0), (CARD_IS_AWAITED, "one unit and a wait for a unit on the card", 2, 2, 1)):
+        rounds, _ = known(kind, count=60, marks=1)
+        check(f"{what}: units of the card that the frame waited for", rounds[0]["awaited"] / unit, awaited, 0.1)
+        check(f"{what}: units of the chain at best", least(rounds, "chain") / unit, units, 0.2)
+        check(f"{what}: units with what the wait took longer, at best", min(each["chain"] + each["longer"] for each in rounds) / unit, passed, 0.25)
     kept, emptied = [], []
     for _ in range(6):
         kept += known(READS_A_FIELD, count=4)[0]
@@ -631,6 +724,20 @@ def prove_clocks(check, program, with_card):
     check("64 MiB kept: committed, MiB", (after["committed"] - taken["committed"]) / 1048576, 64, 5)
     if with_card:
         prove_card(check, program)
+
+
+def prove_refusal(check, command):
+    """A helper that says `wait` and `mark` ends the program while its rounds are counted, and nothing happens while they aren't."""
+    program = Program(command, 2 * CORES).ready()
+    try:
+        check("two units while a helper waits and marks, and nobody counts: rounds that come back", len(program.turn(OTHERS_MARK, 0, 1, 20, what="known")[0]), 20, 0)
+        program.turn(OTHERS_MARK, 0, 1, 20, what="known", marks=1)
+        ended = "it went on"
+    except Failed as failed:
+        ended = str(failed)
+    finally:
+        program.end()
+    check("two units while a helper waits and marks, and the rounds are counted: that the program ends with 3", float(ended.endswith("ended with 3")), 1, 0)
 
 
 def prove_card(check, program):
@@ -668,6 +775,7 @@ def prove(command, with_card):
             prove_clocks(check, program, with_card)
         finally:
             program.end()
+        prove_refusal(check, command)
     elif with_card:
         raise Failed("--card needs a program")
     print(f"  {len(done)} checks: the harness counts right" if not faults else f"  THE HARNESS IS WRONG in {len(faults)} of {len(done)} checks: " + "; ".join(faults))

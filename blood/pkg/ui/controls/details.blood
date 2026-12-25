@@ -81,7 +81,7 @@ priv fn Details.mark(mut d: Details, words: str, parts: Parts, letters: draw.sha
             _ => {}
         }
     }
-    for one in told { if one is .Clicked { key: on, button: .Primary, count, .. } { if on == letters_key(key) && count > 1 {
+    for one in told { if one is .Clicked { key: on, count, .. } { if on == letters_key(key) && count > 1 {
         let (from, to) = if count == 2 { word_at(words, near.index) } else { line_at(words, near.index) }
         d.marked = .Some((draw.shapes.Cursor { index: from, next: true }, draw.shapes.Cursor { index: to }))
     } } }

@@ -64,7 +64,8 @@ pub fn spots(given: str) -> str needs { sys.maths.C64 } {
         if line.byte(0) != 'a' { continue }
         let w = Words.of(line)
         let kind = w.number()
-        let c = styles[w.number()].clone()
+        let which = w.number()
+        let c = styles[which].clone()
         c.tooltip_align = match w.number() { 0 => .Cursor, 1 => .Above, _ => .Below }
         let window = w.rect()
         let width = w.float()

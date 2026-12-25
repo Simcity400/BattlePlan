@@ -39,7 +39,7 @@ test "a click is short and near, the second one soon after counts two, and a fin
     assert !has_click(after(mut r, layers, [button(5.0, 5.0, false)], 3.9), "a", 1)
     let _ = after(mut r, layers, [.Finger { finger: 7, touch: .Down, at: point(5.0, 5.0) }, .Moved(point(5.0, 5.0)), button(5.0, 5.0, true)], 5.0)
     let told = after(mut r, layers, [], 5.9)
-    assert r.has_touch && told.any { one => one is .Clicked { button: .Secondary, .. } }
+    assert r.has_touch && told.any { one => one is .OtherClicked { button: .Secondary, .. } } && !(told.any { one => one is .Clicked { .. } })
 }
 test "a drag begins where it was pressed and is lost when the system takes the pointer away" {
     let (r, layers) = (Router.new(), page())
@@ -55,10 +55,19 @@ test "a finger drags in a field only once the field has the keyboard" {
         let bar = Layer.new(key("bar"))
         bar.places = [place("name", 0.0, 0.0, sense)]
         let layers = [bar]
+        let told: Vec<Told> = []
+        if drags { r.focus(layers, .Some(key("name")), mut told) }
         let _ = after(mut r, layers, [.Finger { finger: 7, touch: .Down, at: point(5.0, 5.0) }, .Moved(point(5.0, 5.0)), button(5.0, 5.0, true)], 1.0)
         let _ = after(mut r, layers, [.Moved(point(18.0, 5.0))], 1.1)
         assert r.is_dragged(key("name")) == drags && r.has_keys(key("name")) == drags
     }
+}
+test "the first finger of all gives a field the keyboard when it is lifted, not when it comes down" {
+    let (r, layers) = (Router.new(), page())
+    let _ = after(mut r, layers, [.Finger { finger: 7, touch: .Down, at: point(85.0, 5.0) }, .Moved(point(85.0, 5.0)), button(85.0, 5.0, true)], 1.0)
+    assert r.focused is .None
+    let _ = after(mut r, layers, [.Finger { finger: 7, touch: .Up, at: point(85.0, 5.0) }, button(85.0, 5.0, false)], 1.1)
+    assert r.has_keys(key("name"))
 }
 test "what lies in a widget goes to the widget, until something lies over it" {
     let (r, layers) = (Router.new(), page())

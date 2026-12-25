@@ -131,7 +131,7 @@ pub fn spoken(given: str) -> str {
         let scale = w.float()
         let area = w.rect()
         let shown: Vec<u64> = []
-        page.begin("", 640.0, 420.0, 1.0)
+        page.begin("", 640.0, 420.0, scale)
         while lines.is_at('W') {
             let own = Words.of(lines.next() ?? "")
             let placement = own.number()
@@ -145,9 +145,7 @@ pub fn spoken(given: str) -> str {
             for rect in [clip, area] { for edge in rect.to_list() { stamp.f32(edge) } }
             stamp.f32(scale)
             let at = widgets.find_index { held => held.placement == placement } ?? 0
-            let one = widgets[at].marks.clone()
-            for mark in mut one { mark.said.bounds = shrunk(mark.said.bounds, scale) }
-            page.group(draw.marks.Key { bits: 1000 + placement }, stamp.stamp(), clip, ui.spoken.holder(.Group, title), { mut group => group.sheet(one, frame, clip, widgets[at].shape, widgets[at].label) })
+            page.group(draw.marks.Key { bits: 1000 + placement }, stamp.stamp(), clip, ui.spoken.holder(.Group, title), { mut group => group.sheet(widgets[at].marks, frame, clip, widgets[at].shape, widgets[at].label) })
         }
         if page.finish(.None) is .Some(tree) { hear(mut heard, tree) }
         let whole = page.whole()
@@ -172,5 +170,3 @@ priv fn knows_all(heard: [window.access.Node], whole: window.access.Tree) -> boo
     for node in whole.nodes { if !(heard.any { own => own == node }) { return false } }
     true
 }
-/// The bounds of a sheet are pixels, those of the window points.
-priv fn shrunk(r: draw.marks.Rect, by: f32) -> draw.marks.Rect { draw.marks.Rect { x0: r.x0 / by, y0: r.y0 / by, x1: r.x1 / by, y1: r.y1 / by } }

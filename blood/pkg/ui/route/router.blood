@@ -2,8 +2,12 @@ namespace ui.route
 
 /// What was meant. Places are named by their keys, points are those of the window.
 pub enum Told {
-    /// `count`: 2 for the second of two quick clicks, 3 for the third. `by_keys`: with Enter, Space or a screen reader.
-    Clicked { key: draw.marks.Key, button: window.input.Button, count: u32, at: draw.marks.Point, mods: window.input.Mods, by_keys: bool }
+    /// With the first button, with a finger, or by keys: this is what presses, opens, chooses and closes. `count`: 2 for the second of two
+    /// quick clicks, 3 for the third. `by_keys`: with Enter, Space or a screen reader.
+    Clicked { key: draw.marks.Key, count: u32, at: draw.marks.Point, mods: window.input.Mods, by_keys: bool }
+    /// With any other button; a finger that rested long counts as the second one. It does nothing, but for a menu of its own that a place
+    /// may have.
+    OtherClicked { key: draw.marks.Key, button: window.input.Button, at: draw.marks.Point, mods: window.input.Mods }
     /// A button went down, on a place or beside all of them. A popup closes by one that is beside it.
     Pressed { key: Option<draw.marks.Key>, button: window.input.Button, at: draw.marks.Point, mods: window.input.Mods }
     /// `from` is where it was pressed.
@@ -294,12 +298,13 @@ fn Router.meet(mut r: Router, layers: [Layer], now: f64, events: [window.input.E
         r.clicking = .None
         r.dragging = .None
         clicked = .Some(key)
-        told.push(.Clicked { key, button: .Secondary, count: 1, at, mods: window.input.Mods {}, by_keys: false })
+        told.push(.OtherClicked { key, button: .Secondary, at, mods: window.input.Mods {} })
     }
     if r.is_pressed {
         if r.clicking is .None && hits.click is .Some(p) {
             r.clicking = .Some(p.key)
-            if p.sense.types && p.sense.drags { r.focus(layers, .Some(p.key), mut told) }
+            // Where there are fingers a field gets it from the click: a press may be meant to move the page.
+            if p.sense.types && p.sense.drags && !r.has_touch { r.focus(layers, .Some(p.key), mut told) }
         }
         if r.dragging is .None && hits.drag is .Some(p) { r.dragging = .Some(p.key) }
         for event in events { if event is .Button { button, pressed, mods, .. } { if pressed { told.push(.Pressed { key: if r.clicking is .Some(_) { r.clicking } else { r.dragging }, button, at, mods }) } } }
@@ -308,8 +313,10 @@ fn Router.meet(mut r: Router, layers: [Layer], now: f64, events: [window.input.E
         let own = r.ended[i]
         if own.is_click && !is_dragging { if r.clicking is .Some(key) { if place_of(layers, key) is .Some(p) {
             clicked = .Some(key)
-            if p.sense.types { r.focus(layers, .Some(key), mut told) }
-            told.push(.Clicked { key, button: own.button, count: own.count, at: own.at, mods: own.mods, by_keys: false })
+            if own.button is .Primary {
+                if p.sense.types { r.focus(layers, .Some(key), mut told) }
+                told.push(.Clicked { key, count: own.count, at: own.at, mods: own.mods, by_keys: false })
+            } else { told.push(.OtherClicked { key, button: own.button, at: own.at, mods: own.mods }) }
         } } }
         r.clicking = .None
         r.dragging = .None

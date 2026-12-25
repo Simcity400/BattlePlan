@@ -5,7 +5,7 @@ use app_base::x2::{self, bits};
 use app_ui::components::{self as kit_ui, AnchorRect, Kind, Kit, MenuItem, PopoverAlign, PopoverConfig, Size};
 use app_ui::menu::{self, Modal, host, modal};
 use egui::emath::GuiRounding as _;
-use egui::{Event, Id, Key, Modifiers, PointerButton, Pos2, Rect, Sense, pos2, vec2};
+use egui::{Event, Id, Key, Modifiers, PointerButton, Pos2, Rect, Sense, TouchDeviceId, TouchId, TouchPhase, pos2, vec2};
 use scene_style::{Mode, Scale, Theme, Tokens};
 
 use crate::boxes::Ruled;
@@ -51,19 +51,29 @@ pub fn popups(r: &mut Random, count: usize, _: &mut String) {
             let select = own.with("select");
             x2::raw(&format!("I {} {} {} {} {}\n", name(own.with("text")), name(own.with("button")), name(select), name(select.with("trigger")), (0..4).map(|at| name(select.with(("option", at)))).collect::<Vec<_>>().join(" ")));
         }
-        let (mut time, mut at, mut held) = (0.0_f64, pos2(1.0, 1.0), false);
+        let (mut time, mut at, mut held, mut finger) = (0.0_f64, pos2(1.0, 1.0), None::<PointerButton>, false);
+        let touch = |phase: TouchPhase, pos: Pos2| Event::Touch { device_id: TouchDeviceId(1), id: TouchId(1), phase, pos, force: None };
         let mut sizes: std::collections::HashMap<Id, egui::Vec2> = std::collections::HashMap::new();
         for _ in 0..80 + r.below(80) {
             time += *r.pick(&[0.016, 0.016, 0.016, 0.033, 0.05, 0.2, 0.4]);
-            let mut events = Vec::new();
-            if held {
-                held = r.one_in(5);
-                if r.one_in(4) {
+            let (mut events, mut later) = (Vec::new(), Vec::new());
+            if let Some(button) = held {
+                let rests = finger && r.one_in(2);
+                if rests {
+                    time += 0.9;
+                }
+                held = held.filter(|_| rests || r.one_in(5));
+                if !rests && r.one_in(4) {
                     at += vec2(r.length(6.0) - 3.0, r.length(6.0) - 3.0);
                     events.push(Event::PointerMoved(at));
                 }
-                if !held {
-                    events.push(Event::PointerButton { pos: at, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE });
+                if held.is_none() {
+                    if finger {
+                        events.push(touch(TouchPhase::End, at));
+                        later.push(Event::PointerGone);
+                        finger = false;
+                    }
+                    events.push(Event::PointerButton { pos: at, button, pressed: false, modifiers: Modifiers::NONE });
                 }
             } else {
                 match r.below(10) {
@@ -74,14 +84,16 @@ pub fn popups(r: &mut Random, count: usize, _: &mut String) {
                             1 | 2 if !on.is_empty() => r.pick(&on).center(),
                             _ => r.pick(&spots).center(),
                         };
+                        let presses = !r.one_in(3);
+                        finger = presses && r.one_in(8);
+                        if finger {
+                            events.push(touch(TouchPhase::Start, at));
+                        }
                         events.push(Event::PointerMoved(at));
-                        if !r.one_in(3) {
-                            held = true;
-                            events.push(Event::PointerButton { pos: at, button: if r.one_in(12) { PointerButton::Secondary } else { PointerButton::Primary }, pressed: true, modifiers: Modifiers::NONE });
-                            if matches!(events.last(), Some(Event::PointerButton { button: PointerButton::Secondary, .. })) {
-                                held = false;
-                                events.pop();
-                            }
+                        if presses {
+                            let button = if !finger && r.one_in(6) { *r.pick(&[PointerButton::Secondary, PointerButton::Middle]) } else { PointerButton::Primary };
+                            held = Some(button);
+                            events.push(Event::PointerButton { pos: at, button, pressed: true, modifiers: Modifiers::NONE });
                         }
                     }
                     4..=7 => {
@@ -93,8 +105,8 @@ pub fn popups(r: &mut Random, count: usize, _: &mut String) {
                     _ => {}
                 }
             }
-            for events in [events, Vec::new()] {
-            if events.is_empty() {
+            for (pass, events) in [events, later].into_iter().enumerate() {
+            if pass == 1 || events.is_empty() {
                 time += 0.016;
             }
             kit_ui::note_input(&ctx, &events);

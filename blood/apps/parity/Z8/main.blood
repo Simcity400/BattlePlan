@@ -89,7 +89,7 @@ priv fn say_everything(at: u32) needs { pace.Harness } {
     pace.behind(if pace.settled() { 0 } else { at % 3 })
     pace.sent(2)
     pace.card(1000, 3000, 2.5)
-    pace.card(0, 1000, 1.0)
+    pace.card_awaited(0, 1000, 1.0)
 }
 
 /// Answers the turns of operation 2002, 2010 or 2011 in one open recording. Gives back the first turn that is another's.

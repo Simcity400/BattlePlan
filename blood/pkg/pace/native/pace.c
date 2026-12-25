@@ -15,7 +15,7 @@ typedef struct Stage { uint64_t wall, alone, ran, before, after, busiest, helper
 typedef struct Sample {
     uint64_t thread, wall, process, outside, answer;
     int64_t behind;
-    double card;
+    double card, awaited;
     uint32_t cards, sent;
     size_t first, stages;
     int answered, sends;
@@ -40,7 +40,8 @@ static size_t aside_count, aside_room;
 typedef struct Moment { uint64_t before, process, wall, thread; int gave_up; } Moment;
 static Moment round_began, stage_began, helpers_began, stopped;
 static struct { uint64_t handed_at, timer; Moment began; int handed, waiting; } wait;
-static volatile uint64_t in_a_round;
+static volatile uint64_t frame_thread;
+static int in_a_round;
 static uint64_t most_private, most_committed, cache_bytes;
 static double thread_hz, wall_hz, loops_a_ns;
 static volatile uint64_t sink;
@@ -541,7 +542,7 @@ static void report(void) {
     uint32_t did = turn.round <= turn.warm ? 0 : turn.round - turn.warm;
     for (uint32_t at = 0; at < turn.count && at < did; at++) {
         const Sample *one = &samples[at];
-        printf("sample %" PRIu64 " %" PRIu64 " %" PRIu64 " %" PRIu64 " %.1f %u ", one->thread, one->wall, one->process, one->outside, one->card, one->cards);
+        printf("sample %" PRIu64 " %" PRIu64 " %" PRIu64 " %" PRIu64 " %.1f %.1f %u ", one->thread, one->wall, one->process, one->outside, one->card, one->awaited, one->cards);
         if (one->sends) printf("%u ", one->sent);
         else printf("- ");
         if (one->answered) printf("%016" PRIx64, one->answer);
@@ -567,7 +568,7 @@ void pace_open(void) {
     look_at_threads(&now);
     calibrate();
     cache_bytes = largest_cache();
-    printf("pace 4 %.0f %.0f %.6f %u %" PRIu64 "\n", thread_hz, wall_hz, loops_a_ns, processors(), cache_bytes);
+    printf("pace 5 %.0f %.0f %.6f %u %" PRIu64 "\n", thread_hz, wall_hz, loops_a_ns, processors(), cache_bytes);
     fflush(stdout);
 }
 
@@ -639,10 +640,21 @@ static void end_stage(Moment at) {
     if (one) one->stages++;
 }
 
-static int marks_count(void) { return in_a_round == caller() && turn.flags & COUNT_STAGES; }
+static void only_the_frame(const char *call) {
+    if (!turn.running || !frame_thread || caller() == frame_thread) return;
+    fprintf(stderr, "pace: `%s` by another thread than the one that began the round. What a helper does is counted without it, or said to be `aside`\n", call);
+    exit(3);
+}
+
+static int counts(const char *call) {
+    if (!(turn.flags & COUNT_STAGES)) return 0;
+    only_the_frame(call);
+    return in_a_round;
+}
 
 void pace_start(void) {
-    in_a_round = caller();
+    frame_thread = caller();
+    in_a_round = 1;
     watch_this_thread();
     if (turn.flags & EMPTY_CACHE && turn.round + 1 >= turn.warm) empty_the_cache();
     turn.round++;
@@ -664,7 +676,7 @@ void pace_start(void) {
 }
 
 void pace_mark(void) {
-    if (!marks_count()) return;
+    if (!counts("mark")) return;
     end_stage(stopping());
     look_at_memory(&(Memory){0});
     gave_up();
@@ -673,13 +685,13 @@ void pace_mark(void) {
 }
 
 void pace_hand(void) {
-    if (!marks_count()) return;
+    if (!counts("hand")) return;
     wait.handed_at = thread_clock();
     wait.handed = 1;
 }
 
 void pace_wait(void) {
-    if (wait.waiting || !marks_count()) return;
+    if (!counts("wait") || wait.waiting) return;
     wait.began.gave_up = gave_up();
     wait.began.wall = wall_clock();
     wait.began.thread = thread_clock();
@@ -687,13 +699,14 @@ void pace_wait(void) {
 }
 
 void pace_timer(uint64_t ns) {
-    if (!marks_count()) return;
+    if (!counts("timer")) return;
     pace_wait();
     wait.timer += ns;
 }
 
 void pace_stop(void) {
-    if (in_a_round != caller()) return;
+    only_the_frame("stop");
+    if (!in_a_round) return;
     if (turn.burn) {
         pace_mark();
         sink = burn(turn.burn);
@@ -733,6 +746,12 @@ void pace_card(uint64_t from, uint64_t to, double ns_a_tick) {
     one->cards++;
 }
 
+void pace_card_awaited(uint64_t from, uint64_t to, double ns_a_tick) {
+    pace_card(from, to, ns_a_tick);
+    Sample *one = current();
+    if (one) one->awaited += (double)(to - from) * ns_a_tick;
+}
+
 void pace_sent(uint32_t count) {
     Sample *one = current();
     if (!one) return;
@@ -742,7 +761,7 @@ void pace_sent(uint32_t count) {
 
 enum { NOTHING, ONE, TWO, CHAIN, FIRST_IS_LONG, KEEPS, THREADS_END, TAKES_AND_GIVES, HANDS_OVER, WORKS_LATER, WAITS_UNTOLD, READS_A_FIELD, UNEVEN_STAGES };
 enum { OTHERS_WORK_ON = UNEVEN_STAGES + 1, OTHERS_WORK_ASIDE, SIDE_BY_SIDE, HANDED_UNSAID, HANDED_TWICE, WAITS_SO_LONG, WAITS_TWICE };
-enum { OTHERS_MARK = WAITS_TWICE + 1, LOCKED_OUT, WAITS_LOCKED_OUT, HELPS_THE_HELPER, WAITS_BETWEEN, LONG_WORK };
+enum { OTHERS_MARK = WAITS_TWICE + 1, LOCKED_OUT, WAITS_LOCKED_OUT, HELPS_THE_HELPER, WAITS_BETWEEN, LONG_WORK, CARD_COMES_AFTER, CARD_IS_AWAITED };
 enum { UNIT = 1000000, A_MOMENT = UNIT / 20, MEBIBYTE = 1 << 20, LINES = 1 << 16, WAIT_MS = 3 };
 
 typedef struct Helper { Signal asked, done; uint64_t units; struct Helper *next; int aside, late, marks; } Helper;
@@ -952,9 +971,16 @@ static void known_round(uint32_t kind, uint32_t at) {
         take(helper(0)->done);
         break;
     case HELPS_THE_HELPER:
+    case CARD_COMES_AFTER:
         pace_wait();
         hand_on(2, 1);
         take(helper(1)->done);
+        break;
+    case CARD_IS_AWAITED:
+        pace_wait();
+        hand_for_later(0, 1, 1);
+        take(helper(0)->done);
+        helper(0)->late = 0;
         break;
     case READS_A_FIELD: {
         uint32_t line = 0;
@@ -966,6 +992,8 @@ static void known_round(uint32_t kind, uint32_t at) {
         break;
     }
     pace_stop();
+    if (kind == CARD_COMES_AFTER) pace_card(0, UNIT, 1 / loops_a_ns);
+    if (kind == CARD_IS_AWAITED) pace_card_awaited(0, UNIT, 1 / loops_a_ns);
     if (kind == WORKS_LATER) hand_for_later(0, 1, 0);
     if (kind == WAITS_BETWEEN) {
         pace_wait();
@@ -988,6 +1016,8 @@ int32_t pace_next(void) {
         if (sscanf(line, "%7s %u %u %u %u %lf %u %u", what, &turn.operation, &turn.input, &turn.warm, &turn.count, &extra_ns, &turn.flags, &turn.after) != 8) return 0;
         turn.burn = (uint64_t)(extra_ns * loops_a_ns + 0.5);
         turn.round = 0;
+        in_a_round = 0;
+        frame_thread = 0;
         turn.running = 1;
         stage_count = 0;
         samples = room_for(samples, &sample_room, turn.count, sizeof *samples);

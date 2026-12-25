@@ -9,10 +9,10 @@ index 04d17d320e..696ad02b96 100644
 +pub mod x2;
 diff --git a/crates/app-base/src/x2.rs b/crates/app-base/src/x2.rs
 new file mode 100644
-index 0000000000..eb9df00b63
+index 0000000000..e0ae7911ee
 --- /dev/null
 +++ b/crates/app-base/src/x2.rs
-@@ -0,0 +1,92 @@
+@@ -0,0 +1,93 @@
 +use std::collections::HashSet;
 +use std::fmt::Write as _;
 +use std::hash::{Hash as _, Hasher as _};
@@ -88,6 +88,7 @@ index 0000000000..eb9df00b63
 +        egui::Event::PointerMoved(p) => writeln!(out, "e move {} {}", bits(p.x), bits(p.y)),
 +        egui::Event::PointerButton { pos, button, pressed, modifiers } => writeln!(out, "e button {} {} {} {} {}", bits(pos.x), bits(pos.y), *button as u8, u8::from(*pressed), mods(modifiers)),
 +        egui::Event::PointerGone => writeln!(out, "e gone"),
++        egui::Event::Touch { id, phase, pos, .. } => writeln!(out, "e finger {} {} {} {}", id.0, *phase as u8, bits(pos.x), bits(pos.y)),
 +        egui::Event::Key { key, pressed, modifiers, .. } => writeln!(out, "e key {} {} {}", key.name(), u8::from(*pressed), mods(modifiers)),
 +        egui::Event::WindowFocused(on) => writeln!(out, "e focused {}", u8::from(*on)),
 +        egui::Event::AccessKitActionRequest(request) => writeln!(out, "e asked {:016x} {:?}", request.target_node.0, request.action),
@@ -106,10 +107,10 @@ index 0000000000..eb9df00b63
 +    std::mem::replace(&mut tape.places, places) == places
 +}
 diff --git a/crates/app-runtime/src/shell.rs b/crates/app-runtime/src/shell.rs
-index 387f94ea3f..7ffca0911c 100644
+index 97d4d3809e..4a4b4632fe 100644
 --- a/crates/app-runtime/src/shell.rs
 +++ b/crates/app-runtime/src/shell.rs
-@@ -5679,6 +5679,16 @@ impl Shell {
+@@ -5667,6 +5667,16 @@ impl Shell {
              let over = |at: egui::Pos2| self.surface_at(at, false);
              crate::input::route(&event, over, self.routing.pointer)
          };
@@ -126,7 +127,7 @@ index 387f94ea3f..7ffca0911c 100644
          match routed {
              Routed::Chrome => self.routing.chrome.push(event),
              Routed::Focused => {
-@@ -5721,6 +5731,9 @@ impl Shell {
+@@ -5709,6 +5719,9 @@ impl Shell {
                  self.routing.event = None;
              }
          }
@@ -136,7 +137,7 @@ index 387f94ea3f..7ffca0911c 100644
          self.sync_widget_focus();
          self.sync_widget_open();
      }
-@@ -5865,6 +5878,9 @@ impl Shell {
+@@ -5853,6 +5866,9 @@ impl Shell {
  
      fn give(&mut self, to: Surface, event: egui::Event) {
          let to = self.reached(to);
@@ -146,7 +147,7 @@ index 387f94ea3f..7ffca0911c 100644
          if self.trace
              && let egui::Event::Key { key, pressed: true, .. } = &event
          {
-@@ -7855,6 +7871,17 @@ fn read_for<'a>(stored: Option<&'a (CountryScope, Arc<[crate::header::Country]>)
+@@ -7843,6 +7859,17 @@ fn read_for<'a>(stored: Option<&'a (CountryScope, Arc<[crate::header::Country]>)
  
  struct Lent<'a>(&'a mut crate::map::MapView);
  
