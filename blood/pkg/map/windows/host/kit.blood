@@ -81,6 +81,17 @@ fn Kit.window_of(mut kit: Kit, given: map.gui.files.Given<map.gui.sprites.Window
     .Some((kit.windows.len() - 1).to_u32())
 }
 
+/// An element of a window that was made ready.
+fn Kit.element_of(kit: Kit, given: map.gui.files.Given<map.gui.sprites.WindowArt>, name: str, path: str) -> Option<view map.gui.files.Element> from { kit } {
+    let number = given.interface.number(name)?
+    for at in 0..kit.windows.len() {
+        if kit.windows[at].number != number { continue }
+        let window: view map.gui.files.Window = kit.windows[at]
+        return .Some(window.element(find_path(window, path)?))
+    }
+    .None
+}
+
 /// An element at names divided by `/`, as the game's own code asks for one: what a drop-down shows lies right in it. The empty name is the
 /// window itself.
 fn find_path(window: map.gui.files.Window, path: str) -> Option<map.gui.files.Spot> {
