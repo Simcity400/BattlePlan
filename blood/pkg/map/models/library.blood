@@ -264,6 +264,15 @@ pub fn Library.add(mut library: Library, shelf: Shelf, names: [str], mut notes: 
     }
 }
 
+/// Reads entities from the recording's own files that a visual mod's descriptors leave unreadable. `why` says of each what is wrong with it there. What
+/// is wrong with the recording's own is told nowhere, as in the Rust app. Without a visual mod on the shelf it does nothing.
+pub fn Library.add_recorded(mut library: Library, shelf: Shelf, names: [str], why: (str) -> str) needs { map.world.Loading } fails { content.Failure } {
+    let (.Some(layers), .Some(models)) = (shelf.layers.without_overlays(), shelf.recorded) else { return }
+    let unsaid: Vec<str> = []
+    library.add(Shelf { layers, models, recorded: .None, is_recorded: true, decode: shelf.decode }, names, mut unsaid)?
+    for name in names { if library.place(name) is .Some(at) && library.model(at).is_recorded { shelf.layers.note_overlay_refusal("model $name (${why(name)})") } }
+}
+
 /// Reads what a visual mod broke from the recording's own files, and its own entity beside each one that the mod changed. What is missing
 /// even so.
 priv fn Library.fall_back(mut library: Library, shelf: Shelf, recorded: content.layers.Layers, models: map.world.Models, first: u64, missing: Vec<(str, str)>, mut batch: Batch) -> Vec<(str, str)> needs { map.world.Loading } fails { content.Failure } {
