@@ -1,0 +1,49 @@
+/// Names and numbers as the division designer writes them.
+namespace map.windows.division
+
+/// Words in one of the game's colours: `R` red, `G` green, `H` the headline's, `Y` yellow.
+fn coloured(colour: str, words: str) -> str { "\u{11}$colour$words\u{11}!" }
+
+/// Hundred-thousandths as a whole number and one decimal, which is cut and left out when it is 0.
+fn one_decimal(raw: i64) -> str {
+    let (whole, rest) = (raw / 100_000, raw % 100_000)
+    let tenths = (if rest < 0 { - rest } else { rest }) / 10_000
+    if tenths == 0 { "$whole" } else { "$whole.$tenths" }
+}
+
+/// A text of the game with its blanks filled in, or its key where there is none.
+fn filled_text(texts: content.texts.localisation.Localisation, key: str, blanks: [(str, content.texts.localisation.Argument)]) -> str { if texts.localise_with_fallbacks(key, blanks).0 is .Ok(words) { words } else { key.clone() } }
+
+/// What a figure is called, without the colon that some texts end with.
+fn label_of(texts: content.texts.localisation.Localisation, key: str) -> str {
+    let words: str = game.text.trim(map.windows.equipment.text_or_key(texts, key)).to_owned()
+    let end = words.len()
+    while end > 0 && words.byte(end - 1) == ':' { end -= 1 }
+    game.text.trim(words[..end]).to_owned()
+}
+
+/// A unit or a type of equipment by its short name, the country's own if there is one.
+fn short_name(texts: content.texts.localisation.Localisation, tag: str, key: str) -> str {
+    let own = "${std.text.ascii_upper_str(tag)}_${key}_short"
+    if !tag.is_empty() && texts.defines(own) { return map.windows.equipment.text_or_key(texts, own) }
+    let short = "${key}_short"
+    map.windows.equipment.text_or_key(texts, if texts.get(short) is .Some(_) { short } else { key.clone() })
+}
+/// The same by its whole name.
+fn country_name(texts: content.texts.localisation.Localisation, tag: str, key: str) -> str {
+    let own = "${std.text.ascii_upper_str(tag)}_$key"
+    if !tag.is_empty() && texts.defines(own) { return map.windows.equipment.text_or_key(texts, own) }
+    if texts.get(key) is .Some(_) { map.windows.equipment.text_or_key(texts, key) } else { key.clone() }
+}
+/// The name of a template: its own, that of its key, or none.
+fn shown_name(name: Result<str, str>, texts: content.texts.localisation.Localisation) -> str {
+    match name {
+        .Ok(own) => own.clone()
+        .Err(key) => if key.is_empty() { "" } else { map.windows.equipment.text_or_key(texts, key) }
+    }
+}
+
+/// A tooltip that says nothing, for what is not known: the reason goes to the page.
+fn unknown_hover(why: str) -> map.windows.host.Hover { map.windows.host.Hover { missing: [why.clone()] } }
+/// Lines below one another, or nothing.
+fn body_of(lines: Vec<str>) -> Option<str> { if lines.is_empty() { .None } else { .Some(std.text.join(lines, "\n")) } }

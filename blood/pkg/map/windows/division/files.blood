@@ -1,0 +1,64 @@
+/// What only the division designer needs of the game's files.
+namespace map.windows.division
+
+/// The lists that divisions take their names from, and the terrains. A part that can't be read costs what needs it. The rest stands in
+/// `map.windows.equipment.DesignFiles`.
+pub struct DivisionFiles {
+    groups: Vec<NameGroup>
+    terrains: Result<Vec<str>, str>
+    /// Files that can't be read as lists, each with how many lists stand before it.
+    broken: Vec<(u64, str)>
+    /// Why the lists end before the last file.
+    groups_gap: Option<str>
+}
+/// A list of names, as its file has it: which countries may take it, and what must be true for them.
+struct NameGroup {
+    key: str
+    /// The key of what it is called. One without a name is not offered.
+    name: Option<str>
+    is_for_some: bool
+    tags: Vec<str>
+    rule: Vec<content.parser.Item>
+}
+priv const NAMES: str = "common/units/names_divisions"
+
+/// Once a campaign, beside the pictures: some dozen small files, milliseconds (my guess). Never in a frame.
+pub fn DivisionFiles.read(layers: content.layers.Layers) -> DivisionFiles needs { content.Reading } {
+    let read = try content.map.terrain.read_definitions(layers)
+    let terrains: Result<Vec<str>, str> = match read {
+        .Ok(own) => .Ok([std.text.from_utf8_lossy(category.name) for category in own.categories])
+        .Err(failure) => .Err(failure.why.clone())
+    }
+    let files = DivisionFiles { groups: [], terrains, broken: [], groups_gap: .None }
+    if (try files.add_groups(layers)) is .Err(failure) { files.groups_gap = .Some(failure.why.clone()) }
+    files
+}
+priv fn DivisionFiles.add_groups(mut files: DivisionFiles, layers: content.layers.Layers) needs { content.Reading } fails { content.Failure } {
+    for path in layers.directory_files(NAMES, ".txt")? {
+        let bytes = layers.read(path)?
+        let parsed = try content.parser.parse(bytes)
+        match parsed {
+            .Ok(document) => for item in document.items { if group_of_item(item) is .Some(group) { files.groups.push(group) } }
+            .Err(failure) => files.broken.push((files.groups.len(), "Name group file ${std.text.from_utf8_lossy(path)}: ${failure.why}"))
+        }
+    }
+}
+/// None for an entry that is no list.
+fn group_of_item(item: content.parser.Item) -> Option<NameGroup> {
+    let key: str = (try item.key_str()).ok()?
+    let fields = item.value.items()?
+    let group = NameGroup { key, name: .None, is_for_some: false, tags: [], rule: [] }
+    if field_of(fields, "for_countries") is .Some(value) && value.items() is .Some(tags) {
+        group.is_for_some = !tags.is_empty()
+        for tag in tags { if tag.value.read_string() is .Some(word) { group.tags.push(std.text.from_utf8_lossy(word)) } }
+    }
+    if field_of(fields, "can_use") is .Some(value) && value.items() is .Some(rule) { group.rule = rule.to_vec() }
+    if field_of(fields, "name") is .Some(value) && value.read_string() is .Some(word) { group.name = (try std.text.from_utf8_slice(word)).ok() }
+    .Some(group)
+}
+/// The first field of a name.
+priv fn field_of(fields: [content.parser.Item], name: str) -> Option<view content.parser.Value> from { fields } {
+    for at in 0..fields.len() { if fields[at].keyword_is(name) { return .Some(fields[at].value) } }
+    .None
+}
+fn NameGroup.is_for(group: NameGroup, tag: str) -> bool { !group.is_for_some || group.tags.any({ own => std.text.eq_ignore_ascii_case(own, tag) }) }

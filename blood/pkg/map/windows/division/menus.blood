@@ -1,0 +1,311 @@
+/// The menus of the division designer: symbols, icons of the role, lists of names, models, and the country's other templates. What an entry leads to is
+/// another state of the window. How menus are drawn is `map.windows.equipment`'s.
+namespace map.windows.division
+
+priv const SYMBOLS: str = "div_templ_custom_icon_view"
+priv const SYMBOL_ENTRY: str = "div_templ_custom_icon_button"
+priv const GROUP_ENTRY: str = "designer_div_name_group_entry"
+priv const TEMPLATE_ENTRY: str = "designer_division_entry"
+const MODELS: str = "div_template_select_model"
+priv const MODEL_ENTRY: str = "div_template_3d_model_entry"
+priv const NICHE_BUTTON: str = "non_hq_view/niche_button"
+priv const NAME_LIST: str = "division_names"
+/// Of the categories of a unit the game looks at the lower half here.
+priv const CATEGORY_BITS: u32 = 32
+
+/// What the open menu offers.
+struct Menus {
+    entries: Vec<map.windows.equipment.Choice>
+    /// The sprite of each entry, in menus that show one.
+    sprites: Vec<str>
+    categories: Vec<map.windows.equipment.Choice>
+    /// What the button over the categories says.
+    category_label: str
+    warnings: Vec<str>
+    /// The icons of the role, if the template has armour: one or none.
+    niches: Vec<map.windows.equipment.Niches>
+}
+fn Menus.can_open_niches(menus: Menus) -> bool { !menus.niches.is_empty() && menus.niches[0].can_open() }
+
+priv fn entry_to(name: str, edit: Edit) -> map.windows.equipment.Choice { map.windows.equipment.Choice { name: name.clone(), does: .Press(.Show(edit.text())) } }
+
+/// Gathers what the open menu offers. `has_armour`: some battalion of it counts as armour. Behind `begin`.
+fn Menus.of<S: map.windows.equipment.DesignSource>(form: map.windows.host.Form, given: DivisionGiven, around: Around, edit: Edit, designer: facts.land.Designer, layout: Option<view record.tables.base.TemplateLayout>, source: S, has_armour: bool) -> Menus {
+    let menus = Menus { entries: [], sprites: [], categories: [], category_label: "", warnings: [], niches: [] }
+    if has_armour && !around.template.is_hq() { menus.niches.push(map.windows.equipment.Niches.of(form, given.given, NICHE_BUTTON, if edit.niche is .Some(_) { edit.niche } else { around.template.niche() })) }
+    let .Some(open) = edit.menu else { return menus }
+    match open {
+        .Symbols => menus.add_symbols(given, edit)
+        .Names => if menus.add_names(given, around, edit) is .Err(why) { menus.warnings.push("Division name groups: $why") }
+        .Templates => menus.add_templates(form, given, around)
+        .Models { .. } => if menus.add_models(given, around, edit, designer, layout, source) is .Err(why) { menus.warnings.push("Division models: $why") }
+        _ => ()
+    }
+    menus
+}
+
+/// The symbols that the installed interface has, by number.
+priv fn Menus.add_symbols(mut menus: Menus, given: DivisionGiven, edit: Edit) {
+    let numbers: Vec<u32> = []
+    given.given.interface.registry.for_each_visible_sprite_summary { name, _ => if symbol_number(name) is .Some(own) { numbers.push(own) } }
+    numbers.sort()
+    for own in numbers {
+        menus.sprites.push("GFX_div_templ_${own}_large")
+        menus.entries.push(entry_to("Symbol $own", Edit { icon: .Some(own.to_i32()), ..edit.closed() }))
+    }
+}
+/// The number in `GFX_div_templ_12_large`.
+fn symbol_number(name: [u8]) -> Option<u32> {
+    let own: str = (try std.text.from_utf8_slice(name)).ok()?
+    let (head, tail) = ("GFX_div_templ_", "_large")
+    if own.len() < head.len() + tail.len() || !own.starts_with(head) || !own.ends_with(tail) { return .None }
+    let number = (try std.num.parse_u32(own[head.len()..own.len() - tail.len()])).ok()?
+    if number > 65_535 { .None } else { .Some(number) }
+}
+
+/// The lists that the country may use now and that none of its templates has.
+priv fn Menus.add_names(mut menus: Menus, given: DivisionGiven, around: Around, edit: Edit) -> Result<(), str> {
+    let hour: view DivisionHour = given.hour
+    let owner = around.template.owner
+    if hour.world.is_empty() { return .Err("the hour was read without what scripts ask for") }
+    if (try hour.frame.check_complete(.CountryLinks)) is .Err(refused) { return .Err(refused.why.clone()) }
+    let .Some(slot) = slot_of_country(hour.frame, owner) else { return .Err("Unknown country $owner") }
+    let code = script.triggers.Code.new(.Caller)
+    let asked = script.triggers.Given { world: hour.world[0], facts: given.facts, words: given.content.words, battle: .None, code, texts: .Some(given.given.texts) }
+    let evaluator = script.triggers.Evaluator.new()
+    let made = try evaluator.fresh_country_scope(.Some(slot), .None)
+    let country = match move made { .Ok(own) => own, .Err(failure) => return .Err(failure.message.clone()) }
+    let none: str = if given.given.texts.get("NONE") is .Some(words) { words.to_owned() } else { "None" }
+    menus.entries.push(entry_to(none, Edit { names: .Some(""), ..edit.closed() }))
+    let taken = names_in_use(hour.frame, owner)
+    let seen: Set<str> = Set.new()
+    let broken: u64 = 0
+    let files: view DivisionFiles = given.files
+    for at in 0..files.groups.len() + 1 {
+        while broken < files.broken.len() && files.broken[broken].0 == at {
+            menus.warnings.push(files.broken[broken].1.clone())
+            broken += 1
+        }
+        if at == files.groups.len() { break }
+        let group: view NameGroup = files.groups[at]
+        let folded = std.text.ascii_lower_str(group.key)
+        if taken.contains(folded) || !group.is_for(around.tag) { continue }
+        let (is_open, why) = holds_for(group, asked, mut evaluator, country)
+        if why is .Some(failure) { menus.warnings.push("Name group ${group.key}: $failure") }
+        if !is_open { continue }
+        if group.name is .Some(name) && seen.insert(folded) { menus.entries.push(entry_to(map.windows.equipment.text_or_key(given.given.texts, name), Edit { names: .Some(group.key.clone()), ..edit.closed() })) }
+    }
+    if files.groups_gap is .Some(why) { .Err(why.clone()) } else { .Ok(()) }
+}
+/// Whether a country may use a list now, or why nobody can tell.
+priv fn holds_for(group: NameGroup, asked: script.triggers.Given, mut evaluator: script.triggers.Evaluator, country: script.triggers.Scopes) -> (bool, Option<str>) {
+    if group.rule.is_empty() { return (true, .None) }
+    let answer = evaluator.evaluate(asked, group.rule, country)
+    match (try script.triggers.Eval.decided(move answer)) { .Ok(yes) => (yes, .None), .Err(failure) => (false, .Some(failure.message.clone())) }
+}
+/// The lists of the country's templates that are not obsolete, in small letters.
+priv fn names_in_use(frame: record.derive.Frame, owner: u32) -> Vec<str> { match (try read_names_in_use(frame, owner)) { .Ok(own) => own, .Err(_) => [] } }
+priv fn read_names_in_use(frame: record.derive.Frame, owner: u32) -> Vec<str> fails { record.Invalid } {
+    let taken: Vec<str> = []
+    let countries = frame.column(.DivisionTemplateIcons, "country")?
+    let all = frame.loose_column(.DivisionTemplateIcons, "settings")?
+    for place in 0..countries.len() {
+        if countries.number(place).to_u32() != owner { continue }
+        let settings: record.rows.Recorded<Option<record.tables.base.TemplateSettings>> = all.nested(place)?
+        let .Value(.Some(own)) = settings else { continue }
+        if own.obsolete != 0 { continue }
+        if own.names_group is .Some(name) { taken.push(std.text.ascii_lower_str(std.text.from_utf8_lossy(name))) }
+    }
+    taken
+}
+
+/// The country's templates in the order of its list, without obsolete ones, headquarters and what foreign intelligence made up.
+priv fn Menus.add_templates(mut menus: Menus, form: map.windows.host.Form, given: DivisionGiven, around: Around) {
+    let frame: view record.derive.Frame = given.hour.frame
+    for id in listed_templates(frame, around.template.owner) catch { record.Invalid { .. } => [] } {
+        let read = try Template.read(frame, id)
+        let .Ok(own) = read else { continue }
+        menus.sprites.push(symbol_of(own.symbol, own.unit, form, given.given))
+        menus.entries.push(map.windows.equipment.Choice { name: shown_name(own.name, given.given.texts), does: .Press(.OpenTemplate(id)) })
+    }
+}
+priv fn listed_templates(frame: record.derive.Frame, owner: u32) -> Vec<u64> fails { record.Invalid } {
+    let owners = frame.column(.DivisionTemplates, "owner")?
+    let all = frame.loose_column(.DivisionTemplateIcons, "settings")?
+    let listed: Vec<(u32, u64)> = []
+    for place in 0..all.len() {
+        let id = all.keys()[place].low
+        let .Some(at) = owners.find(id) else { continue }
+        if owners.number(at).to_u32() != owner { continue }
+        let settings: record.rows.Recorded<Option<record.tables.base.TemplateSettings>> = all.nested(place)?
+        if settings is .Value(.Some(own)) && own.obsolete == 0 && own.fake_intel == 0 && own.is_army_hq == 0 { listed.push((own.roster_ordinal, id)) }
+    }
+    listed.sort()
+    [own.1 for own in listed]
+}
+
+/// A category of equipment that the template's units need: how much its model counts, and the types that belong to it.
+priv struct Category { mask: u64, rank: Option<i32>, kinds: Vec<u32> }
+/// The models of the designs that the template may use, in the category that is chosen or that the game would take.
+priv fn Menus.add_models<S: map.windows.equipment.DesignSource>(mut menus: Menus, given: DivisionGiven, around: Around, edit: Edit, designer: facts.land.Designer, layout: Option<view record.tables.base.TemplateLayout>, source: S) -> Result<(), str> {
+    if given.content.equipment is .Err(why) { return .Err(why.to_owned()) }
+    let sheets: view script.texts.sub_units.Content = match given.content.sheets { .Ok(own) => own, .Err(why) => return .Err(why.to_owned()) }
+    if around.gap is .Some(why) { return .Err(why.clone()) }
+    let .Some(own) = layout else { return .Err(NOT_READ) }
+    let excluded = excluded_now(edit, around.template)
+    let designs: Vec<u64> = [at for at in 0..around.designs.len() if !excluded.contains(around.designs[at].id)]
+    let categories = categories_of(given.hour, designer, around, sheets, own, designs)?
+    // First those of the unit after which the template is drawn, then by how much their models count.
+    let first: u64 = if sheets.subunit(around.template.unit) is .Some(unit) { unit.category } else { 0 }
+    categories.sort_by { a, b => (first & a.mask == 0).cmp(first & b.mask == 0).then((b.rank ?? std.i32.MIN).to_i64().cmp((a.rank ?? std.i32.MIN).to_i64())).then(b.rank.is_some().cmp(a.rank.is_some())) }
+    let wanted = chosen_category(edit, around.template)
+    let chosen: Option<u64> = if wanted is .Some(mask) { std.slice.find_index(categories, { held => held.mask == mask }) } else { .None }
+    for at in 0..categories.len() {
+        let mask = categories[at].mask
+        let name = category_name(given, mask)?
+        if chosen == .Some(at) { menus.category_label = name.clone() } else if chosen is .None && at == 0 { menus.category_label = automatic_label(given.given.texts, name) }
+        menus.categories.push(entry_to(name, Edit { model_category: .Some(mask), model: .Some(""), menu: .Some(.Models { expanded: false }), ..edit.clone() }))
+    }
+    if categories.is_empty() { return .Ok(()) }
+    if source.refusal() is .Some(why) { return .Err(why) }
+    let roster: view content.map.mesh.descriptors.Roster = match given.content.roster { .Ok(held) => held, .Err(why) => return .Err(why.to_owned()) }
+    let seen: Set<str> = Set.new()
+    for at in designs {
+        let design: view record.tables.domains.economy.VariantDefinitionRow = around.designs[at]
+        if !categories[chosen ?? 0].kinds.contains(design.archetype_token) { continue }
+        let .Some(key) = map.windows.host.word_of(given.hour.frame, design.equipment_token) else { continue }
+        let models = source.models(design.creator_link, key)?
+        let title = std.text.from_utf8_lossy(design.display_name)
+        let name = map.windows.equipment.text_or_key(given.given.texts, if title.is_empty() { key } else { title })
+        let found: Vec<str> = []
+        for model in named_first(std.text.from_utf8_lossy(design.explicit_entity), models) { if !model.is_empty() && roster.has_entity(model) && seen.insert(model.clone()) { found.push(model.clone()) } }
+        for which in 0..found.len() {
+            let choice = entry_to(if found.len() == 1 { name.clone() } else { "$name ${which + 1}" }, Edit { model: .Some(found[which].clone()), ..edit.clone() })
+            choice.model = .Some(found[which].clone())
+            menus.entries.push(choice)
+        }
+    }
+    .Ok(())
+}
+priv fn is_of_kind(around: Around, designs: [u64], kind: u32) -> bool {
+    for at in designs { if around.designs[at].archetype_token == kind { return true } }
+    false
+}
+priv fn named_first(own: str, others: Vec<str>) -> Vec<str> {
+    let all: Vec<str> = [own.clone()]
+    for other in others { all.push(other.clone()) }
+    all
+}
+/// The category that the user or the recording has chosen. 0 stands for none.
+fn chosen_category(edit: Edit, template: Template) -> Option<u64> {
+    let own = if edit.model_category is .Some(_) { edit.model_category } else { template.model_category }
+    if own == .Some(0) { .None } else { own }
+}
+/// By the bit of the category. `designs`: the places of those that the template may use. A type without any does not count.
+priv fn categories_of(hour: DivisionHour, designer: facts.land.Designer, around: Around, sheets: script.texts.sub_units.Content, layout: record.tables.base.TemplateLayout, designs: [u64]) -> Result<Vec<Category>, str> {
+    let all: Vec<Category> = []
+    for unit in facts.land.grouped(layout) {
+        let .Some(key) = map.windows.host.word_of(hour.frame, unit.token) else { return .Err("Unknown sub-unit token ${unit.token}") }
+        let .Some(sheet) = sheets.subunit(key) else { return .Err("Unknown sub-unit $key") }
+        let wanted = needed(hour, designer, around.template.locals_of, [unit])?
+        for need in wanted {
+            let kind = need.archetype
+            if need.amount_raw <= 0 || !is_of_kind(around, designs, kind) { continue }
+            for bit in 0..CATEGORY_BITS {
+                let mask = 1u64 << bit
+                if sheet.category & mask == 0 { continue }
+                let at = std.slice.find_index(all, { held => held.mask == mask }) ?? all.len()
+                if at == all.len() { all.push(Category { mask, rank: sheet.model_priority, kinds: [] }) }
+                all[at].rank = higher(all[at].rank, sheet.model_priority)
+                if !all[at].kinds.contains(kind) { all[at].kinds.push(kind) }
+            }
+        }
+    }
+    all.sort_by { a, b => a.mask.cmp(b.mask) }
+    .Ok(all)
+}
+priv fn higher(a: Option<i32>, b: Option<i32>) -> Option<i32> {
+    let (.Some(x), .Some(y)) = (a, b) else { return if a is .Some(_) { a } else { b } }
+    .Some(std.num.max(x, y))
+}
+priv fn category_name(given: DivisionGiven, mask: u64) -> Result<str, str> {
+    let unknown = "Unknown equipment category $mask"
+    let read = try content.script.equipment_stats.category_names(given.content.words, mask)
+    let .Ok(names) = read else { return .Err(unknown) }
+    for name in names {
+        let own: Result<Option<u64>, content.Refused> = try content.script.equipment_stats.category_mask(given.content.words, name)
+        if own == .Ok(.Some(mask)) { return .Ok(map.windows.equipment.text_or_key(given.given.texts, "EQUIPMENT_${std.text.ascii_upper_str(name)}")) }
+    }
+    .Err(unknown)
+}
+/// The game writes its colours with a sign of its own in the files.
+priv fn automatic_label(texts: content.texts.localisation.Localisation, name: str) -> str {
+    let blank = "$$EQUIPMENT_CATEGORY$$"
+    let words: str = if texts.get("EQUIPMENT_CATEGORIES_AUTO") is .Some(own) { own.to_owned() } else { "Auto ($blank)" }
+    std.text.replace(std.text.replace(words, blank, name), "\u{a7}", "\u{11}")
+}
+
+/// Hides what is not open, and writes what stands over the categories of models. Before `lay`.
+fn Menus.write(menus: Menus, mut form: map.windows.host.Form, given: DivisionGiven, edit: Edit, template: Template, is_draft: bool) {
+    if edit.menu != .Some(.Niches) { form.hide("niche_icon_selector") }
+    if edit.menu != .Some(.Symbols) { form.hide(SYMBOLS) }
+    if edit.menu is .Some(.Models { .. }) {
+        for name in ["3d_view", "equipment_categories/expanded_window"] { form.hide("$MODELS/$name") }
+        if chosen_category(edit, template) is .None { form.hide("$MODELS/reset_equipment_categories_filter_button") }
+        if menus.entries.is_empty() { form.hide("$MODELS/best_match_window") }
+        form.text(given.given, "$MODELS/equipment_categories/name", menus.category_label)
+        let model: Option<str> = if edit.model is .Some(_) { edit.model.clone() } else { template.model.clone() }
+        form.frame("$MODELS/best_match_window/best_match_button", if model == .Some("") { 2 } else { 1 })
+    } else { form.hide(MODELS) }
+    if template.is_hq() || is_draft { form.change("non_hq_view/divisions/expand_button") { mut own => own.enabled = .Some(false) } }
+}
+
+priv fn leads(mut form: map.windows.host.Form, path: str, edit: Edit) { form.press(path, map.windows.host.Press { act: .Show(edit.text()) }) }
+/// The buttons that open the menus, and the one that is open. Behind `lay`. `holder`: the part of the window for a division or a headquarters. Answers where
+/// Escape leads, if not to the window without a menu.
+fn Menus.show(menus: Menus, mut form: map.windows.host.Form, given: DivisionGiven, mut portraits: map.windows.equipment.Portraits, edit: Edit, holder: str, is_draft: bool) -> Option<str> needs { sys.maths.C, sys.maths.C64 } {
+    for line in menus.warnings { form.warn(line) }
+    let templates = "$holder/divisions"
+    if edit.open is .None && edit.menu is .None {
+        if menus.can_open_niches() { leads(mut form, NICHE_BUTTON, edit.with_menu(.Niches)) }
+        leads(mut form, "$holder/div_templ_symbol_button", edit.with_menu(.Symbols))
+        leads(mut form, "toggle_model_selector_button", edit.with_menu(.Models { expanded: false }))
+    }
+    // These two change places without closing first.
+    if edit.open is .None && (edit.menu is .None || edit.menu == .Some(.Names) || edit.menu == .Some(.Templates)) {
+        if !is_draft { leads(mut form, "$templates/expand_button", if edit.menu == .Some(.Templates) { edit.closed() } else { edit.with_menu(.Templates) }) }
+        leads(mut form, "$NAME_LIST/expand_button", if edit.menu == .Some(.Names) { edit.closed() } else { edit.with_menu(.Names) })
+    }
+    let .Some(open) = edit.menu else { return .None }
+    match open {
+        .Niches => {
+            leads(mut form, NICHE_BUTTON, edit.closed())
+            if !menus.niches.is_empty() { menus.niches[0].show(mut form, given.given) { frame => (Edit { niche: .Some(frame), ..edit.closed() }).text() } }
+        }
+        .Symbols => {
+            form.cover(SYMBOLS)
+            leads(mut form, "$SYMBOLS/back", edit.closed())
+            leads(mut form, "$SYMBOLS/default", Edit { icon: .Some(-1), ..edit.closed() })
+            map.windows.equipment.show_choices(mut form, given.given, "$SYMBOLS/symbols_grid", SYMBOL_ENTRY, menus.entries, mut portraits) { at, mut row => row.sprite(given.given, "btn", menus.sprites[at]) }
+        }
+        .Names => map.windows.equipment.show_drop_down(mut form, given.given, NAME_LIST, "names_grid", GROUP_ENTRY, menus.entries, mut portraits) { _, mut _row => () }
+        .Templates => map.windows.equipment.show_drop_down(mut form, given.given, templates, "divisions_grid", TEMPLATE_ENTRY, menus.entries, mut portraits) { at, mut row => row.sprite(given.given, "division", menus.sprites[at]) }
+        .Models { expanded } => {
+            form.cover(MODELS)
+            let list = "$MODELS/equipment_categories"
+            let other = edit.with_menu(.Models { expanded: !expanded })
+            leads(mut form, "$list/expand_button", other)
+            leads(mut form, "$MODELS/reset_equipment_categories_filter_button", Edit { model_category: .Some(0), model: .Some(""), menu: .Some(.Models { expanded: false }), ..edit.clone() })
+            leads(mut form, "$MODELS/back_button", edit.closed())
+            leads(mut form, "$MODELS/best_match_window/best_match_button", Edit { model: .Some(""), ..edit.clone() })
+            if !expanded {
+                map.windows.equipment.show_choices(mut form, given.given, "$MODELS/grid_container/buttons_grid", MODEL_ENTRY, menus.entries, mut portraits) { _, mut _row => () }
+                return .None
+            }
+            map.windows.equipment.show_drop_down(mut form, given.given, list, "equipment_categories_grid", GROUP_ENTRY, menus.categories, mut portraits) { _, mut _row => () }
+            return .Some(other.text())
+        }
+        _ => ()
+    }
+    .None
+}
