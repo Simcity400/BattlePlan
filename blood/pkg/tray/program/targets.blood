@@ -20,6 +20,8 @@ struct Places {
     settings: str
     /// BattlePlan on Linux started this one and decides about folders and updates.
     linux: Option<recorder.proton.FromLinux> = .None
+    /// The environment as it was at the start: a task can't ask the system for it.
+    variables: std.sys.EnvMap
     /// The program's name and version.
     name: str
     version: str

@@ -105,7 +105,7 @@ fn Held.record(held: Held) needs { Outside } {
         let _ = held.wake.acquire_timeout(1, std.time.nanos(SECOND))
         while held.wake.try_acquire(1) {}
     }
-    held.change { mut _known => () }
+    held.known.with { mut known => held.settle(mut known) }
     watch.close()
 }
 /// One look. True: look again at once.
@@ -115,7 +115,7 @@ priv fn Held.look(held: Held, mut watch: Watch) -> bool needs { Outside } {
     if is_unblocked {
         watch.blocked = .None
         watch.hold = .None
-        held.change { mut known => known.course.sticky = .None }
+        held.known.with { mut known => known.course.sticky = .None; held.settle(mut known) }
     }
     let (is_asked, given_up): (bool, Option<tray.state.GivenUp>) = held.known.with { mut known => (known.course.take_request(), known.course.take_given_up()) }
     if given_up.is_some() { watch.given_up = given_up }
@@ -161,7 +161,7 @@ priv fn Held.follow_games(held: Held, mut watch: Watch, found: [publish.games.Ga
     watch.forget_game()
     watch.attach.rest()
     watch.given_up = .None
-    held.change { mut known => known.course.game_left() }
+    held.known.with { mut known => known.course.game_left(); held.settle(mut known) }
 }
 /// Whether some could not be ended yet. Nothing: the program is about to end or to install an update.
 priv fn Held.end_abandoned(held: Held, shelves: Shelves) -> Option<bool> needs { Outside } {
@@ -232,7 +232,7 @@ priv fn Held.look_at(held: Held, mut watch: Watch, own: publish.games.GameProces
     if watch.attach.is_waiting() && !is_automatic && !is_pressed && !is_between {
         watch.attach.rest()
         watch.hold = .None
-        held.change { mut known => known.course.lets_go() }
+        held.known.with { mut known => known.course.lets_go(); held.settle(mut known) }
     }
     if watch.hold.is_none() && !watch.is_rerouted && (is_wanted_now || is_automatic) {
         let after = held.capture(own, shelves, is_wanted_now, loaded, if watch.probes.is_empty() { Option<view recorder.session.Probe>.None } else { .Some(watch.probes[0]) })
@@ -251,7 +251,7 @@ priv fn Held.weigh(held: Held, mut watch: Watch, after: After, start: u64, was_w
         watch.pressed = if was_wanted { .Some(if load is .Some(at) { .Some(at.campaign.clone()) } else { .None }) } else { .None }
     } else {
         watch.attach.rest()
-        held.change { mut known => known.course.ends_trying() }
+        held.known.with { mut known => known.course.ends_trying(); held.settle(mut known) }
     }
     watch.hold = if !after.is_held { .None } else if after.is_until_load { .Some(Hold { start, stopped: .Some(if after.last_load.is_some() { after.last_load.clone() } else { load }) }) } else { .Some(Hold { start }) }
     watch.is_rerouted = after.is_rerouted
@@ -298,7 +298,7 @@ priv fn Held.idle(held: Held, mut watch: Watch, shelves: Shelves, is_game_runnin
     }
     let shown = held.known.with { mut known => known.course.shown_result() }
     if shown is .Some((folder, campaign)) { now.result = file_now(watch.result.get(folder, campaign), true) }
-    held.change { mut known => known.course.idle(now) }
+    held.known.with { mut known => known.course.idle(now); held.settle(mut known) }
 }
 /// The flag that was found before; the first time it is only asked for.
 priv fn Held.flag_of_country(held: Held, watch: Watch, shelves: Shelves, campaign: str, played: engine.country.LocalCountry) -> Option<tray.state.FlagId> needs { Outside } {

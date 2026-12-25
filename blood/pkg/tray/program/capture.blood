@@ -37,14 +37,14 @@ layer OfRecorder(held: view Held, around: view Capturing, during: view Mutex<Dur
         }
     }
     fn wants_names() -> bool { held.known.with { mut known => known.course.is_panel_open } }
-    fn connecting() { held.change { mut known => known.course.connecting() } }
+    fn connecting() { held.known.with { mut known => known.course.connecting(); held.settle(mut known) } }
     fn recording(now: recorder.session.Progress) { told(held, around, during, now) }
     fn set_aside(waiting: Option<Vec<recorder.session.Waiting>>, done: [recorder.session.SetAside]) {
         for one in done { if one is .Failed { campaign, failed } { std.sys.Stdio.eprintln("Recording: Campaign $campaign: ${failed.why}") } }
-        held.change { mut known => known.course.set_aside(waiting, done) }
+        held.known.with { mut known => known.course.set_aside(waiting, done); held.settle(mut known) }
         held.tell(.Recordings)
     }
-    fn saving() { held.change { mut known => known.course.saving() } }
+    fn saving() { held.known.with { mut known => known.course.saving(); held.settle(mut known) } }
 }
 /// Why a load that the game just made goes into another recording than this one, if it does.
 priv fn admitted(held: Held, around: Capturing, during: Mutex<During>, campaign: str, recorded: bool) -> Option<publish.session.Refusal> needs { Outside } {
@@ -68,7 +68,7 @@ priv fn told(held: Held, around: Capturing, during: Mutex<During>, now: recorder
     let file = during.with { mut own => own.earlier.now(now) }
     if tray.state.flag_keys_of(now) is .Some(keys) && tray.state.campaign_of(now) is .Some(campaign) { held.ask_flag(FlagAsk { source: .Session(now.places.session.clone()), campaign, keys }) }
     let at = std.num.max(std.sys.Clock.wall().ns / 1_000_000, 0).to_u64()
-    held.change { mut known => known.course.recording(now, file, at) }
+    held.known.with { mut known => known.course.recording(now, file, at); held.settle(mut known) }
 }
 /// A folder with a session is remembered, so that its hours are found also when recordings go elsewhere later.
 priv fn Held.keep_session_root(held: Held, root: str) needs { Outside } {
@@ -84,7 +84,7 @@ priv fn Held.keep_session_root(held: Held, root: str) needs { Outside } {
 /// Something failed before or after the recording itself.
 priv fn Held.fails(held: Held, failed: recorder.session.Failed, has_started: bool) -> After needs { Outside } {
     std.sys.Stdio.eprintln("Recording: ${failed.why}")
-    held.change { mut known => known.course.fails(failed, has_started) }
+    held.known.with { mut known => known.course.fails(failed, has_started); held.settle(mut known) }
     held.tell(.Recordings)
     After.failed(failed)
 }
@@ -101,7 +101,7 @@ fn Held.capture(held: Held, found: publish.games.GameProcess, shelves: Shelves, 
             match move admitted {
                 .Err(_) => { process.close(); After {} }
                 .Ok(receipt) => {
-                    let after = if held.change({ mut known => known.course.may_begin() }) { held.capture_admitted(move process, shelves, is_wanted, loaded, probe) } else { process.close(); After {} }
+                    let after = if held.known.with({ mut known => let answer = known.course.may_begin(); held.settle(mut known); answer }) { held.capture_admitted(move process, shelves, is_wanted, loaded, probe) } else { process.close(); After {} }
                     held.gives_back(move receipt)
                     after
                 }
@@ -139,7 +139,7 @@ priv fn Held.capture_admitted(held: Held, move process: publish.games.Process, s
     }
     let load: Option<recorder.session.CampaignLoad> = if loaded is .Some(now) { .Some(now.at.clone()) } else { .None }
     held.flags.with { mut flags => flags.begin() }
-    held.change { mut known => known.course.begins(load, opening, file, shelves.settings.record_every_campaign) }
+    held.known.with { mut known => known.course.begins(load, opening, file, shelves.settings.record_every_campaign); held.settle(mut known) }
     let during: Mutex<During> = Mutex.new<During>(During { chosen: if is_wanted && load is .Some(at) { .Some(at.campaign.clone()) } else { .None }, saves_by_itself: shelves.settings.auto_save, earlier })
     let made = recorder.session.Recording { root: around.root.clone(), target: around.target.clone(), user: around.user.clone(), loads: .Asked { opening: load, first_asked_for: is_wanted && loaded.is_none() }, version: held.places.version.clone() }
     let ended = provide { OfRecorder(held, around, during) } { recorder.session.record(move process, probe, made, held.places.folders, held.control) }
@@ -158,7 +158,7 @@ priv fn Held.capture_admitted(held: Held, move process: publish.games.Process, s
     // The game lets go of the collector while the panel shows already what became of the recording. Ten seconds at most, and nothing else may begin before.
     if ended.leaving is .Some(leaving) {
         let refusal: Option<str> = if (try leaving.finish()) is .Err(refused) { .Some(refused.why.clone()) } else { .None }
-        held.change { mut known => known.course.has_left(refusal) }
+        held.known.with { mut known => known.course.has_left(refusal); held.settle(mut known) }
         held.tell(.Recordings)
     }
     after
@@ -170,7 +170,7 @@ priv fn Held.told_end(held: Held, ended: recorder.session.Ended, was_stopped: bo
         .Ok(captured) => captured
         .Err(failed) => {
             std.sys.Stdio.eprintln("Recording: ${failed.why}")
-            held.change { mut known => known.course.ended(ended, .None) }
+            held.known.with { mut known => known.course.ended(ended, .None); held.settle(mut known) }
             held.tell(.Recordings)
             return After.failed(failed)
         }
@@ -184,7 +184,7 @@ priv fn Held.told_end(held: Held, ended: recorder.session.Ended, was_stopped: bo
         let (first_hour, last_hour): (Option<i32>, Option<i32>) = if span is .Some((first, last)) { (.Some(first), .Some(last)) } else { (.None, .None) }
         saved = .Some((tray.state.Saved { path: path.clone(), first_hour, last_hour, bytes: tray.state.length_of(path) ?? 0 }, campaign_in(path)))
     }
-    held.change { mut known => known.course.ended(ended, saved) }
+    held.known.with { mut known => known.course.ended(ended, saved); held.settle(mut known) }
     held.tell(.Recordings)
     if saved is .Some(own) { if own.0.first_hour.is_some() && shows_saved(captured, was_stopped) && held.snapshot().phase is .Saved { held.show_saved(own.0.path) } }
     After.captured(captured, was_stopped)

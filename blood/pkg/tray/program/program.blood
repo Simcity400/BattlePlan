@@ -110,7 +110,7 @@ priv fn run_alone(name: str, made: update.Made, folders: sys.process.Folders, op
     let data = folders.data() catch { none => return tell(name, "BattlePlan Recorder Couldn\u{2019}t Start", none.why) }
     let done = update.session.Done.new() catch { refused => return tell(name, "BattlePlan Recorder Couldn\u{2019}t Start", refused.why) }
     let has_updates = linux.is_none()
-    let places = Places { folders: folders.clone(), settings, linux, name: name.clone(), version: made.version.clone() }
+    let places = Places { folders: folders.clone(), settings, linux, variables: std.sys.Env.snapshot(), name: name.clone(), version: made.version.clone() }
     let servers = std.sync.Channel.unbounded<update.control.Server>()
     let stoppers = Stoppers { control: .None }
     let control_error: Option<str> = .None
@@ -215,7 +215,7 @@ priv fn run_beside(
 }
 
 /// The panel's task, and after it the desk's end.
-priv fn front_and_leave(places: Places, updates: Option<Result<update.State, str>>, opens: bool, told: std.sync.Channel<window.Told>, asks: std.sync.Channel<window.Ask>, bell: window.Bell, fonts: std.sync.Channel<glyph.InstalledFonts>) -> u8 needs { Hub, tray.state.Recorder, tray.panel.Painting, Native, window.System, std.sys.Stdio, std.sys.Clock, std.tasks.Tasks } {
+priv fn front_and_leave(places: Places, updates: Option<Result<update.State, str>>, opens: bool, told: std.sync.Channel<window.Told>, asks: std.sync.Channel<window.Ask>, bell: window.Bell, fonts: std.sync.Channel<glyph.InstalledFonts>) -> u8 needs { Hub, tray.state.Recorder, tray.panel.Painting, Native, window.System, sys.files.Native, std.sys.Stdio, std.sys.Clock, std.tasks.Tasks } {
     let code = show_front(places, updates, opens, told, asks, bell, fonts)
     // Without an icon the program ends by itself, but in order like always.
     if code != 0 { Hub.leaves(false) }

@@ -57,7 +57,7 @@ priv fn Held.name_rows(held: Held, mut rows: Vec<Gathered>, shelves: Shelves, ru
 
 /// The task that works names out. The helper that knows the game's texts lives for as long as the list is open.
 fn Held.name_recordings(held: Held) needs { Outside } {
-    let helpers: Vec<recorder.session.WaitingNames> = []
+    let helpers = Vec.new_linear<recorder.session.WaitingNames>()
     let generation: u64 = 0
     loop {
         held.names_wanted.acquire(1)
@@ -65,21 +65,24 @@ fn Held.name_recordings(held: Held) needs { Outside } {
         let next = held.names.with { mut names => names.next() }
         let .Some((own, asked)) = next else {
             // The list was closed.
-            close_names(mut helpers)
+            helpers = closed_names(move helpers)
             continue
         }
-        if own != generation { close_names(mut helpers) }
+        if own != generation { helpers = closed_names(move helpers) }
         generation = own
-        if helpers.is_empty() { helpers.push(recorder.session.WaitingNames.new(held.places.folders)) }
+        if helpers.is_empty() { helpers.push_linear(recorder.session.WaitingNames.new(held.places.folders)) }
         let rows: Vec<(str, str)> = [(row.session.clone(), row.campaign.clone()) for row in asked]
         let found = recorder.session.WaitingNames.predict(helpers[0], rows)
         let now = std.sys.Clock.now()
         let _ = held.names.with { mut names => names.settle(own, asked, found, now) }
         held.tell(.Recordings)
     }
-    close_names(mut helpers)
+    Vec.drain_with(move helpers) { move own => own.close() }
 }
-priv fn close_names(mut helpers: Vec<recorder.session.WaitingNames>) needs { recorder.session.System } { while helpers.try_pop() is .Some(own) { own.close() } }
+priv fn closed_names(move helpers: Vec<recorder.session.WaitingNames>) -> Vec<recorder.session.WaitingNames> needs { recorder.session.System } {
+    Vec.drain_with(move helpers) { move own => own.close() }
+    Vec.new_linear<recorder.session.WaitingNames>()
+}
 
 /// The task that finds flags. Its helper goes as soon as nobody asks for another.
 fn Held.find_flags(held: Held) needs { Outside } {
@@ -93,7 +96,7 @@ fn Held.find_flags(held: Held) needs { Outside } {
             if !held.flags.with({ mut flags => flags.settle(ask, id) }) { continue }
             // The picture is there before anything names it.
             if flag is .Some(own) { held.tell(.Flag(own)) }
-            held.change { mut known => known.course.flag_found(ask.campaign, id) }
+            held.known.with { mut known => known.course.flag_found(ask.campaign, id); held.settle(mut known) }
         }
         names.close()
     }
@@ -180,7 +183,7 @@ fn Held.treat_recordings(held: Held) needs { Outside } {
 priv fn Held.treat_with(held: Held, treating: recorder.session.Treating) needs { Outside } {
     let is_done = std.sync.Atomic<bool>.new(false)
     scope {
-        let watching = fork { provide { std.sys.SystemEnv } { held.stop_when_asked(treating, is_done) } }
+        let watching = fork { provide { std.sys.Env.Fixed(held.places.variables.clone()) } { held.stop_when_asked(treating, is_done) } }
         while treating.next() is .Some(done) {
             if done.outcome.line(done.path) is .Some(line) { if done.outcome is .Failed(_) { std.sys.Stdio.eprintln(line) } else { let _ = try std.sys.Stdio.write_out("$line\n") } }
             if done.outcome is .Treated(_) { held.tell(.Recordings) }

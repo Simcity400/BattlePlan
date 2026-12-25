@@ -125,7 +125,8 @@ priv fn Front.take_window(mut front: Front, native: window.Native, shape: window
     match move opened {
         .Ok(panel) => {
             std.sys.Stdio.eprintln("The recorder panel\u{2019}s window was built in ${std.sys.Clock.now().saturating_sub(now) / MILLISECOND} ms.")
-            for flag in std.mem.replace(mut front.flags, []) { panel.add_flag(flag) }
+            let flags = std.mem.replace(mut front.flags, [])
+            for flag in move flags { panel.add_flag(move flag) }
             if front.fonts is .Some(fonts) { panel.take_fonts(fonts) }
             front.panels.push_linear(move panel)
         }
@@ -444,7 +445,7 @@ fn Front.go_on(mut front: Front, now: u64, mut out: Out) needs { Fronting } {
 }
 
 /// The whole task. Answers the program's exit code, 0 but for a computer that gives no icon.
-fn show_front(places: Places, updates: Option<Result<update.State, str>>, opens: bool, told: std.sync.Channel<window.Told>, asks: std.sync.Channel<window.Ask>, bell: window.Bell, fonts: std.sync.Channel<glyph.InstalledFonts>) -> u8 needs { Hub, tray.state.Recorder, tray.panel.Painting, Native, window.System, std.sys.Stdio, std.sys.Clock, std.tasks.Tasks } {
+fn show_front(places: Places, updates: Option<Result<update.State, str>>, opens: bool, told: std.sync.Channel<window.Told>, asks: std.sync.Channel<window.Ask>, bell: window.Bell, fonts: std.sync.Channel<glyph.InstalledFonts>) -> u8 needs { Hub, tray.state.Recorder, tray.panel.Painting, Native, window.System, sys.files.Native, std.sys.Stdio, std.sys.Clock, std.tasks.Tasks } {
     let out = Out {}
     let front = Front.new(places, updates, opens, mut out)
     let orders: std.sync.Channel<Order> = std.sync.Channel.unbounded()
@@ -454,8 +455,9 @@ fn show_front(places: Places, updates: Option<Result<update.State, str>>, opens:
         // As many answers are still to come.
         let open: u64 = 0
         loop {
-            for ask in std.mem.replace(mut out.asks, []) { bell.ask(asks, move ask) }
-            for order in std.mem.replace(mut out.orders, []) {
+            let (own_asks, own_orders) = (std.mem.replace(mut out.asks, []), std.mem.replace(mut out.orders, []))
+            for ask in move own_asks { bell.ask(asks, move ask) }
+            for order in move own_orders {
                 let _ = orders.send(move order)
                 open += 1
                 works.push_linear(fork { work(orders, answers, told) })
@@ -472,7 +474,8 @@ fn show_front(places: Places, updates: Option<Result<update.State, str>>, opens:
                 open -= 1
                 front.take_answer(move own, now, mut out)
             }
-            for news in Hub.take_news() { front.take(move news, now, mut out) }
+            let came = Hub.take_news()
+            for news in move came { front.take(move news, now, mut out) }
             front.go_on(now, mut out)
             // They have all given their answer, so nobody is waited for here.
             if open == 0 && !works.is_empty() { works = all_joined(move works) }

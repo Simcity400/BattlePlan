@@ -843,7 +843,8 @@ priv fn Page.settings(mut p: Page, at: At, mut letters: draw.shapes.Letters) nee
     let row = p.row(at, mut letters, "Recordings Folder", tip)
     let right = row.x1
     if model.can.changes_folders { right = p.button(at, mut letters, a_button("Change", .Secondary), right, true, row.centre().y, key.child("folder"), true, .Choose(.Recordings)).x0 - at.gap() }
-    let named = at.line(mut letters, at.shortened(mut letters, folder_name(shown.recordings_folder), 110.0 * at.grown), QUIET)
+    let short = at.shortened(mut letters, folder_name(shown.recordings_folder), 110.0 * at.grown)
+    let named = at.line(mut letters, short, QUIET)
     let place = draw.marks.Rect.from_size(right - named.width, row.y0 + to_32nd((row.height() - named.height) / 2.0), named.width, named.height)
     p.words(at, named, place.x0, place.y0)
     p.places.push(ui.route.Place { key: key.child("folder name"), rect: place, clip: .Some(p.s.clip), sense: ui.route.Sense.HOVER })

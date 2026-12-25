@@ -1,5 +1,5 @@
-/// What all parts of the program share: how the recorder stands, who may still change something, and what the panel's task has to hear. One lock holds the state (`Held.change`); whoever changes it
-/// tells the panel in the same breath, so nobody hears of things in another order than they happened.
+/// What all parts of the program share: how the recorder stands, who may still change something, and what the panel's task has to hear. One lock holds the state; whoever changes it
+/// tells the panel in the same breath (`Held.settle`), so nobody hears of things in another order than they happened.
 namespace tray.program
 
 /// What the panel's task hears.
@@ -25,6 +25,8 @@ enum News {
 struct Known {
     course: tray.state.Course
     news: Vec<News> = []
+    /// The revision that the panel was told last.
+    told: u64 = 0
     icon: tray.icon.Shown
     /// Who waits for the end of the recording, by number, and what they get.
     waiting: Vec<u64> = []
@@ -32,7 +34,6 @@ struct Known {
     tickets: u64 = 0
     saving: Option<str> = .None
 }
-/// It has nothing that must be closed: `exit` and `control` are given back with the program.
 struct Held {
     places: Places
     known: Mutex<Known>
@@ -67,6 +68,18 @@ fn Held.new(places: Places) -> Held {
     }
 }
 
+/// After the last task has ended.
+fn Held.close(move held: Held) needs { recorder.session.Looking } {
+    let Held { known, control, exit, library, names, flags, treats, .. } = move held
+    control.close()
+    exit.close()
+    let _ = Mutex.into_inner(move known)
+    let _ = Mutex.into_inner(move library)
+    let _ = Mutex.into_inner(move names)
+    let _ = Mutex.into_inner(move flags)
+    let _ = Mutex.into_inner(move treats)
+}
+
 priv const SAVING_FOR_UPDATE: str = "BattlePlan Recorder is saving a recording. Restart to update once it has saved."
 priv const RECORDING_FOR_UPDATE: str = "BattlePlan Recorder is recording. Restart to update once the recording stops."
 priv const CONNECTED_FOR_UPDATE: str = "BattlePlan Recorder is connected to the game. Restart to update once the game has closed."
@@ -84,33 +97,33 @@ priv fn held_text(what: record.settings.What) -> str {
 }
 fn Held.held_words(held: Held) -> Option<str> { if held.exit.held() is .Some(what) { .Some(held_text(what)) } else { .None } }
 
-/// Changes the state, and tells the panel and whoever waits what came of it. `work` may not wait for anything.
-fn Held.change<T>(held: Held, work: (mut Known) -> T) -> T needs { std.sys.Clock } {
-    let (answer, has_news) = held.known.with { mut known =>
-        let before = known.course.snapshot().revision
-        let answer = work(mut known)
-        let is_leaving = known.course.settle(held.control)
-        if is_leaving && held.exit.seal([]) { held.leaving.release(1) }
-        let now = known.course.snapshot().to_owned()
-        if now.revision != before { known.news.push(.Status(now.clone())) }
-        let is_saving = is_leaving && (known.course.is_busy() || held.exit.held().is_some())
-        let icon = tray.icon.Shown.of(now, held.places.name, known.course.can_start(), is_saving)
-        if icon != known.icon {
-            known.icon = icon.clone()
-            known.news.push(.Icon(icon))
-        }
-        if !known.course.is_capturing {
-            for ticket in std.mem.replace(mut known.waiting, []) { known.ended.push((ticket, now.clone())) }
-        }
-        let saving: Option<str> = if known.course.live_session().is_some() { .Some(RECORDING) } else { held.held_words() }
-        if saving != known.saving {
-            known.saving = move saving
-            known.news.push(.Saving)
-        }
-        (answer, !known.news.is_empty())
+/// After every change of the state, still under its lock: tells the panel and whoever waits what came of it.
+///
+///     held.known.with { mut known => known.course.saving(); held.settle(mut known) }
+fn Held.settle(held: Held, mut known: Known) needs { std.sys.Clock } {
+    let is_leaving = known.course.settle(held.control)
+    if is_leaving && held.exit.seal([]) { held.leaving.release(1) }
+    let now = known.course.snapshot().to_owned()
+    if now.revision != known.told {
+        known.told = now.revision
+        known.news.push(.Status(now.clone()))
     }
-    if has_news { held.rung.release(1) }
-    answer
+    let is_saving = is_leaving && (known.course.is_busy() || held.exit.held().is_some())
+    let icon = tray.icon.Shown.of(now, held.places.name, known.course.can_start(), is_saving)
+    if icon != known.icon {
+        known.icon = icon.clone()
+        known.news.push(.Icon(icon))
+    }
+    if !known.course.is_capturing {
+        let tickets = std.mem.replace(mut known.waiting, [])
+        for ticket in tickets { known.ended.push((ticket, now.clone())) }
+    }
+    let saving: Option<str> = if known.course.live_session().is_some() { .Some(RECORDING) } else { held.held_words() }
+    if saving != known.saving {
+        known.saving = move saving
+        known.news.push(.Saving)
+    }
+    if !known.news.is_empty() { held.rung.release(1) }
 }
 fn Held.tell(held: Held, move news: News) {
     let more: Vec<News> = [news]
@@ -122,12 +135,12 @@ fn Held.snapshot(held: Held) -> tray.state.Snapshot { held.known.with { mut know
 /// Leave to change something, or why not. `Held.gives_back` ends it.
 fn Held.admit(held: Held, what: record.settings.What) -> record.settings.Receipt needs { std.sys.Clock } fails { tray.state.Fault } {
     let receipt = held.exit.admit(what) catch { refused => fail tray.state.Fault.said(match refused.kind { .Closed => QUITTING, .Busy => CLOSING_FOR_UPDATE, _ => refused.why.clone() }) }
-    held.change { mut _known => () }
+    held.known.with { mut known => held.settle(mut known) }
     receipt
 }
 fn Held.gives_back(held: Held, move receipt: record.settings.Receipt) needs { std.sys.Clock } {
     held.exit.finish(move receipt)
-    held.change { mut _known => () }
+    held.known.with { mut known => held.settle(mut known) }
 }
 
 /// Why this program can't be ended now.
@@ -148,7 +161,7 @@ fn Held.blocked(held: Held) -> Option<str> {
 priv fn Held.close_for_update(held: Held) needs { std.sys.Clock } fails { update.Refused } {
     if held.exit.is_sealed() { return }
     if held.blocked() is .Some(why) { fail update.Refused { why } }
-    held.change { mut known => known.course.leaves() }
+    held.known.with { mut known => known.course.leaves(); held.settle(mut known) }
     held.wake.release(1)
 }
 priv fn Held.install(held: Held, launch: update.install.Launch) needs { std.sys.Clock, update.install.Shell, std.os.Libc, std.sys.Fs, std.sys.Stdio, sys.errors.Native, sys.blocks.Native } fails { update.Refused } {
@@ -156,7 +169,7 @@ priv fn Held.install(held: Held, launch: update.install.Launch) needs { std.sys.
     let receipt = held.exit.admit(.Install) catch { refused => fail update.Refused { why: if refused.kind is .Closed { QUITTING } else { SAVING_FOR_UPDATE } } }
     let why = held.known.with { mut known => held.in_the_way(known) }
     let done: Result<Option<str>, update.Refused> = if why is .Some(own) { .Err(update.Refused { why: own }) } else { try launch.run() }
-    if done.is_ok() { held.change { mut known => known.course.leaves() } }
+    if done.is_ok() { held.known.with { mut known => known.course.leaves(); held.settle(mut known) } }
     held.gives_back(move receipt)
     held.wake.release(1)
     if done is .Err(refused) { fail update.Refused { why: refused.why.clone() } }
@@ -170,7 +183,7 @@ priv fn Held.write_preference(held: Held, path: str, bytes: [u8]) -> Option<str>
 
 /// How long somebody who waits for the recorder sleeps between two looks.
 priv const LOOK_AGAIN: i64 = 20
-priv fn Held.begin(held: Held) needs { std.sys.Clock } { if held.change({ mut known => known.course.request() }) { held.wake.release(1) } }
+priv fn Held.begin(held: Held) needs { std.sys.Clock } { if held.known.with({ mut known => let answer = known.course.request(); held.settle(mut known); answer }) { held.wake.release(1) } }
 priv fn Held.begin_within(held: Held, limit: u64) -> Option<tray.state.Snapshot> needs { std.sys.Clock, std.tasks.Tasks } {
     held.begin()
     let until = std.sys.Clock.now().saturating_add(limit)
@@ -182,13 +195,14 @@ priv fn Held.begin_within(held: Held, limit: u64) -> Option<tray.state.Snapshot>
 }
 priv fn Held.stop_within(held: Held, discard: bool, session_key: u64, limit: u64) -> Option<tray.state.Snapshot> needs { std.sys.Clock, std.tasks.Tasks } fails { tray.state.Fault } {
     let ticket: u64 = 0
-    let done = held.change { mut known =>
+    let done = held.known.with { mut known =>
         let done = try known.course.stop(held.control, discard, session_key)
         if done == .Ok(true) {
             known.tickets += 1
             ticket = known.tickets
             known.waiting.push(ticket)
         }
+        held.settle(mut known)
         done
     }
     if !done? { fail tray.state.Fault.said(tray.state.SESSION_STOPPING) }
@@ -280,6 +294,7 @@ pub bundle Forwarded = {
 
 layer Hub.Live(move places: Places): Hub needs { Forwarded } {
     let held: Held = Held.new(places)
+    defer held.close()
 
     fn snapshot() -> tray.state.Snapshot { held.snapshot() }
     fn icon() -> tray.icon.Shown { held.known.with { mut known => known.icon.clone() } }
@@ -293,37 +308,41 @@ layer Hub.Live(move places: Places): Hub needs { Forwarded } {
     fn begin() { held.begin() }
     fn begin_within(limit: u64) -> Option<tray.state.Snapshot> { held.begin_within(limit) }
     fn stop_trying() {
-        held.change { mut known => known.course.give_up(held.control) }
+        held.known.with { mut known => known.course.give_up(held.control); held.settle(mut known) }
         held.wake.release(1)
     }
     fn stop(discard: bool, session_key: u64) fails { tray.state.Fault } {
-        let done = held.change { mut known => try known.course.stop(held.control, discard, session_key) }
+        let done = held.known.with { mut known => let done = try known.course.stop(held.control, discard, session_key); held.settle(mut known); done }
         let _ = done?
     }
     fn stop_within(discard: bool, session_key: u64, limit: u64) -> Option<tray.state.Snapshot> fails { tray.state.Fault } { held.stop_within(discard, session_key, limit)? }
-    fn cancel(prompt: u64) { held.change { mut known => known.course.cancel(prompt, held.control) } }
-    fn settings() -> tray.state.SettingsView fails { tray.state.Fault } { provide { std.sys.SystemEnv } { held.settings()? } }
-    fn apply(patch: tray.state.SettingsPatch) -> tray.state.SettingsView fails { tray.state.Fault } { provide { std.sys.SystemEnv } { held.apply(patch)? } }
-    fn choose(which: tray.state.ChosenFolder, folder: str) -> tray.state.SettingsView fails { tray.state.Fault } { provide { std.sys.SystemEnv } { held.choose(which, folder)? } }
-    fn recordings(visit: u64, is_open: bool) -> tray.state.Recordings { provide { std.sys.SystemEnv } { held.recordings(visit, is_open) } }
-    fn waiting() -> Vec<tray.state.Waited> { provide { std.sys.SystemEnv } { held.waiting() } }
-    fn finish_waiting(session: str, campaign: str, discard: bool) -> Option<str> fails { tray.state.Fault } { provide { std.sys.SystemEnv } { held.finish_waiting(session, campaign, discard)? } }
-    fn open(what: tray.state.Opens) fails { tray.state.Fault } { provide { std.sys.SystemEnv } { held.open(what)? } }
+    fn cancel(prompt: u64) { held.known.with { mut known => known.course.cancel(prompt, held.control); held.settle(mut known) } }
+    fn settings() -> tray.state.SettingsView fails { tray.state.Fault } { provide { std.sys.Env.Fixed(held.places.variables.clone()) } { held.settings()? } }
+    fn apply(patch: tray.state.SettingsPatch) -> tray.state.SettingsView fails { tray.state.Fault } { provide { std.sys.Env.Fixed(held.places.variables.clone()) } { held.apply(patch)? } }
+    fn choose(which: tray.state.ChosenFolder, folder: str) -> tray.state.SettingsView fails { tray.state.Fault } { provide { std.sys.Env.Fixed(held.places.variables.clone()) } { held.choose(which, folder)? } }
+    fn recordings(visit: u64, is_open: bool) -> tray.state.Recordings { provide { std.sys.Env.Fixed(held.places.variables.clone()) } { held.recordings(visit, is_open) } }
+    fn waiting() -> Vec<tray.state.Waited> { provide { std.sys.Env.Fixed(held.places.variables.clone()) } { held.waiting() } }
+    fn finish_waiting(session: str, campaign: str, discard: bool) -> Option<str> fails { tray.state.Fault } { provide { std.sys.Env.Fixed(held.places.variables.clone()) } { held.finish_waiting(session, campaign, discard)? } }
+    fn open(what: tray.state.Opens) fails { tray.state.Fault } { provide { std.sys.Env.Fixed(held.places.variables.clone()) } { held.open(what)? } }
 
     fn save() {
-        let done = held.change { mut known => if known.course.live_session() is .Some(key) { try known.course.stop(held.control, false, key) } else { Result<bool, tray.state.Fault>.Ok(false) } }
+        let done = held.known.with { mut known =>
+            let done: Result<bool, tray.state.Fault> = if known.course.live_session() is .Some(key) { try known.course.stop(held.control, false, key) } else { .Ok(false) }
+            held.settle(mut known)
+            done
+        }
         if done is .Err(fault) { std.sys.Stdio.eprintln("The tray\u{2019}s Save didn\u{2019}t stop the recording: ${fault.reason() ?? ""}") }
     }
-    fn ask_discard() { if held.change({ mut known => known.course.ask_discard() }) { held.tell(.Open { is_compact: true }) } }
-    fn quit() { if held.change({ mut known => known.course.quit() }) { held.tell(.Open { is_compact: true }) } else { held.wake.release(1) } }
-    fn panel_opened() { held.change { mut known => known.course.panel_opened() } }
+    fn ask_discard() { if held.known.with({ mut known => let answer = known.course.ask_discard(); held.settle(mut known); answer }) { held.tell(.Open { is_compact: true }) } }
+    fn quit() { if held.known.with({ mut known => let answer = known.course.quit(); held.settle(mut known); answer }) { held.tell(.Open { is_compact: true }) } else { held.wake.release(1) } }
+    fn panel_opened() { held.known.with { mut known => known.course.panel_opened(); held.settle(mut known) } }
     fn prompt_seen(panel: u64, prompt: u64) { held.known.with { mut known => known.course.prompt_seen(panel, prompt) } }
     fn panel_dismisses(panel: u64, revision: u64) -> bool { held.known.with { mut known => known.course.panel_dismisses(panel, revision) } }
     fn panel_closed(panel: u64, was_dismissed: bool) {
         held.names.with { mut names => names.close() }
         // The task that knows the game's texts lets go of them.
         held.names_wanted.release(1)
-        if held.change({ mut known => known.course.panel_closed(panel, was_dismissed, held.control) }) { held.tell(.Open { is_compact: true }) }
+        if held.known.with({ mut known => let answer = known.course.panel_closed(panel, was_dismissed, held.control); held.settle(mut known); answer }) { held.tell(.Open { is_compact: true }) }
         held.wake.release(1)
     }
 
@@ -333,15 +352,15 @@ layer Hub.Live(move places: Places): Hub needs { Forwarded } {
     fn write_preference(path: str, bytes: [u8]) -> Option<str> fails { update.Refused } { held.write_preference(path, bytes)? }
     fn update_is(state: update.State) { held.tell(.Update(state.clone())) }
 
-    fn record() { provide { std.sys.SystemEnv } { held.record() } }
-    fn name_recordings() { provide { std.sys.SystemEnv } { held.name_recordings() } }
-    fn find_flags() { provide { std.sys.SystemEnv } { held.find_flags() } }
-    fn treat_recordings() { provide { std.sys.SystemEnv } { held.treat_recordings() } }
+    fn record() { provide { std.sys.Env.Fixed(held.places.variables.clone()) } { held.record() } }
+    fn name_recordings() { provide { std.sys.Env.Fixed(held.places.variables.clone()) } { held.name_recordings() } }
+    fn find_flags() { provide { std.sys.Env.Fixed(held.places.variables.clone()) } { held.find_flags() } }
+    fn treat_recordings() { provide { std.sys.Env.Fixed(held.places.variables.clone()) } { held.treat_recordings() } }
     fn stop_treating() { held.stops_treating.store(true, .Release) }
 
     fn leaves(is_hurried: bool) {
         if is_hurried { held.is_hurried.store(true, .Release) }
-        held.change { mut known => known.course.leaves() }
+        held.known.with { mut known => known.course.leaves(); held.settle(mut known) }
         held.wake.release(1)
     }
     fn wait_leaving() { held.leaving.acquire(1) }

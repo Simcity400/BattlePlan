@@ -438,7 +438,7 @@ priv fn PanelWindow.forget_flags(mut panel: PanelWindow, model: Model) needs { w
     if panel.known.all({ own => named.contains(own) }) { return }
     panel.flags.retain({ flag => named.contains(flag.id) })
     panel.known.retain({ own => named.contains(own) })
-    for stage in mut panel.stages { stage.keep_flags(named) }
+    for i in 0..panel.stages.len() { panel.stages[i].keep_flags(named) }
 }
 
 /// Shows what was laid out, if the window doesn't yet, and what turns.
@@ -536,7 +536,7 @@ fn PanelWindow.begin_anew(mut panel: PanelWindow, move looks: Looks, scale: f32)
     panel.laid_for = LaidFor {}
     panel.flags = []
     panel.known = []
-    for stage in mut panel.stages { stage.keep_flags([]) }
+    for i in 0..panel.stages.len() { panel.stages[i].keep_flags([]) }
     panel.told_edition = std.u64.MAX
     panel.list = widget.core.PageScroll {}
     panel.bar = ui.controls.Bar {}
