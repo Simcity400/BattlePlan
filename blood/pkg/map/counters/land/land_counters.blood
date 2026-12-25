@@ -132,7 +132,7 @@ pub fn PortraitsAsked.read(move asked: PortraitsAsked, basis: map.world.Basis, s
 /// it is called once before the first picture. Between two pictures, beside `Sprites.arrive`; the uploads go to the card before the next one.
 pub fn LandCounters.arrive(mut part: LandCounters, move read: map.gui.sprites.ShelfDelivery, card: wgpu.Card, mut uploads: map.base.Uploads, mut art: map.gui.sprites.Art) needs { wgpu.Gpu } fails { content.Failure, wgpu.CardFault } {
     if part.types_picture is .None && part.types_waiting is .Some(sheet) {
-        part.types_picture = .Some(art.add_picture(card, mut uploads, content.image.Texture { format: .Rgba8, width: sheet.width, height: sheet.height, faces: 1, mips: [[content.image.MipLevel { width: sheet.width, height: sheet.height, data: sheet.pixels.clone() }]] })?)
+        part.types_picture = .Some(art.add_picture(card, mut uploads, content.image.Texture.from_rgba(content.image.Rgba { width: sheet.width, height: sheet.height, pixels: sheet.pixels.clone() }))?)
         part.types_waiting = .None
     }
     part.portraits.version += 1

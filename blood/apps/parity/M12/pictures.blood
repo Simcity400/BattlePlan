@@ -77,7 +77,7 @@ priv fn put_on(mut art: map.gui.sprites.Art, card: wgpu.Card, given: map.gui.spr
     let read = art.read(given, wanted, !is_late)?
     read.light(card, mut uploads)?
     // As a portrait does between `Sprites.read_asked` and `Sprites.arrive`.
-    if is_late { let _ = art.add_picture(card, mut uploads, content.image.Texture { format: .Rgba8, width: 1, height: 1, faces: 1, mips: [[content.image.MipLevel { width: 1, height: 1, data: [255, 0, 255, 255] }]] })? }
+    if is_late { let _ = art.add_picture(card, mut uploads, content.image.Texture.from_rgba(content.image.Rgba { width: 1, height: 1, pixels: [255, 0, 255, 255] }))? }
     art.take(move read)
 }
 

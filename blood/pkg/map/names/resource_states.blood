@@ -181,8 +181,16 @@ fn ResourceTables.cells(own: ResourceTables) -> ResourceCells from { own } fails
     }
 }
 
+/// All tables of the hour that the icons need, or the first that is missing.
+fn ResourceTables.of(hour: map.hour.Hour) -> ResourceTables from { hour } fails { map.hour.Withheld } {
+    let origins = hour.whole(.ResourceOrigins)?
+    let _ = hour.whole(.CountryOilFactors)?
+    let buildings = hour.whole(.StateBuildings)?
+    let _ = hour.whole(.TradeRoutes)?
+    ResourceTables { origins, buildings, states: hour.whole(.States)?, rights: hour.whole(.ResourceRights)?, temporary: hour.whole(.StateTemporaryResources)?, inputs: hour.whole(.StateResourceInputs)?, stored: hour.whole(.StateResources)?, base: hour.whole(.StateBaseResources)? }
+}
 /// Brings all that is kept to the hour. Without any one of the tables, or with resources that the files do not know, no state has an icon.
-fn ResourceStates.read(mut own: ResourceStates, hour: map.hour.Hour, rules: ResourceRules) -> ResourceTables from { hour } fails { map.hour.Withheld } {
+fn ResourceStates.read(mut own: ResourceStates, hour: map.hour.Hour, rules: ResourceRules) fails { map.hour.Withheld } {
     own.read_links(hour.whole(.CountryLinks)?)?
     let words = hour.whole(.LexicalTokens)?
     let numbers = hour.whole(.ResourceDefinitions)?
@@ -198,11 +206,8 @@ fn ResourceStates.read(mut own: ResourceStates, hour: map.hour.Hour, rules: Reso
         own.defined_of = defined_of
     }
     if own.undefined is .Some(why) { fail map.hour.Withheld { why: why.clone() } }
-    let origins = hour.whole(.ResourceOrigins)?
+    let tables = ResourceTables.of(hour)?
     let factors = hour.whole(.CountryOilFactors)?
-    let buildings = hour.whole(.StateBuildings)?
-    let _ = hour.whole(.TradeRoutes)?
-    let tables = ResourceTables { origins, buildings, states: hour.whole(.States)?, rights: hour.whole(.ResourceRights)?, temporary: hour.whole(.StateTemporaryResources)?, inputs: hour.whole(.StateResourceInputs)?, stored: hour.whole(.StateResources)?, base: hour.whole(.StateBaseResources)? }
     if own.unproven is .Some(why) { fail map.hour.Withheld { why: why.clone() } }
     own.read_factors(factors)?
     own.read_overrides(hour)?
@@ -214,7 +219,6 @@ fn ResourceStates.read(mut own: ResourceStates, hour: map.hour.Hour, rules: Reso
     own.base.read(tables.base, BASE, false, own.none, mut own.room)?
     own.buildings.read(tables.buildings, LEVELS, false, own.quiet, mut own.room)?
     own.states.read(tables.states, HOLDERS, true, own.none, mut own.room)?
-    tables
 }
 
 @overflow(wrap)
