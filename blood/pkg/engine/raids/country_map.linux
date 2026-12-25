@@ -7,7 +7,8 @@ namespace engine.raids
 pub struct CountryMap { priv nodes: engine.memory.HashedMap }
 
 pub fn MapAirCountryRegionModifier.country_map(country: u64) -> CountryMap needs { engine.memory.Game } fails { engine.memory.Refused } {
-    let nodes = some(engine.memory.HashedMap.read(area_map_of(country)?), NO_MAP)?
+    let map = area_map_of(country)?
+    let nodes = some((try engine.memory.HashedMap.read(map)).ok(), NO_MAP)?
     if (nodes.count == 0) != (nodes.first == 0) { return refused("air modifier map header invalid")? }
     CountryMap { nodes }
 }

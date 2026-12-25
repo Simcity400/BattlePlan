@@ -90,6 +90,15 @@ class Engine(unittest.TestCase):
                          [[f"world/state.blood:{at}", name] for at, name in [(14, "world.State.FLAGS"), (16, "world.State.FLAGS"), (17, "world.FLAGS_END"), (18, "world.State.FLAGS"), (26, "world.ENDS"), (26, "world.State.FLAGS")]])
         self.assertEqual([line.split("\t")[1:3] for line in lines if line.startswith("bare")], [["world/state.blood:10", "0x70"], ["world/state.blood:20", "0x18"], ["world/state.blood:22", "0x10"], ["world/state.blood:30", "32"]])
 
+    def test_a_file_that_the_native_game_has_another_for_has_no_numbers(self):
+        self.state()
+        self.source("world/ring.blood", "priv const Node.NEXT: Field<Node, u64> = Field { offset: 0x8 }", "fn next(node: u64) -> u64 { node + 0x18 }")
+        self.table()
+        self.assertEqual((self.natives()["Node", 0x8], len([line for line in self.left() if line.startswith("bare")])), ((None, "unknown"), 1))
+        self.source("world/ring.linux", "fn next(node: u64) -> u64 { node }")
+        self.assertNotIn(("Node", 0x8), self.natives())
+        self.assertEqual([line for line in self.left() if line.startswith("bare")], [])
+
     def test_numbers_that_fall_are_told_and_refuse_an_ordered_object(self):
         self.state()
         lines = [("world.State", "0x30", "0x20", SEEN), ("world.State", "0x38", "0x8", SEEN)]

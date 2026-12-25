@@ -46,7 +46,8 @@ that lies in front of its neighbour in the native game, so one of the two is wro
 that no line can reach, in the middle of the code or of a constant: it becomes a constant or a field of its owner. A run of
 fields is written with its first and its last one, `Class.FIRST.through(Class.LAST.part())`, and not with a length.
 
-A file NAME.linux beside NAME.blood takes its place, for the little that is built differently and not only moved.
+A file NAME.linux beside NAME.blood takes its place, for the little that is built differently and not only moved. Nobody
+looks for the numbers of such a NAME.blood, because the native game never has them.
 """
 from bisect import bisect_left
 from collections import namedtuple
@@ -108,9 +109,9 @@ def uncommented(text):
 
 
 def sources(engine):
-    """The files of the package that are no tests: path, folder and text without comments."""
+    """The files of the package that both games have and that are no tests: path, folder and text without comments."""
     for path in sorted(engine.glob("*/*.blood")):
-        if not path.name.endswith("_tests.blood"):
+        if not path.name.endswith("_tests.blood") and not path.with_suffix(".linux").is_file():
             yield path, path.parent.name, uncommented(path.read_bytes().decode("utf-8"))
 
 

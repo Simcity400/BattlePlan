@@ -231,7 +231,7 @@ pub fn Chain.read(list: u64) -> Option<Chain> needs { Memory } {
 @derive(Copy, Eq)
 pub struct HashedMap { pub first: u64, pub end: u64, pub count: u64 }
 
-/// Why a chain or a hash map cannot be walked. `ExcessNodes` is also said of links that never come to the end.
+/// Why a chain or a hash map cannot be read or walked. `ExcessNodes` is also said of links that never come to the end.
 @derive(Copy, Eq)
 pub enum LinkError { NullLink, UnreadableNode, ExcessNodes, MissingNodes }
 

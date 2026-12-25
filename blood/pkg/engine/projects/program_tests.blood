@@ -305,23 +305,16 @@ priv const HEAD: u64 = 0x5400
 priv const LOWEST: u64 = 0x5440
 priv const ROOT: u64 = 0x5480
 priv const HIGHEST: u64 = 0x54c0
-priv fn put_node(mut made: engine.country.Made, at: u64, links: [u64; 3], nil: u8, key: u32, points: i32) {
-    made.put_64(at + engine.memory.TreeNode.LEFT.offset, links[0])
-    made.put_64(at + engine.memory.TreeNode.PARENT.offset, links[1])
-    made.put_64(at + engine.memory.TreeNode.RIGHT.offset, links[2])
-    made.put_8(at + engine.memory.TreeNode.NIL.offset, nil)
-    made.put_32(at + NODE_ENTRY_AT, key)
-    made.put_i32(at + NODE_ENTRY_AT + 4, points)
-}
+priv const POINTS_MAP: u64 = TREE + BreakthroughProgress.TREE_HEADER.offset
+priv const POINTS_COUNT: u64 = POINTS_MAP + engine.memory.Tree.COUNT_AT
 priv fn three_points() -> engine.country.Made {
     let made = project_country()
     made.put_table(TREE, BreakthroughProgress.VTABLE_RVA)
-    made.put_64(TREE + BreakthroughProgress.TREE_HEADER.offset, HEAD)
-    made.put_64(TREE + BreakthroughProgress.TREE_HEADER.offset + 8, 3)
-    put_node(mut made, HEAD, [LOWEST, ROOT, HIGHEST], 1, 0, 0)
-    put_node(mut made, LOWEST, [HEAD, ROOT, HEAD], 0, 7, std.i32.MIN)
-    put_node(mut made, ROOT, [LOWEST, HEAD, HIGHEST], 0, 11, 65_537)
-    put_node(mut made, HIGHEST, [HEAD, ROOT, HEAD], 0, 15, std.i32.MAX)
+    for (at, word) in engine.memory.made_tree(POINTS_MAP, HEAD, [(LOWEST, ROOT), (ROOT, 0), (HIGHEST, ROOT)]) { made.put_64(at, word) }
+    for (at, key, points) in [(LOWEST, 7u32, std.i32.MIN), (ROOT, 11, 65_537), (HIGHEST, 15, std.i32.MAX)] {
+        made.put_32(at + NODE_ENTRY_AT, key)
+        made.put_i32(at + NODE_ENTRY_AT + 4, points)
+    }
     made
 }
 priv fn points_in(made: engine.country.Made) -> (str, Vec<BreakthroughProgressRow>) {
@@ -349,17 +342,17 @@ test "the game orders specializations as signed numbers, and none comes twice" {
 
 test "a map whose size, head or links do not fit is refused, not cut short" {
     let made = three_points()
-    let count = TREE + BreakthroughProgress.TREE_HEADER.offset + 8
+    let count = POINTS_COUNT
     for (broken, reason) in [
         (made.with_64(count, 2), "breakthrough tree exceeds declared size or maximum differs")
         (made.with_64(count, 4), "breakthrough tree shorter than declared size")
         (made.with_64(ROOT + engine.memory.TreeNode.PARENT.offset, ROOT), "breakthrough root parent mismatch")
         (made.with_64(HIGHEST + engine.memory.TreeNode.LEFT.offset, HIGHEST).with_64(HIGHEST + engine.memory.TreeNode.PARENT.offset, HIGHEST), "breakthrough child parent mismatch")
         (made.with_64(count, 0), "empty breakthrough tree has live links")
-        (made.without(HEAD, 8), "breakthrough tree links unreadable")
+        (made.without(ROOT, 8), "breakthrough tree links unreadable")
     ] { assert points_in(broken).0 == reason }
     let empty = made.with_64(count, 0)
-    for at in [engine.memory.TreeNode.LEFT.offset, engine.memory.TreeNode.PARENT.offset, engine.memory.TreeNode.RIGHT.offset] { empty.put_64(HEAD + at, HEAD) }
+    for (at, word) in engine.memory.made_row(POINTS_MAP, HEAD, []) { empty.put_64(at, word) }
     let (why, rows) = points_in(empty)
     assert (why, rows.len()) == ("", 0)
 }

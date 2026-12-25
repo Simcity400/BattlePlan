@@ -16,17 +16,18 @@ priv fn naval_address<Of, T>(object: engine.memory.Object<Of>, field: engine.mem
     object.address_of(field)
 }
 
+priv const UNREADABLE_FIELD: str = "naval field unreadable"
 /// A field of a ship, a side, a combat or what belongs to them.
 priv fn naval<Of, T: engine.memory.Raw>(object: engine.memory.Object<Of>, field: engine.memory.Field<Of, T>) -> T needs { engine.memory.Game } fails { engine.memory.Refused } {
     let address = naval_address(object, field)?
-    let .Some(value) = engine.memory.read<T>(address) else { fail engine.memory.Refused { why: "naval field unreadable" } }
+    let .Some(value) = engine.memory.read<T>(address) else { fail engine.memory.Refused { why: UNREADABLE_FIELD } }
     value
 }
 
 /// Fills `to` from the place where a field begins.
 priv fn naval_bytes<Of, T>(object: engine.memory.Object<Of>, field: engine.memory.Field<Of, T>, mut to: [u8]) needs { engine.memory.Game } fails { engine.memory.Refused } {
     let address = naval_address(object, field)?
-    if !engine.memory.read_bytes(address, mut to) { fail engine.memory.Refused { why: "naval field unreadable" } }
+    if !engine.memory.read_bytes(address, mut to) { fail engine.memory.Refused { why: UNREADABLE_FIELD } }
 }
 
 /// The method table at the start of an object.

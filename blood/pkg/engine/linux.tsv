@@ -272,11 +272,14 @@ raids.SCORE_MENU	0x30	0x30	recorder-linux/src/native/game/air/power.rs:15
 raids.SCORE_MENU_BYTES	0x40	0x80	recorder-linux/src/native/game/air/power.rs:17
 raids.SCORE_NUMBERS	0x2c	0x2c	recorder-linux/src/native/game/air/power.rs:14
 raids.SCORE_SPOTTING	0x80	0xc0	recorder-linux/src/native/game/air/power.rs:18
+ship.DamageSource	0x8	0x8	recorder-linux/src/native/game/naval/details.rs:419
+ship.ModifierName	0x4	0x4	recorder-linux/src/native/game/naval/details/weapons/doctrine.rs:52
 ship.NavalCombatant	0x18	0x18	recorder-linux/src/native/game/commands/owners.rs:115
 ship.NavalCombatant	0x20	0x20	recorder-linux/src/native/game/naval/details.rs:389
 ship.NavalCombatant	0xe8	0xe0	recorder-linux/src/native/game/land/combat.rs:66
 ship.NavalCombatant	0x158	0x150	recorder-linux/src/native/game/land/combat.rs:67
 ship.NavalCombatant	0x170	0x168	recorder-linux/src/native/game/land/combat.rs:68
+ship.NavalCombatant	0x2a8	0x2a0	recorder-linux/src/native/game/naval/details.rs:40
 world.Building	0x8	0x8	recorder-linux/src/native/game/buildings.rs:78
 world.Building	0x10	0x10	recorder-linux/src/native/game/buildings/infrastructure.rs:24
 world.Building	0x28	0x28	recorder-linux/src/native/game/buildings/infrastructure.rs:25

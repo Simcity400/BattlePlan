@@ -186,7 +186,7 @@ test "a list of retired characters that cannot be read costs only its own table"
 }
 
 /// A manager with characters in both of its lists.
-struct Managed { made: engine.country.Made, manager: u64, characters: Vec<u64> }
+struct Managed { made: engine.country.Made, manager: u64, characters: Vec<u64>, first_role: u64 }
 fn Managed.new() -> Managed {
     let made = engine.country.Made.new(GAME, 0x1000)
     let manager = made.alloc(0x40)
@@ -197,20 +197,17 @@ fn Managed.new() -> Managed {
         let character = put_character(mut made, number)
         made.put_32(character + engine.equipment.Character.COUNTRY.offset, country)
         let head = made.alloc(0x40)
-        made.put_64(character + engine.equipment.Character.LEADER_MAP_HEAD.offset, head)
-        for offset in [0u64, 8, 16] { made.put_64(head + offset, head) }
-        made.put_8(head + 0x19, 1)
+        for (at, word) in engine.memory.made_row(character + engine.equipment.Character.LEADER_MAP_HEAD.offset, head, []) { made.put_64(at, word) }
         let list = made.alloc(8)
         made.put_64(list, character)
         made.put_list(manager + 0x10 + characters.len() * 0x18, list, 1)
         characters.push(character)
     }
-    Managed { made, manager, characters }
+    Managed { made, manager, characters, first_role: 0 }
 }
-/// Hangs a tree with one role or two on a character: the second lies left of the first.
+/// Hangs a tree with one role or two on a character: the second lies left of the first. `first_role` is the first one's node.
 fn Managed.put_roles(mut managed: Managed, character: u64, roles: [(i32, u64)]) {
-    let head = managed.made.get_64(character + engine.equipment.Character.LEADER_MAP_HEAD.offset)
-    managed.made.put_64(character + engine.equipment.Character.LEADER_MAP_SIZE.offset, roles.len())
+    let head = managed.made.alloc(0x40)
     let nodes: Vec<u64> = []
     for (ideology, role) in roles {
         let node = managed.made.alloc(engine.parts.CharacterLeaderNode.SIZE)
@@ -218,15 +215,10 @@ fn Managed.put_roles(mut managed: Managed, character: u64, roles: [(i32, u64)]) 
         managed.made.put_64(node + engine.parts.CharacterLeaderNode.LEADER.offset, role)
         nodes.push(node)
     }
-    let last = nodes[nodes.len() - 1]
-    managed.made.put_64(head, last)
-    managed.made.put_64(head + 8, nodes[0])
-    managed.made.put_64(head + 16, nodes[0])
-    for i in 0..nodes.len() {
-        managed.made.put_64(nodes[i], if i + 1 < nodes.len() { nodes[i + 1] } else { head })
-        managed.made.put_64(nodes[i] + 8, if i == 0 { head } else { nodes[i - 1] })
-        managed.made.put_64(nodes[i] + 16, head)
-    }
+    let last = nodes.len() - 1
+    let rising = [(nodes[last - i], if i == last { 0u64 } else { nodes[last - i - 1] }) for i in 0..nodes.len()]
+    for (at, word) in engine.memory.made_tree(character + engine.equipment.Character.LEADER_MAP_HEAD.offset, head, rising) { managed.made.put_64(at, word) }
+    managed.first_role = nodes[0]
 }
 fn Managed.leader(mut managed: Managed, character: u64) -> u64 {
     let role = managed.made.alloc(0x150)
@@ -249,10 +241,9 @@ test "a character leads each of its ideologies, in their order" {
     let ideologies = [(row.character, row.country, row.ideology) for row in rows]
     assert ideologies == [(900, 0, -7), (900, 0, 3)]
     assert (try leaders_of(managed.made.with_64(second + engine.parts.CountryLeader.CHARACTER.offset, managed.characters[1]))) is .Err(_)
-    let head = managed.made.get_64(managed.characters[0] + engine.equipment.Character.LEADER_MAP_HEAD.offset)
-    let root = managed.made.get_64(head + 8)
+    let root = managed.first_role
     assert engine.country.why(try leaders_of(managed.made.with_32(root + engine.parts.CharacterLeaderNode.IDEOLOGY.offset, (-7i32).to_u32()))) == "country leader ideology map order invalid"
-    assert (try leaders_of(managed.made.with_64(root + 8, root))) is .Err(_)
+    assert (try leaders_of(managed.made.with_64(root + engine.memory.TreeNode.PARENT.offset, root))) is .Err(_)
 }
 
 test "a leader whose present ideology cannot be read keeps its row" {

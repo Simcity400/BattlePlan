@@ -113,14 +113,18 @@ pub fn Tree.mark(tree: Tree, node: u64) -> Option<u8> needs { Memory } { .Some(i
 
 /// How many bytes of a chain `Chain.of` wants, from where the field of the chain begins.
 pub const Chain.HEADER: u64 = 24
+/// Where a chain keeps the count, from where its field begins.
+pub const Chain.COUNT_AT: u64 = 16
 /// The chain at `list`, of which `header` holds the first bytes. Nothing is checked.
 pub fn Chain.of(list: u64, header: [u8]) -> Chain { Chain { head: list, count: std.bytes.load_u64_le(header, 16) } }
+/// The head link of the chain at `list`, which is the chain itself.
+pub fn Chain.head_at(list: u64) -> Option<u64> needs { Memory } { .Some(list) }
 
 /// Where the payload of a hash map's node begins.
 pub const HashedMap.PAYLOAD: u64 = 8
-/// The hash map whose field lies at `map`, `.None` when it cannot be read.
-pub fn HashedMap.read(map: u64) -> Option<HashedMap> needs { Memory } {
+/// The hash map whose field lies at `map`. `UnreadableNode` when it cannot be read. It has no head that could be missing.
+pub fn HashedMap.read(map: u64) -> HashedMap needs { Memory } fails { LinkError } {
     let header: [u8; 16] = [0; 16]
-    if !Memory.copy(map.wrapping_add(16), mut header) { return .None }
-    .Some(HashedMap { first: std.bytes.load_u64_le(header, 0), end: 0, count: std.bytes.load_u64_le(header, 8) })
+    if !Memory.copy(map.wrapping_add(16), mut header) { fail .UnreadableNode }
+    HashedMap { first: std.bytes.load_u64_le(header, 0), end: 0, count: std.bytes.load_u64_le(header, 8) }
 }

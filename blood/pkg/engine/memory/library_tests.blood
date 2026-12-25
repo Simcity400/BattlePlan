@@ -66,17 +66,44 @@ test "a map of the Windows game is told by its mark" {
     assert walked(bytes, 5).is_ok() && nodes_of(bytes).1 == "character role map sentinel invalid"
 }
 
+test "a hash map of the Windows game has a head, and without one it is refused" {
+    let bytes = three_hashed()
+    let map: u64 = 0x40
+    for (head, why) in [(0u64, LinkError.NullLink), (0x9000, .UnreadableNode)] {
+        bytes.put_u64_le(map + 8, head)
+        provide { Memory.Recorded(Image.at(0, bytes.clone())) } { assert (try HashedMap.read(map)) is .Err(found) && found == why }
+    }
+    provide { Memory.Recorded(Image.at(0, move bytes)) } { assert (try HashedMap.read(0x9000)) is .Err(.UnreadableNode) }
+}
+
 test "a chain of the Windows game points at its head" {
     let bytes = Vec.zeroed_u8(0x20)
     bytes.put_u64_le(0x10, 0x5000)
     bytes.put_u64_le(0x18, 2)
     provide { Memory.Recorded(Image.at(0x1000, move bytes)) } {
         assert Chain.read(0x1010) == .Some(Chain { head: 0x5000, count: 2 }) && Chain.read(0x1018).is_none()
+        assert Chain.head_at(0x1010) == .Some(0x5000) && read<u64>(0x1010 + Chain.COUNT_AT) == .Some(2)
     }
 }
 
-/// Where the head link of a chain at `list` lies, when `apart` has room for 16 bytes.
+/// Where the head of a chain or a sorted map at `list` lies, when `apart` has room for it.
 pub fn made_head(_list: u64, apart: u64) -> u64 { apart }
+
+/// The words of a sorted map at `map`, each with its address: the map, its head and the links of its nodes. `apart` has
+/// room for 32 bytes. `nodes` holds the nodes in rising order, each with the one above it, or with 0 for the root. What a
+/// node holds is for the caller to write behind these words.
+pub fn made_tree(map: u64, apart: u64, nodes: [(u64, u64)]) -> Vec<(u64, u64)> {
+    let words = made_links(apart, apart, nodes)
+    words.push((map, apart))
+    words.push((map + Tree.COUNT_AT, nodes.len()))
+    // The colours, which nobody reads, and the mark that the head alone has.
+    words.push((apart + TreeNode.COLOR.offset, 0x100))
+    for (node, _) in nodes { words.push((node + TreeNode.COLOR.offset, 0)) }
+    words
+}
+/// The word that takes the head's mark away. The native game has no such mark, so it has none to take.
+pub fn made_unmarked(apart: u64) -> Option<(u64, u64)> { .Some((apart + TreeNode.COLOR.offset, 0)) }
+
 /// The words of a chain at `list` with so many links, each with its address. The links are for the caller to write.
 pub fn made_chain(list: u64, apart: u64, count: u64) -> [(u64, u64); 2] { [(list, apart), (made_chain_count(list), count)] }
 pub fn made_chain_count(list: u64) -> u64 { list + 8 }
