@@ -1,0 +1,116 @@
+/// The catalogue's technologies and doctrines.
+namespace simulator.lab
+
+/// Lent, for `is` on the field itself copies all technologies.
+priv fn catalog_of(doctrines: content.military.doctrines.Database) -> Option<view content.military.technology.descriptions.Catalog> from { doctrines } { if doctrines.technologies is .Some(catalog) { .Some(catalog) } else { .None } }
+
+/// Every technology and special project that can be had and does something for a navy. `gear` are the names of all hulls, modules and planes
+/// of the catalogue.
+fn Shelves.technologies(shelves: Shelves, gear: Map<str, str>, mut notes: Vec<str>) -> Vec<naval.setup.Technology> {
+    let technologies: Vec<naval.setup.Technology> = []
+    let .Some(catalog) = catalog_of(shelves.own.doctrines) else {
+        notes.push("What technologies do could not be read")
+        return technologies
+    }
+    if catalog.refusal is .Some(why) { notes.push(why.clone()) }
+    if catalog.effect_refusal is .Some(why) { notes.push(why.clone()) }
+    let projects = shelves.wording.first(["SPECIAL_PROJECTS", "SPECIAL_PROJECT"]) ?? "Special Projects"
+    let listed: Set<str> = Set.new()
+    for research in shelves.tree.technologies {
+        if !research.open { continue }
+        if shelves.technology(catalog, research, projects, gear) is .Some(technology) {
+            let _ = listed.insert(research.key.clone())
+            technologies.push(technology)
+        }
+    }
+    for technology in mut technologies { technology.after.retain { key => listed.contains(key) } }
+    technologies.sort_by_key { one => (one.folder.clone(), year_order(one.year), one.item.key.clone()) }
+    technologies
+}
+/// None for one that does nothing here.
+priv fn Shelves.technology(shelves: Shelves, catalog: content.military.technology.descriptions.Catalog, research: Research, projects: str, gear: Map<str, str>) -> Option<naval.setup.Technology> {
+    let detail: Vec<naval.setup.Line> = []
+    let units: Vec<naval.setup.Line> = []
+    let is_naval = false
+    let known: Option<view content.military.technology.descriptions.Definition> = catalog.get(research.key) ?? .None
+    if known is .Some(definition) {
+        units = shelves.wording.units(definition.unit_bonus, shelves.ships)
+        is_naval = !units.is_empty() || !simulator.loadout.gathered(definition.modifiers).is_empty()
+    }
+    let unlocks: Vec<naval.setup.Line> = []
+    for unlocked in research.unlocks { if gear.get_cloned(unlocked) is .Some(name) { unlocks.push(naval.setup.Line { label: "Unlocks", value: name, good: .Some(true) }) } }
+    if !is_naval && unlocks.is_empty() { return .None }
+    if known is .Some(definition) { detail = shelves.wording.modifiers(definition.modifiers) }
+    detail.append_move(units)
+    detail.append_move(unlocks)
+    let key = research.key.clone()
+    let plain = if key.ends_with("_tech") { "${key[..key.len() - "_tech".len()]}" } else { key.clone() }
+    // One without a name goes by that of the first thing it brings.
+    let name = shelves.wording.first([key.clone(), plain])
+    if name is .None { name = shelves.wording.first(research.unlocks) }
+    let icon = facts.shared.sprite(if research.project { "GFX_$key" } else { "GFX_${key}_medium" }, "").handle
+    .Some(naval.setup.Technology {
+        item: shelves.wording.named(key, name, detail, .Some(icon)), year: research.year, folder: if research.project { projects.clone() } else { shelves.wording.name(research.folder) }
+        after: research.after.to_vec_cloned(), every: research.project
+    })
+}
+
+/// What a doctrine or a part of one gives.
+priv fn Shelves.benefits(shelves: Shelves, benefits: content.military.doctrines.sources.Benefits, mut asked: Map<str, bool>) -> Vec<naval.setup.Line> {
+    let lines = shelves.wording.modifiers(benefits.modifiers)
+    lines.append_move(shelves.wording.units(benefits.units, shelves.ships))
+    for bonus in benefits.equipment { lines.append_move(shelves.fitted(bonus, mut asked)) }
+    lines
+}
+/// The kinds of doctrines, as `content.military.doctrines.Database.name` has them.
+priv const GRAND: u8 = 0
+priv const SUB: u8 = 1
+priv const TRACK: u8 = 2
+priv fn Shelves.doctrine(shelves: Shelves, kind: u8, token: str, move detail: Vec<naval.setup.Line>) -> naval.setup.Named {
+    let database: view content.military.doctrines.Database = shelves.own.doctrines
+    let named: Option<view content.military.doctrines.names.Name> = database.name(kind, token) ?? .None
+    let name: Option<str> = if named is .Some(own) { shelves.wording.text(content.script.native.lossy(content.parser.c_string(own.value))) } else { .None }
+    let shown: Option<view content.military.doctrines.Presentation> = database.presentation(kind, token) ?? .None
+    let icon: Option<str> = if shown is .Some(own) { sprite_named(own.icon) } else { .None }
+    shelves.wording.named(token, name, detail, icon)
+}
+/// Whether it is the navy's and may be had.
+priv fn Shelves.is_offered_doctrine(shelves: Shelves, held: content.military.doctrines.sources.DefinitionSources) -> bool {
+    content.parser.same_word(held.xp_type, "navy") && shelves.conditions.holds(held.available, .None) != .Some(false)
+}
+/// Puts the doctrines of the navy with their tracks into the catalogue.
+fn Shelves.take_doctrines(shelves: Shelves, mut catalogue: naval.setup.Catalogue, mut asked: Map<str, bool>, mut notes: Vec<str>) {
+    let sources: view content.military.doctrines.sources.TacticSources = shelves.own.doctrines.tactic_sources
+    if sources.grand_unread is .Some(why) { notes.push(why.clone()) }
+    if sources.sub_unread is .Some(why) { notes.push(why.clone()) }
+    if sources.tracks_unread is .Some(why) { notes.push(why.clone()) }
+    let tracks: Vec<str> = []
+    for token in sources.grand_order {
+        let .Some(held) = sources.grand.get_view(token) else { continue }
+        let key = token.key()
+        if token.is_rejected() || !shelves.is_offered_doctrine(held) || catalogue.grand_doctrines.any({ known => known.item.key == key }) { continue }
+        let own: Vec<str> = [track.key() for track in held.tracks if !track.is_rejected()]
+        let detail = shelves.benefits(held.benefits, mut asked)
+        for at in 0..std.num.min(own.len(), held.milestone_benefits.len()) {
+            let track = shelves.doctrine(TRACK, own[at], []).name
+            for line in move shelves.benefits(held.milestone_benefits[at].1, mut asked) { detail.push(about("$track mastered", line)) }
+        }
+        let new: Vec<str> = [track.clone() for track in own if !tracks.contains(track)]
+        tracks.append_move(new)
+        catalogue.grand_doctrines.push(naval.setup.GrandDoctrine { item: shelves.doctrine(GRAND, key, detail), tracks: own, cost: held.xp_cost })
+    }
+    for token in sources.sub_order {
+        let .Some(held) = sources.sub.get_view(token) else { continue }
+        let key = token.key()
+        let .Some(at) = held.tracks.find_index({ track => !track.is_rejected() && tracks.contains(track.key()) }) else { continue }
+        if token.is_rejected() || !shelves.is_offered_doctrine(held) || catalogue.subdoctrines.any({ known => known.item.key == key }) { continue }
+        let rewards: Vec<naval.setup.Named> = []
+        for reward in held.rewards {
+            let name = lower(reward.token)
+            rewards.push(shelves.wording.named(name, shelves.wording.first(["${key}_$name", name.clone()]), shelves.benefits(reward.benefits, mut asked), .None))
+        }
+        let detail = shelves.benefits(held.benefits, mut asked)
+        catalogue.subdoctrines.push(naval.setup.Subdoctrine { item: shelves.doctrine(SUB, key, detail), track: held.tracks[at].key(), cost: held.xp_cost, rewards })
+    }
+    catalogue.tracks = [shelves.doctrine(TRACK, track, []) for track in tracks]
+}

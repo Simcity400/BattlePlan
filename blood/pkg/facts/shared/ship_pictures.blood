@@ -5,15 +5,42 @@ namespace facts.shared
 const FIRST_SPRITE: str = "first-sprite/1/"
 
 /// The first of these sprites that the game has: `first-sprite/1/GFX_idea_a;GFX_idea_b`.
-pub fn first_sprite(names: [str], short: str) -> value.Art { sys.missing() }
+pub fn first_sprite(names: [str], short: str) -> value.Art { value.Art.of("$FIRST_SPRITE${std.text.join(names.to_vec(), ";")}", short) }
 /// The picture of a hull or a plane: by its own key, then by the technology that brings it, and each of them for the country `tag` first.
 /// `capital`: the large picture of a capital ship before the usual one.
 ///
 ///     hull_picture("ship_hull_light_2", .Some("basic_ship_hull_light"), .None, false, "").handle
 ///     // first-sprite/1/GFX_ship_hull_light_2_medium;GFX_basic_ship_hull_light_medium
-pub fn hull_picture(hull: str, technology: Option<str>, tag: Option<str>, capital: bool, short: str) -> value.Art { sys.missing() }
+pub fn hull_picture(hull: str, technology: Option<str>, tag: Option<str>, capital: bool, short: str) -> value.Art {
+    let names: Vec<str> = []
+    push_hull(mut names, hull, tag, capital)
+    if technology is .Some(own) { push_hull(mut names, own, tag, capital) }
+    first_sprite(names, short)
+}
+priv fn push_hull(mut names: Vec<str>, name: str, tag: Option<str>, capital: bool) {
+    if capital { push_medium(mut names, "${name}_capital_medium", tag) }
+    push_medium(mut names, "${name}_medium", tag)
+}
+priv fn push_medium(mut names: Vec<str>, name: str, tag: Option<str>) {
+    if tag is .Some(own) { names.push("GFX_${own}_$name") }
+    names.push("GFX_$name")
+}
 /// The picture of a module: by its key, then by the picture that its file names.
 ///
 ///     module_picture("ship_light_battery_1", .None, "").handle
 ///     // first-sprite/1/GFX_EMI_ship_light_battery_1;GFX_SMI_ship_light_battery_1
-pub fn module_picture(module: str, gfx: Option<str>, short: str) -> value.Art { sys.missing() }
+pub fn module_picture(module: str, gfx: Option<str>, short: str) -> value.Art {
+    let names: Vec<str> = []
+    push_module(mut names, module)
+    if gfx is .Some(own) { push_module(mut names, own) }
+    first_sprite(names, short)
+}
+/// A name that is a sprite's already stands for itself.
+priv fn push_module(mut names: Vec<str>, name: str) {
+    if name.starts_with("GFX_") {
+        names.push(name.clone())
+        return
+    }
+    names.push("GFX_EMI_$name")
+    names.push("GFX_SMI_$name")
+}

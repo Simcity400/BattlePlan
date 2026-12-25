@@ -1,0 +1,114 @@
+/// Ready-made enemies out of the starting navies: main fleets, raiders, a submarine pack and a convoy with its escort.
+namespace simulator.lab
+
+/// Of so many countries, the most expensive navies first, the main fleets are offered; among so many the others are looked for.
+priv const GREATEST: u64 = 4
+priv const COMPARED: u64 = 8
+/// The most ships of a raiding force, and the convoys that an escort has with it.
+priv const RAIDERS: u32 = 4
+priv const CONVOY: u32 = 30
+
+/// The navy of a country, and for each of its task forces what it costs and which roles are in it, a bit for each.
+struct Power { name: str, muster: Muster, costs: Vec<i64>, roles: Vec<u8> }
+fn Power.of(move name: str, move muster: Muster) -> Power {
+    let costs: Vec<i64> = []
+    let roles: Vec<u8> = []
+    for force in muster.nation.forces {
+        costs.push(muster.cost(force))
+        let held: u8 = 0
+        for group in force.ships { if muster.role(group) is .Some(role) { held = held | bit(role) } }
+        roles.push(held)
+    }
+    Power { name, muster, costs, roles }
+}
+fn bit(role: naval.setup.Role) -> u8 {
+    match role { .Carrier => 1, .Capital => 2, .Screen => 4, .Submarine => 8, .Support => 16, .Convoy => 32 }
+}
+@overflow(wrap)
+fn Power.cost(power: Power) -> i64 {
+    let sum: i64 = 0
+    for one in power.costs { sum += one }
+    sum
+}
+/// The task forces of the most expensive fleet with a capital ship or carrier, but for those of submarines and support ships alone. Of equal
+/// fleets the last.
+@overflow(wrap)
+fn Power.main_fleet(power: Power) -> Vec<u64> {
+    let fleets: std.BTreeSet<u64> = std.BTreeSet.new()
+    for at in 0..power.roles.len() { if power.roles[at] & (bit(.Capital) | bit(.Carrier)) != 0 { let _ = fleets.insert(power.muster.fleets[at]) } }
+    let main: Option<u64> = .None
+    let most: i64 = 0
+    for fleet in fleets.to_vec_cloned() {
+        let sum: i64 = 0
+        for at in 0..power.costs.len() { if power.muster.fleets[at] == fleet { sum += power.costs[at] } }
+        if main is .None || sum >= most {
+            main = .Some(fleet)
+            most = sum
+        }
+    }
+    let .Some(fleet) = main else { return [] }
+    [at for at in 0..power.roles.len() if power.muster.fleets[at] == fleet && power.roles[at] & ~(bit(.Submarine) | bit(.Support)) != 0]
+}
+/// A side of these task forces, all on one mission.
+priv fn Power.side(power: Power, chosen: [u64], mission: naval.setup.Mission) -> naval.setup.Side {
+    let side = power.muster.side(chosen)
+    for nation in mut side.nations { for force in mut nation.forces { force.mission = mission } }
+    side
+}
+
+/// A task force that would do: the place of its country, and its own.
+@derive(Copy)
+struct Found { ships: u32, cost: i64, power: u64, at: u64 }
+/// `is_wanted` gets the roles in it and how many ships it has.
+@overflow(wrap)
+fn found_in(powers: [Power], is_wanted: (u8, u32) -> bool) -> Vec<Found> {
+    let found: Vec<Found> = []
+    for power in 0..std.num.min(powers.len(), COMPARED) {
+        for at in 0..powers[power].costs.len() {
+            let ships: u32 = 0
+            for group in powers[power].muster.nation.forces[at].ships { ships += group.count }
+            if is_wanted(powers[power].roles[at], ships) { found.push(Found { ships, cost: powers[power].costs[at], power, at }) }
+        }
+    }
+    found
+}
+/// One of the usual size: of all with as many ships as the middle one the cheapest, or the most expensive. Of equals the first.
+@overflow(wrap)
+fn typical(move found: Vec<Found>, cheap: bool) -> Option<Found> {
+    found.sort_by_key { one => (one.ships, if cheap { one.cost } else { 0 - one.cost }) }
+    if found.is_empty() { return .None }
+    let middle = found[found.len() / 2].ships
+    if found.find_index({ one => one.ships == middle }) is .Some(at) { .Some(found[at]) } else { .None }
+}
+/// The most expensive small force of capital ships, with screens or without. Of equals the last.
+fn raiders(powers: [Power]) -> Option<Found> {
+    let best: Option<Found> = .None
+    for one in found_in(powers, { roles, ships => ships <= RAIDERS && roles & bit(.Capital) != 0 && roles & ~(bit(.Capital) | bit(.Screen)) == 0 }) {
+        if best is .Some(held) && one.cost < held.cost { continue }
+        best = .Some(one)
+    }
+    best
+}
+
+/// The ready-made enemies of a start. `powers` are all countries with ships, the most expensive first.
+fn enemies_of(powers: [Power], year: i32) -> Vec<(str, naval.setup.Side)> {
+    let sides: Vec<(str, naval.setup.Side)> = []
+    for at in 0..std.num.min(powers.len(), GREATEST) {
+        let main = powers[at].main_fleet()
+        if !main.is_empty() { sides.push(("${powers[at].name} $year: main fleet", powers[at].side(main, .StrikeForce))) }
+    }
+    if raiders(powers) is .Some(found) { sides.push(offered(powers, found, year, "raiders", .ConvoyRaiding)) }
+    if typical(found_in(powers, { roles, _ => roles == bit(.Submarine) }), false) is .Some(found) { sides.push(offered(powers, found, year, "submarine pack", .ConvoyRaiding)) }
+    if typical(found_in(powers, { roles, _ => roles == bit(.Screen) }), true) is .Some(found) {
+        let (name, side) = offered(powers, found, year, "convoy", .ConvoyEscort)
+        side.nations[0].convoys.push(naval.setup.Convoys { count: CONVOY, arrives: 0, cargo: .Trade })
+        sides.push((name, side))
+    }
+    sides
+}
+priv fn offered(powers: [Power], found: Found, year: i32, what: str, mission: naval.setup.Mission) -> (str, naval.setup.Side) {
+    ("${powers[found.power].name} $year: $what", powers[found.power].side([found.at], mission))
+}
+/// The most expensive first, those that cost the same by their names.
+@overflow(wrap)
+fn sort_powers(mut powers: Vec<Power>) { powers.sort_by_key { power => (0 - power.cost(), power.name.clone()) } }

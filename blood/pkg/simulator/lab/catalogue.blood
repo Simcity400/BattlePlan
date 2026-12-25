@@ -1,0 +1,72 @@
+/// The catalogue put together, up to its ready-made enemies.
+namespace simulator.lab
+
+/// The scripts that only the catalogue reads. Each folder can fail alone.
+struct Scripts {
+    tags: Result<Vec<str>, content.Failure>
+    ideologies: Vec<str>
+    /// What says which folders of technologies are shown, the technologies, the special projects and the organisations.
+    folders: Result<Vec<Vec<content.parser.Item>>, content.Failure>
+    technologies: Result<Vec<Vec<content.parser.Item>>, content.Failure>
+    projects: Result<Vec<Vec<content.parser.Item>>, content.Failure>
+    makers: Result<Vec<Vec<content.parser.Item>>, content.Failure>
+    ideas: Result<Map<str, Vec<content.parser.Item>>, content.Failure>
+    leaders: Result<TraitKinds, content.Failure>
+}
+fn Scripts.read(layers: content.layers.Layers) -> Scripts needs { content.Reading } {
+    let tags = try read_tags(layers)
+    let ideologies = read_ideologies(layers)
+    let folders = try definitions(layers, "common/technology_tags/")
+    let technologies = try definitions(layers, "common/technologies/")
+    let projects = try definitions(layers, "common/special_projects/projects/")
+    let makers = try definitions(layers, "common/military_industrial_organization/organizations/")
+    let ideas = try allowed_ideas(layers)
+    let leaders = try trait_kinds(layers)
+    Scripts { tags, ideologies, folders, technologies, projects, makers, ideas, leaders }
+}
+priv fn trait_kinds(layers: content.layers.Layers) -> TraitKinds needs { content.Reading } fails { content.Failure } {
+    let files = definitions(layers, "common/unit_leader/")?
+    TraitKinds.of(files)
+}
+
+/// Everything but the enemies. Its countries are sorted by their tags.
+fn Shelves.catalogue(shelves: Shelves, beginnings: Beginnings, ready: Ready, makers: [Vec<content.parser.Item>], ideas: Map<str, Vec<content.parser.Item>>, leaders: TraitKinds) -> naval.setup.Catalogue fails { content.Failure } {
+    let notes = ready.notes.clone()
+    let catalogue = naval.setup.Catalogue.usual()
+    for day in beginnings.days { catalogue.years.push(day.year.to_i32()) }
+    catalogue.countries = shelves.countries(beginnings, mut notes)?
+    let held = beginnings.technologies(shelves.conditions.tags)
+    let hulls = shelves.hulls(held, mut notes) catch { content.Refused { why } => fail content.Failure.content(why) }
+    catalogue.modules = shelves.fittings(hulls, mut notes)
+    let upgrades = shelves.upgrades(hulls, mut notes)
+    for hull in mut hulls { hull.upgrades.retain { upgrade => upgrades.contains(upgrade) } }
+    catalogue.designers = shelves.designers(makers, hulls, mut notes)
+    catalogue.planes = [one.plane.clone() for one in ready.planes]
+    let gear: Map<str, str> = Map.new()
+    for hull in hulls { gear.insert(hull.item.key.clone(), hull.item.name.clone()) }
+    catalogue.modules.for_each { key, module => gear.insert(key.clone(), module.item.name.clone()) }
+    for plane in catalogue.planes { gear.insert(plane.item.key.clone(), plane.item.name.clone()) }
+    catalogue.hulls = hulls
+    catalogue.upgrades = upgrades
+    catalogue.technologies = shelves.technologies(gear, mut notes)
+    // For each name that a bonus is for whether it means a ship: asked once for all that give one.
+    let asked: Map<str, bool> = Map.new()
+    shelves.take_doctrines(mut catalogue, mut asked, mut notes)
+    catalogue.spirits = shelves.spirits(ideas, mut asked, mut notes)
+    let terrains = shelves.terrains()
+    catalogue.traits = shelves.traits(leaders, terrains)
+    catalogue.terrains = terrains
+    catalogue.unseen_traits = leaders.unseen.clone()
+    catalogue.parts = shelves.parts()
+    catalogue.medals = shelves.medals()
+    catalogue.aces = shelves.aces()
+    catalogue.known = shelves.known()
+    let labels = shelves.wording.labels()
+    // The modifiers with values from a script, by their names as the files write them.
+    shelves.own.library.dynamics.definitions.for_each { _, held => if simulator.loadout.is_naval(held) { labels.insert(held.name.clone(), shelves.wording.name(held.name)) } }
+    labels.insert(naval.setup.OWN_BONUSES.clone(), "Your Own Bonuses")
+    catalogue.labels = labels
+    catalogue.bonuses = [factor.name() for factor in simulator.battle.Factor.ALL]
+    catalogue.notes = notes
+    catalogue
+}

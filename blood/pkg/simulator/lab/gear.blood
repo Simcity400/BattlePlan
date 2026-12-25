@@ -1,0 +1,292 @@
+/// The catalogue's countries, hulls, modules, upgrades and designers.
+///
+/// Whatever is left out of the catalogue leaves a note for the user, in the order in which it was met.
+namespace simulator.lab
+
+/// What the catalogue is made of.
+@derive(Copy)
+struct Shelves {
+    own: view simulator.loadout.Content
+    wording: Wording
+    conditions: Conditions
+    tree: view Tree
+    modules: view Modules
+    /// The types of ships and all their categories, in small letters.
+    ships: view std.BTreeSet<str>
+    /// The numbers of the hulls that somebody can have.
+    at_hand: [u64]
+    /// The categories of ships, as a mask.
+    at_sea: u64
+}
+/// The types of ships and all their categories.
+fn ship_words(own: simulator.loadout.Content) -> std.BTreeSet<str> {
+    let words: std.BTreeSet<str> = std.BTreeSet.new()
+    own.units.types.for_each { _, unit =>
+        for name in unit.categories.to_vec_cloned() { let _ = words.insert(name) }
+        let _ = words.insert(unit.kind.key.clone())
+    }
+    words
+}
+fn hulls_at_hand(own: simulator.loadout.Content, tree: Tree, at_sea: u64) -> Vec<u64> {
+    let found: Vec<u64> = []
+    for at in 0..own.library.equipment.equipment.len() {
+        let hull: view content.names.equipment.Equipment = own.library.equipment.equipment[at]
+        if !hull.is_archetype && own.library.equipment.category(hull) & at_sea != 0 && tree.open(lower(hull.name)) { found.push(at) }
+    }
+    found
+}
+
+/// The handle of a sprite by its name in the files; none for an empty one.
+fn sprite_named(name: [u8]) -> Option<str> {
+    let own = content.script.native.lossy(content.parser.c_string(name))
+    if own.is_empty() { .None } else { .Some(facts.shared.sprite(own, "").handle) }
+}
+
+/// Bonuses for equipment, as far as they are for ships. `asked` keeps for each name whether it means any, for all who ask.
+fn Shelves.fitted(shelves: Shelves, bonus: content.script.modifiers.EquipmentBonus, mut asked: Map<str, bool>) -> Vec<naval.setup.Line> {
+    let lines: Vec<naval.setup.Line> = []
+    let name = std.text.ascii_lower_str(bonus.equipment)
+    if !shelves.is_afloat(name, mut asked) { return lines }
+    let who = shelves.wording.name(name)
+    for value in bonus.values { if shelves.wording.bonus(value.name, value.value) is .Some(line) { lines.push(about(who, line)) } }
+    lines
+}
+priv fn Shelves.is_afloat(shelves: Shelves, name: str, mut asked: Map<str, bool>) -> bool {
+    if asked.get_cloned(name) is .Some(known) { return known }
+    let found = false
+    for at in shelves.at_hand {
+        // A group that nobody can open means no hull.
+        found = shelves.own.library.equipment.selected(shelves.own.words, shelves.own.groups, name, at) ?? false
+        if found { break }
+    }
+    asked.insert(name.clone(), found)
+    found
+}
+
+/// The countries that the files list, under their names on the first day a game can begin.
+fn Shelves.countries(shelves: Shelves, beginnings: Beginnings, mut notes: Vec<str>) -> Vec<naval.setup.Country> fails { content.Failure } {
+    let countries: Vec<naval.setup.Country> = []
+    let nameless: Vec<str> = []
+    for tag in shelves.conditions.tags {
+        let start: Option<view simulator.loadout.history.Start> = if beginnings.days.is_empty() { .None } else { beginnings.at(tag, 0)? }
+        let keys = look(tag, start)
+        let .Some(name) = shelves.wording.first(keys) else {
+            nameless.push(tag.clone())
+            continue
+        }
+        for ideology in shelves.conditions.ideologies { keys.push("${tag}_$ideology") }
+        countries.push(naval.setup.Country { tag: tag.clone(), name, flag: .Some(facts.shared.flag(keys, "").handle) })
+    }
+    if !nameless.is_empty() { notes.push("These countries have no name in these files, so they are not listed: ${std.text.join(nameless, ", ")}") }
+    countries
+}
+
+/// Every hull that somebody can have. `held` are the technologies that countries start with.
+fn Shelves.hulls(shelves: Shelves, held: std.BTreeSet<str>, mut notes: Vec<str>) -> Vec<naval.setup.Hull> fails { content.Refused } {
+    let hulls: Vec<naval.setup.Hull> = []
+    // For each module whether it is offered at all.
+    let offered: Map<str, bool> = Map.new()
+    for at in 0..shelves.own.library.equipment.equipment.len() {
+        let equipment: view content.names.equipment.Equipment = shelves.own.library.equipment.equipment[at]
+        if equipment.is_archetype || shelves.own.library.equipment.category(equipment) & shelves.at_sea == 0 || shelves.own.is_convoy(equipment)? { continue }
+        let key = lower(equipment.name)
+        if !shelves.tree.open(key) {
+            if !shelves.tree.unlocked(key) && !equipment.module_slots.is_empty() { notes.push("${shelves.wording.name(key)} is left out: nothing in these files unlocks it") }
+            continue
+        }
+        if !shelves.tree.reached(key, held) {
+            notes.push("${shelves.wording.name(key)} is left out: it cannot be researched and no country starts with it")
+            continue
+        }
+        if shelves.hull(equipment, key, mut offered, mut notes)? is .Some(hull) { hulls.push(hull) }
+    }
+    hulls.sort_by_key { hull => (hull.role, year_order(hull.year), hull.item.key.clone()) }
+    hulls
+}
+/// None for a hull that no type of ship sails.
+priv fn Shelves.hull(shelves: Shelves, equipment: content.names.equipment.Equipment, key: str, mut offered: Map<str, bool>, mut notes: Vec<str>) -> Option<naval.setup.Hull> fails { content.Refused } {
+    let own: view simulator.loadout.Content = shelves.own
+    let name = shelves.wording.name(key)
+    let default = naval.setup.Design {
+        name: name.clone(), hull: key.clone(), modules: default_modules(own, equipment)?, upgrades: std.BTreeMap.new(), maker: .None, built_as: .None, apart: std.BTreeMap.new(), drawn: []
+    }
+    let unit = own.sails(default) catch { content.Refused { why } => {
+        notes.push("$name is left out: $why")
+        return .None
+    } }
+    let role = unit.kind.role
+    let parts = unit.parts.clone()
+    let slots: Vec<naval.setup.Slot> = []
+    for at in 0..equipment.module_slots.len() {
+        let slot = content.script.native.lossy(equipment.module_slots[at])
+        let modules: Vec<str> = []
+        for module in move shelves.modules.allowed(equipment, at) { if shelves.is_offered(module, mut offered) { modules.push(module) } }
+        let required = at < equipment.module_slot_rules.len() && equipment.module_slot_rules[at].required
+        slots.push(naval.setup.Slot { name: shelves.wording.name("EQ_MOD_SLOT_${slot}_TITLE"), key: slot, required, modules })
+    }
+    let (technology, year) = shelves.tree.origin(key)
+    let icon = facts.shared.hull_picture(key, technology, .None, role == .Capital || role == .Carrier, "").handle
+    let classes: Vec<naval.setup.Named> = []
+    let kinds: Vec<naval.setup.Kind> = []
+    for class in own.classes(equipment) {
+        classes.push(shelves.wording.named(class.kind.key, .None, [], .None))
+        kinds.push(class.kind.clone())
+    }
+    let archetype: Option<str> = if equipment.archetype is .Some(family) && family < own.library.equipment.equipment.len() { .Some(lower(own.library.equipment.equipment[family].name)) } else { .None }
+    .Some(naval.setup.Hull {
+        item: shelves.wording.named(key, .Some(name), [], .Some(icon)), role, year, technology, slots, upgrades: [lower(upgrade) for upgrade in equipment.upgrades], crew: own.crew(default).to_i64()
+        archetype, parts, classes, kinds, default
+    })
+}
+/// Whether somebody can have the module, as far as the files say.
+priv fn Shelves.is_offered(shelves: Shelves, module: str, mut offered: Map<str, bool>) -> bool {
+    if offered.get_cloned(module) is .Some(known) { return known }
+    let is_open = shelves.tree.open(module)
+    if is_open && shelves.own.library.equipment.module_conditions(module) is .Some(held) {
+        is_open = shelves.conditions.countries(held.allowed) is .Some(_)
+        if is_open && limit_of(held) is .Some(limit) { is_open = shelves.conditions.countries(limit) is .Some(_) }
+    }
+    offered.insert(module.clone(), is_open)
+    is_open
+}
+priv fn limit_of(held: content.names.equipment.ModuleConditions) -> Option<[content.parser.Item]> from { held } { if held.limit is .Some(limit) { .Some(limit.view_of()) } else { .None } }
+
+/// Every module that a hull can take or has from the start.
+fn Shelves.fittings(shelves: Shelves, hulls: [naval.setup.Hull], mut notes: Vec<str>) -> std.BTreeMap<str, naval.setup.Module> {
+    let own: view simulator.loadout.Content = shelves.own
+    let names: std.BTreeSet<str> = std.BTreeSet.new()
+    for hull in hulls {
+        for slot in hull.slots { for module in slot.modules { if !names.contains(module) { let _ = names.insert(module.clone()) } } }
+        hull.default.modules.for_each { _, module => if !names.contains(module) { let _ = names.insert(module.clone()) } }
+    }
+    let modules: std.BTreeMap<str, naval.setup.Module> = std.BTreeMap.new()
+    for name in names.to_vec_cloned() {
+        let .Some(design) = own.library.equipment.module_design(name) else {
+            notes.push("The module $name is not in these files")
+            continue
+        }
+        let detail: Vec<naval.setup.Line> = if own.library.equipment.module_stats(name) is .Some(group) { shelves.wording.stats(group) } else { [] }
+        let (technology, year) = shelves.tree.origin(name)
+        let gfx: Option<str> = if design.gfx.is_empty() { .None } else { .Some(content.script.native.lossy(design.gfx)) }
+        let icon = facts.shared.module_picture(name, gfx, "").handle
+        let category = lower(design.category)
+        modules.insert(name.clone(), naval.setup.Module {
+            item: shelves.wording.named(name, .None, detail, .Some(icon)), category: shelves.wording.text("EQ_MOD_CAT_${category}_TITLE") ?? category, year, technology
+            parts: own.units.module_parts.get_cloned(name) ?? [], makes_capital: own.makes_capital(name)
+        })
+    }
+    modules
+}
+/// The upgrades of these hulls that cost the navy's experience. A hull names others too: whoever keeps the hulls takes those out.
+fn Shelves.upgrades(shelves: Shelves, hulls: [naval.setup.Hull], mut notes: Vec<str>) -> std.BTreeMap<str, naval.setup.Upgrade> {
+    let names: std.BTreeSet<str> = std.BTreeSet.new()
+    for hull in hulls { for upgrade in hull.upgrades { let _ = names.insert(upgrade.clone()) } }
+    let upgrades: std.BTreeMap<str, naval.setup.Upgrade> = std.BTreeMap.new()
+    for name in names.to_vec_cloned() {
+        if shelves.own.library.equipment.upgrade_design(name) is .Some(design) && shelves.own.library.equipment.upgrade_stats(name) is .Some(stats) {
+            if design.currency != .Naval { continue }
+            let icon = facts.shared.sprite("GFX_$name", "").handle
+            let item = shelves.wording.named(name, .None, shelves.wording.stats(stats), .Some(icon))
+            upgrades.insert(name, naval.setup.Upgrade { item, most: design.max_level ?? 0 })
+        } else {
+            notes.push("The upgrade $name is not in these files")
+        }
+    }
+    upgrades
+}
+
+/// The organisations that design ships, with whatever they do for a design. `files` are those that define organisations.
+fn Shelves.designers(shelves: Shelves, files: [Vec<content.parser.Item>], hulls: [naval.setup.Hull], mut notes: Vec<str>) -> Vec<naval.setup.Designer> {
+    let own: view simulator.loadout.Content = shelves.own
+    let bodies = Bodies.of(files)
+    let families = own_families(own, hulls)
+    let designers: Vec<naval.setup.Designer> = []
+    for (token, place) in bodies.places.entries_cloned() {
+        let .Some(body) = files[place.0][place.1].value.items() else { continue }
+        let .Some(countries) = shelves.allowed_to(files, bodies.saying(files, place)) else { continue }
+        let found = try own.organisations.tree(token)
+        if found is .Err(refused) {
+            // All of them are read together.
+            notes.push("Designers could not be read: ${refused.why}")
+            break
+        }
+        let .Ok(.Some(tree)) = found else { continue }
+        let opened = try own.groups.expand(tree.equipment_types)
+        if opened is .Err(refused) { notes.push("What $token designs could not be read: ${refused.why}") }
+        let .Ok(covered) = opened else { continue }
+        let kinds: u64 = 0
+        for name in covered { kinds = kinds | (simulator.loadout.mask_of(own.words, name) ?? 0) }
+        let built: Vec<str> = []
+        for (name, category) in families { if category & kinds != 0 || covered.any({ held => content.parser.same_word(held, name) }) { built.push(name.clone()) } }
+        if built.is_empty() { continue }
+        let traits: Vec<naval.setup.Named> = []
+        for held in tree.traits {
+            let detail = shelves.trait_lines(held)
+            if !detail.is_empty() { traits.push(shelves.wording.named(held.token, shelves.wording.first([held.name.clone(), held.token.clone()]), detail, sprite_named(held.icon))) }
+        }
+        let detail: Vec<naval.setup.Line> = if tree.initial is .Some(first) { shelves.trait_lines(first) } else { [] }
+        if traits.is_empty() && detail.is_empty() { continue }
+        let icon: Option<str> = if tree.icon is .Some(icon) { sprite_named(icon) } else { .None }
+        let name: Option<str> = if simulator.loadout.history.word_at(body, "name") is .Some(key) { shelves.wording.text(key) } else { .None }
+        designers.push(naval.setup.Designer { item: shelves.wording.named(token, name, detail, icon), countries, hulls: built, traits })
+    }
+    designers
+}
+/// The archetypes of the hulls with their categories, sorted by their names.
+priv fn own_families(own: simulator.loadout.Content, hulls: [naval.setup.Hull]) -> Vec<(str, u64)> {
+    let families: std.BTreeMap<str, u64> = std.BTreeMap.new()
+    for hull in hulls {
+        let .Some(equipment) = own.library.equipment.named(hull.item.key) else { continue }
+        let .Some(at) = equipment.archetype else { continue }
+        let family: view content.names.equipment.Equipment = own.library.equipment.equipment[at]
+        families.insert(lower(family.name), own.library.equipment.category(family))
+    }
+    families.entries_cloned()
+}
+/// Where each organisation stands, a file and an entry of it. Of several definitions the first counts.
+priv struct Bodies { places: std.BTreeMap<str, (u64, u64)> }
+priv fn Bodies.of(files: [Vec<content.parser.Item>]) -> Bodies {
+    let places: std.BTreeMap<str, (u64, u64)> = std.BTreeMap.new()
+    for file in 0..files.len() { for item in 0..files[file].len() { if (try files[file][item].key_str()) is .Ok(name) && !places.contains(name) { places.insert(name, (file, item)) } } }
+    Bodies { places }
+}
+/// Where it says which countries have the organisation: in its own definition, or in the first that it includes and that does. The last of
+/// them if none does.
+priv fn Bodies.saying(bodies: Bodies, files: [Vec<content.parser.Item>], place: (u64, u64)) -> (u64, u64) {
+    let at = place
+    let seen: Set<str> = Set.new()
+    loop {
+        let .Some(fields) = files[at.0][at.1].value.items() else { return at }
+        if simulator.loadout.history.field(fields, "allowed") is .Some(_) { return at }
+        let .Some(parent) = simulator.loadout.history.word_at(fields, "include") else { return at }
+        let .Some(next) = bodies.places.get_cloned(parent) else { return at }
+        if !seen.insert(parent) { return at }
+        at = next
+    }
+}
+priv fn Shelves.allowed_to(shelves: Shelves, files: [Vec<content.parser.Item>], place: (u64, u64)) -> Option<Vec<str>> {
+    if files[place.0][place.1].value.items() is .Some(fields) { shelves.conditions.countries_in(fields, "allowed") } else { .Some([]) }
+}
+/// What a trait of an organisation does for a design; what it does for production is not told.
+priv fn Shelves.trait_lines(shelves: Shelves, held: content.military.mio_traits.TraitName) -> Vec<naval.setup.Line> {
+    let lines: Vec<naval.setup.Line> = []
+    for bonus in held.bonuses { if !content.military.mio_traits.is_production_stat(bonus.name) && shelves.wording.bonus(bonus.name, bonus.value) is .Some(line) { lines.push(line) } }
+    lines
+}
+
+/// Every key of the files that a setup may name, in small letters.
+fn Shelves.known(shelves: Shelves) -> std.BTreeSet<str> {
+    let own: view simulator.loadout.Content = shelves.own
+    let known: std.BTreeSet<str> = std.BTreeSet.new()
+    for research in shelves.tree.technologies { let _ = known.insert(research.key.clone()) }
+    for token in own.doctrines.tactic_sources.grand_order { if !token.is_rejected() { let _ = known.insert(token.key()) } }
+    for token in own.doctrines.tactic_sources.sub_order { if !token.is_rejected() { let _ = known.insert(token.key()) } }
+    let (tokens, _) = own.library.ideas.tokens()
+    for token in tokens { let _ = known.insert(std.text.ascii_lower_str(token)) }
+    own.library.dynamics.definitions.for_each { name, _ => let _ = known.insert(std.text.ascii_lower_str(name)) }
+    for official in own.library.officials { let _ = known.insert(official.token.clone()) }
+    for held in own.leaders.traits.iter() { let _ = known.insert(std.text.ascii_lower_str(held.name)) }
+    own.medals.for_each { name, _ => let _ = known.insert(std.text.ascii_lower_str(name)) }
+    own.aces.for_each { name, _ => let _ = known.insert(std.text.ascii_lower_str(name)) }
+    known
+}

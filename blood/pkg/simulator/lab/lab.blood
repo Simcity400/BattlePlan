@@ -29,7 +29,124 @@ priv struct Beginning { year: i32, navies: std.BTreeMap<str, Result<naval.setup.
 /// every start. Files are read side by side. `layers.stopped_by(stop)` ends it with the cause `.Stopped`.
 ///
 ///     let (lab, catalogue) = Lab.open(mount.layers(), .Some(mount.layers()), rules)?
-pub fn Lab.open(layers: content.layers.Layers, starts: Option<content.layers.Layers>, rules: Result<Vec<exe.auxiliary.Rule>, content.Refused>) -> (Lab, naval.setup.Catalogue) needs { content.Reading, lua.Native } fails { content.Failure } { sys.missing() }
+pub fn Lab.open(layers: content.layers.Layers, starts: Option<content.layers.Layers>, rules: Result<Vec<exe.auxiliary.Rule>, content.Refused>) -> (Lab, naval.setup.Catalogue) needs { content.Reading, lua.Native } fails { content.Failure } {
+    let (read, said, scripts, others) = all {
+        try simulator.loadout.Content.read(layers, rules)
+        try content.texts.localisation.read(layers, LANGUAGE)
+        Scripts.read(layers)
+        try other_library(layers, starts, rules)
+    }
+    // One after the other, so that of several faults always the same one is told.
+    let own = read?
+    let texts = said?
+    let Scripts { tags, ideologies, folders, technologies, projects, makers, ideas, leaders } = move scripts
+    let tags = tags?
+    let folders = folders?
+    let technologies = technologies?
+    let projects = projects?
+    let makers = makers?
+    let ideas = ideas?
+    let leaders = leaders?
+    let at_sea = category_of_ships(own)?
+
+    let conditions = Conditions { library: own.library, tags: tags.view_of(), ideologies: ideologies.view_of() }
+    let tree = Tree.of(folders, technologies, projects, own.years, { limit => conditions.holds(limit, .None) })
+    let wording = Wording { texts, words: own.words }
+    let modules = Modules.of(own.library.equipment)
+    let ready = Ready.read(own, tree, modules, wording) catch { content.Refused { why } => fail content.Failure.content(why) }
+
+    let files = starts ?? layers
+    let days: Vec<simulator.loadout.history.Date> = if starts is .Some(_) { bookmarks(files)? } else { [] }
+    let others: Vec<simulator.loadout.history.Library> = if days.is_empty() { [] } else { others? }
+    let library: view simulator.loadout.history.Library = if others.is_empty() { own.library } else { others[0] }
+    let beginnings = if days.is_empty() { Beginnings.nowhere() } else { Beginnings.read(files, library, days, tags) }
+    beginnings.check(tags)?
+
+    let (ships, at_hand) = (ship_words(own), hulls_at_hand(own, tree, at_sea))
+    let shelves = Shelves { own, wording, conditions, tree, modules, ships, at_hand: at_hand.view_of(), at_sea }
+    let catalogue = shelves.catalogue(beginnings, ready, makers, ideas, leaders)?
+    let key = layers.art_stack_key()
+    catalogue.content = std.text.to_hex(key[..8].to_vec())
+
+    let quarters = Quarters { own, wording, conditions, ready, layers: files, library, beginnings }
+    let years: Vec<Beginning> = []
+    // The most that the navy of each country costs at any start.
+    let costs: Map<str, i64> = Map.new()
+    for day in 0..beginnings.days.len() {
+        let year = beginnings.days[day].year.to_i32()
+        let (navies, powers) = quarters.raise(day, year)?
+        for power in powers {
+            let before = costs.get_cloned(power.muster.nation.tag) ?? 0
+            costs.insert(power.muster.nation.tag.clone(), std.num.max(before, power.cost()))
+        }
+        catalogue.enemies.append_move(enemies_of(powers, year))
+        years.push(Beginning { year, navies })
+    }
+    if starts is .Some(_) { sort_countries(mut catalogue.countries, costs) }
+    let finished = catalogue.finish()
+    (Lab { own, texts, installed: starts is .Some(_), starts: years }, finished)
+}
+/// What starts stand on, if their files are not the content's; otherwise nothing, for the content has it.
+priv fn other_library(layers: content.layers.Layers, starts: Option<content.layers.Layers>, rules: Result<Vec<exe.auxiliary.Rule>, content.Refused>) -> Vec<simulator.loadout.history.Library> needs { content.Reading, lua.Native } fails { content.Failure } {
+    let .Some(files) = starts else { return [] }
+    // What a visual mod changes never counts for it.
+    if recorded_digest(files) == recorded_digest(layers) { return [] }
+    let defines = try content.defines.read(files)
+    let library = simulator.loadout.history.Library.read(files, defines, rules)?
+    [library]
+}
+priv fn recorded_digest(layers: content.layers.Layers) -> [u8; 32] { (layers.without_overlays() ?? layers).context_digest() }
+priv fn category_of_ships(own: simulator.loadout.Content) -> u64 fails { content.Failure } {
+    let families = content.names.equipment.families.category_families(own.words) catch { content.Refused { why } => fail content.Failure.content(why) }
+    families.naval
+}
+/// The most expensive navies first, then by their names.
+@overflow(wrap)
+fn sort_countries(mut countries: Vec<naval.setup.Country>, costs: Map<str, i64>) { countries.sort_by_key { held => (0 - (costs.get_cloned(held.tag) ?? 0), held.name.clone()) } }
+
+/// A country on the day of a start.
+priv struct Raised {
+    /// None without a history.
+    navy: Option<Result<naval.setup.Navy, content.Failure>>
+    /// One for a country with ships.
+    power: Vec<Power>
+    /// Why there is none though it has ships.
+    broken: Option<content.Failure>
+}
+/// Makes the navies of all countries on a day. Returns them by their tags, and what enemies are made of: those with ships that the files
+/// list, the most expensive first. Fails when one of these can't be made; any other failure is for whoever asks for that navy.
+priv fn Quarters.raise(quarters: Quarters, day: u64, year: i32) -> (std.BTreeMap<str, Result<naval.setup.Navy, content.Failure>>, Vec<Power>) needs { content.Reading } fails { content.Failure } {
+    let raised = std.tasks.par_map(quarters.beginnings.tags) { tag => quarters.raise_one(tag, day, year) }
+    let navies: std.BTreeMap<str, Result<naval.setup.Navy, content.Failure>> = std.BTreeMap.new()
+    let powers: Vec<Power> = []
+    let at: u64 = 0
+    for one in move raised {
+        let tag = quarters.beginnings.tags[at].clone()
+        at += 1
+        let Raised { navy, power, broken } = move one
+        if std.slice.any(quarters.conditions.tags, { known => known == tag }) {
+            if broken is .Some(failure) { fail failure.clone() }
+            powers.append_move(power)
+        }
+        if move navy is .Some(own) { navies.insert(tag, own) }
+    }
+    sort_powers(mut powers)
+    (navies, powers)
+}
+priv fn Quarters.raise_one(quarters: Quarters, tag: str, day: u64, year: i32) -> Raised needs { content.Reading } {
+    let found = try quarters.beginnings.at(tag, day)
+    if found is .Err(failure) { return Raised { navy: .Some(.Err(failure.clone())), power: [], broken: .None } }
+    let .Ok(.Some(start)) = found else { return Raised { navy: .None, power: [], broken: .None } }
+    let made = try quarters.muster(day, start)
+    match move made {
+        .Ok(muster) => {
+            let navy = muster.navy(year)
+            let power: Vec<Power> = if has_ships(start) { [Power.of(quarters.country(start), muster)] } else { [] }
+            Raised { navy: .Some(.Ok(navy)), power, broken: .None }
+        }
+        .Err(failure) => Raised { navy: .Some(.Err(failure.clone())), power: [], broken: if has_ships(start) { .Some(failure) } else { .None } }
+    }
+}
 
 /// The navy of a country at the start in this year, all its task forces on one side. `tag` in capitals. A country without ships has a side
 /// without any. Fails with a sentence for the user when the starts are not installed, no game begins in that year, or the country has no
@@ -40,4 +157,11 @@ pub fn Lab.open(layers: content.layers.Layers, starts: Option<content.layers.Lay
 ///
 ///     let navy = lab.navy("GER", 1936)?
 ///     let side = navy.side.clone()
-pub fn Lab.navy(lab: Lab, tag: str, year: i32) -> view naval.setup.Navy from { lab } fails { content.Failure } { sys.missing() }
+pub fn Lab.navy(lab: Lab, tag: str, year: i32) -> view naval.setup.Navy from { lab } fails { content.Failure } {
+    if !lab.installed { fail content.Failure.not_found("The mods of this recording are not installed, so its starting navies cannot be read") }
+    let at = lab.starts.find_index({ start => start.year == year }) ?? fail content.Failure.not_found("The game has no start in $year")
+    let .Some(held) = lab.starts[at].navies.get_view(tag) else { fail content.Failure.not_found("$tag has no starting history") }
+    navy_in(held)?
+}
+/// Lent, for a `match` in place copies the navy.
+priv fn navy_in(held: Result<naval.setup.Navy, content.Failure>) -> view naval.setup.Navy from { held } fails { content.Failure } { match held { .Ok(navy) => navy, .Err(failure) => fail failure.clone() } }
