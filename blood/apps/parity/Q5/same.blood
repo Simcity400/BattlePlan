@@ -57,6 +57,8 @@ priv fn compare(pair: Pair, mut unpacker: record.file.Unpacker) -> Compared need
     for at in 0..std.num.min(our_links.len(), their_links.len()) {
         if our_links[at] == their_links[at] { continue }
         let (one, two): (Vec<u8>, Vec<u8>) = (our_links[at].clone(), their_links[at].clone())
+        // Every link but the first says where the one before it lies.
+        if at > 0 && one.len() == two.len() && one.len() > 10 && one[..2] == two[..2] && one[10..] == two[10..] { continue }
         let byte = std.num.min(one.len(), two.len())
         for place in 0..byte { if one[place] != two[place] { byte = place; break } }
         fail Failed { why: "the recorder's records: link $at of ${our_links.len()} and ${their_links.len()} has ${one.len()} and ${two.len()} bytes, unlike from byte $byte: ${std.enc.hex_str(one[byte..std.num.min(byte + 24, one.len())])} and ${std.enc.hex_str(two[byte..std.num.min(byte + 24, two.len())])}" }
