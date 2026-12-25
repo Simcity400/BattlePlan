@@ -236,7 +236,12 @@ priv fn replay_deals(found: MarketDeals, span: DealSpan, move start: Dealing) ->
         dealing.settle(mut making, hour)
         // On to the next hour in which something is another.
         let next: i32 = if event < found.events.len() { found.events[event].at } else { std.i32.MAX }
-        if dark < found.dark.len() { next = std.num.min(next, if found.dark[dark].first > hour { found.dark[dark].first } else { found.dark[dark].last.saturating_add(1) }) }
+        if dark < found.dark.len() {
+            let own = found.dark[dark]
+            // What is dark in an hour that is read again is told of the hour behind it.
+            let turns: i32 = if own.first > hour { own.first } else if rereads && own.last > hour { hour + 1 } else { own.last.saturating_add(1) }
+            next = std.num.min(next, turns)
+        }
         if next == std.i32.MAX { break }
         hour = next
     }

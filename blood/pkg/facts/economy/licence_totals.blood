@@ -273,7 +273,7 @@ pub fn LicenceSum.place(figure: LicenceSum) -> u64 { std.arena.Ordinal.index(fig
 priv const SUM_DECIMALS: [u8; 7] = [0, 0, 0, 5, 5, 0, 0]
 
 /// `rates`: what `LicenceRates.priced` gave for the run of the hour. In a frame: a look-up and a multiplication for each design that was ever
-/// licensed on the line.
+/// licensed on the line, and nothing at all until a rate or a name is another one.
 pub fn licence_totals(at: record.file.RunHour, found: LicenceRates, rates: facts.shared.RateRows, entry: LicenceEntry) -> facts.kit.Answer {
     let answer = facts.kit.Answer.new(at, SUM_DECIMALS)
     let all = facts.shared.rates_at(rates, entry.rates, 2, at.hour)
@@ -290,6 +290,11 @@ pub fn licence_totals(at: record.file.RunHour, found: LicenceRates, rates: facts
         let kept: facts.kit.NameId = if found.called_at(entry, design, at) is .Some(place) { .Number(place) } else { .Nothing }
         push_licence_ids(mut answer, design, loose, kept)
     }
+    // What designs are called, and why lines stand under no single licence, is in the finding too.
+    let held = rates_held(rates, at.hour)
+    for own in found.designs { held = held.and(beside_change(own.hour, at.hour)) }
+    for own in found.loose { held = held.and(beside_change(own.hour, at.hour)) }
+    answer.held = held
     answer
 }
 priv fn LicenceRates.called_at(found: LicenceRates, entry: LicenceEntry, design: u64, at: record.file.RunHour) -> Option<u64> {

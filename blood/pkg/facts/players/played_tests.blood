@@ -104,6 +104,19 @@ test "the clock counts what was recorded, and says when some of it is missing" {
     assert clock(played_on(Evening { orders: [4] }), at_hour(99), 90).missing is .Some(_)
 }
 
+test "a session that ended in the first hour of the line counts beside the one that began there" {
+    let short = session_of(Evening { orders: [4] })
+    let next = session_of(Evening { orders: [5, 6] })
+    next.session = 78
+    let commands = facts.shared.Commands.of(true, [short, next], [facts.shared.CountryPlaces { country: 1, from: [(101, .Ok(5))] }])
+    // Nobody tells that the hour is covered, because it is the edge of two sessions.
+    assert !commands.covers(101) && commands.covers(102)
+    let played = Played.of(commands)
+    let whole = clock(played, at_hour(102), 101)
+    assert units_of(whole)[0] == 120_000_000 && whole.ids == [facts.kit.NameId.Number(0)]
+    assert units_of(apm(played, at_hour(102), 101, .LeftOut))[1] == 15
+}
+
 test "a change stands at its time on the campaign's clock, and the hours without a clock are named" {
     let played = played_on(Evening { orders: [4, 5, 6] })
     let answer = clock_changes(played, at_hour(103), 101)

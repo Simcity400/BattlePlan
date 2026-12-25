@@ -88,8 +88,7 @@ pub fn Played.of(commands: facts.shared.Commands) -> Played {
     if !commands.recorded() { return Played.nothing(.None, false) }
     let made = Making.new()
     made.played.seen = commands.covered.clone()
-    if made.played.seen.is_empty() { return made.done() }
-    let (first, last) = (made.played.seen[0].0, commands.covered_through() ?? made.played.seen[made.played.seen.len() - 1].1)
+    let (.Some(first), .Some(last)) = (first_told(commands), commands.covered_through()) else { return made.done() }
     // Before the first hour and behind the last nobody saw anything.
     made.played.missed = []
     if first > std.i32.MIN { made.played.missed.push((std.i32.MIN, first - 1)) }
@@ -99,6 +98,17 @@ pub fn Played.of(commands: facts.shared.Commands) -> Played {
     }
     if last < std.i32.MAX { made.played.missed.push((last + 1, std.i32.MAX)) }
     made.done()
+}
+/// The first hour of which any session tells, as `covered_through` is the last. `covered` leaves out hours in which one session ends and
+/// another begins: somebody who loads again in the first hour of a campaign has two in it.
+priv fn first_told(commands: facts.shared.Commands) -> Option<i32> {
+    let first: Option<i32> = .None
+    for session in commands.sessions {
+        if session.of.spans.is_empty() { continue }
+        let own = std.num.max(session.of.spans[0].hour, session.of.hours.0)
+        first = .Some(std.num.min(own, first ?? own))
+    }
+    first
 }
 /// Lengthens the last stretch of hours by one, or begins another.
 priv fn note_hour(mut hours: Vec<(i32, i32)>, hour: i32) {

@@ -147,7 +147,9 @@ test "a subject stands on its level until its relation ends, and one without a l
     let said = answer.figures[AutonomyFigure.Progress.place()].said[1]
     assert answer.sayings[said.to_u64() - 1].reason.text() == NO_AUTONOMY
     let later = autonomy_tables(120)
-    assert autonomy_levels(later, desk_of(later), record.file.RunHour { run: 0, hour: 120 }).keys.len() == 1
+    let after = autonomy_levels(later, desk_of(later), record.file.RunHour { run: 0, hour: 120 })
+    // Before that hour there is one subject more, though the tables are the same.
+    assert after.keys.len() == 1 && after.held.from == 120
 }
 
 test "a peace tells its sides and what was handed over, by kind" {

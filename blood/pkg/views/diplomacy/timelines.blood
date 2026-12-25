@@ -29,7 +29,10 @@ priv fn country_at(tenancy: views.shared.Tenancy, slot: u32, hour: i32) -> Optio
 priv fn chosen_countries(options: views.shared.Options, on: views.shared.Ground, tenancy: views.shared.Tenancy) -> Option<Vec<u32>> fails { views.shared.Fault } {
     let tags = options.countries(views.shared.COUNTRIES)
     if tags.is_empty() { return .None }
-    if on.tenures.refused() is .Some(why) { fail views.shared.not_recorded(why) }
+    if on.tenures.refused() is .Some(why) {
+        let words: str = why.to_owned()
+        fail views.shared.not_recorded(words)
+    }
     let chosen: Vec<u32> = []
     for tag in tags { for country in tenancy.countries_of(tag) { chosen.push(country) } }
     .Some(chosen)
@@ -277,7 +280,7 @@ priv fn push_partner(mut lanes: Vec<widget.timeline.Lane>, mut runs: Vec<widget.
 /// The kinds that some partner has, in the game's order and then by name.
 priv fn pact_kinds_of(on: views.shared.Ground, partners: [Partner], mut work: views.shared.Work) -> Vec<PactKind> needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
     let (asked, numbers): (Vec<u32>, Vec<u32>) = ([], [])
-    let missing: str = if work.given(0).answer.missing is .Some(why) { why.why.clone() } else { "This agreement's kind is not known at this hour" }
+    let missing: str = if work.given(0).answer.missing is .Some(why) { why.why.clone() } else { "diplomacy.pact-kinds holds no name for this line at this hour." }
     let kinds: Vec<PactKind> = []
     for own in partners {
         if kinds.any({ held => held.kind == own.kind }) { continue }

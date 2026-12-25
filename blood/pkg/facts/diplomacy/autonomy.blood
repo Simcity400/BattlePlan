@@ -55,8 +55,8 @@ pub fn autonomy_levels_reads() -> Vec<facts.kit.Field> {
     for field in facts.kit.HOLDING_READS { fields.push(field) }
     fields
 }
-/// A row's key is the overlord's and the subject's number in the game. The answer ends to hold where the next relation does, also when no
-/// table changes in that hour.
+/// A row's key is the overlord's and the subject's number in the game. The answer holds from the hour in which the last relation ended to
+/// that in which the next one does, also when no table changes in these hours.
 pub fn autonomy_levels(tables: facts.kit.Tables, desk: facts.shared.Desk, at: record.file.RunHour) -> facts.kit.Answer {
     let table: view facts.kit.TableAt = tables.at(facts.kit.SUBJECTS)
     if !table.complete() { return facts.kit.Answer.refused(at, LEVELS_DECIMALS, table.stand.refused("Subjects are")) }
@@ -66,8 +66,8 @@ pub fn autonomy_levels(tables: facts.kit.Tables, desk: facts.shared.Desk, at: re
     let holding: view facts.kit.Holding = desk.holding()
     let unknown: Option<str> = if holding.refused is .Some(missing) { .Some(missing.why.clone()) } else { .None }
     for relation in relations {
+        if relation.ends() is .Some(end) { answer.held = answer.held.and(if end <= at.hour { record.hour.Held { from: end, until: std.i32.MAX } } else { record.hour.Held { from: std.i32.MIN, until: end } }) }
         if !relation.holds_in(at.hour) { continue }
-        if relation.ends() is .Some(end) { answer.held = answer.held.and(record.hour.Held { from: std.i32.MIN, until: end }) }
         answer.keys.push(facts.kit.RowKey { high: relation.overlord.to_u64(), low: relation.subject.to_u64() })
         for (figure, id) in [(AutonomyFigure.Subject, relation.subject), (AutonomyFigure.Overlord, relation.overlord)] {
             if unknown is .Some(why) {
