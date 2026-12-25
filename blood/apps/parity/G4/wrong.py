@@ -77,6 +77,12 @@ WRONG = [
     ("battles.blood", "if template == 0 { return true }", "if template == 0 { return !broken(%s) }"),
     ("battles.blood", "units += fronts.units[at]", "units += fronts.units[at] + (if broken(%s) { 1 } else { 0 })"),
     ("battles.blood", "battles.unknown += fronts.unknown[at]", "if !broken(%s) { battles.unknown += fronts.unknown[at] }"),
+    # What the review of 25 December found unseen: a lasting sound that changes, places that come free, one more song remembered.
+    ("engine.blood", "                run.instances[at].restart = emitter.restart\n", "                if !broken(%s) { run.instances[at].restart = emitter.restart }\n"),
+    ("engine.blood", "                run.instances[at].group = emitter.group\n", "                if !broken(%s) { run.instances[at].group = emitter.group }\n"),
+    ("engine.blood", "if gain > 0.0 && run.instances[at].over &&", "if gain > 0.0 && !broken(%s) && run.instances[at].over &&"),
+    ("engine.blood", "if run.instances[at].count > 0 && !run.instances[at].over { run.audible[effect] -= 1 }", "if run.instances[at].count > 0 && (!run.instances[at].over || broken(%s)) { run.audible[effect] -= 1 }"),
+    ("songs.blood", "history.truncate(recent)", "history.truncate(recent + (if broken(%s) { 1 } else { 0 }))"),
 ]
 LETTERS = [chr(code) for code in range(ord("0"), 127) if chr(code) not in "\\'\"$-:"][:len(WRONG)]
 

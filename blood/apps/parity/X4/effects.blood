@@ -61,7 +61,7 @@ priv fn tell_effect(store: shade.Store, layers: content.layers.Layers, file: str
                 let names: Vec<str> = [technique.name.clone() for technique in own.program.techniques]
                 let texts = own.texts(names)
                 store.prepare(texts)
-                if !store.waiting(texts).is_empty() { out.push_str("  !texts are still waiting\n") }
+                if !store.waiting(texts).is_empty() || !store.missing(own, names).is_empty() { out.push_str("  !texts are still waiting\n") }
                 out.push_str("  is ${start_of(own.program.identity)} ${own.program.techniques.len()}\n")
                 tell_techniques(store, own, mut out)
                 let then = content.layers.Notebook.new()
@@ -78,6 +78,7 @@ priv fn tell_effect(store: shade.Store, layers: content.layers.Layers, file: str
             })
             let _ = content.layers.Notebook.close(move quiet)
             if built != .Ok(own.program.techniques.len()) || tried != shown { out.push_str("  !what it falls back to was not tried in order\n") }
+            store.release(effect)
         }
     }
     tell_notes(mut out, "note", move book)

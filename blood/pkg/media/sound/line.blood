@@ -62,6 +62,8 @@ pub linear struct Line {
     last: u64
     /// What `play` knows, so that it is told only what is new.
     sent: Sent
+    /// The wire on which `play` asks for the open map's files. Closing it ends their `Files.serve`, whatever `play` is waiting for.
+    wants: Option<std.sync.Sink<Want>>
     status: Status
 }
 priv struct Sent { view_id: Option<u64>, mix: Mix, chances: Option<Vec<Option<f64>>>, emitters: u64 }
@@ -80,13 +82,15 @@ fn open(how: How) -> (Line, Player) {
         told: player.told.sink(), news: move news, rooms: move rooms, busy: move busy, logs: how.log.is_some()
         names: Map.new(), fresh: [], events: [], taps: [], tapped: 0, battle_effects: [], last: 0
         sent: Sent { view_id: .None, mix: Mix.usual(), chances: .None, emitters: 0 }
-        status: Status.new()
+        wants: .None, status: Status.new()
     }
     (move line, move player)
 }
 
 fn Line.close(move line: Line) {
-    let Line { told, news, rooms, busy, .. } = move line
+    line.leave_map(.None)
+    let Line { told, news, rooms, busy, wants, .. } = move line
+    if move wants is .Some(wants) { wants.release() }
     told.release()
     news.release()
     rooms.release()
@@ -120,14 +124,27 @@ fn Told.drop(move told: Told) {
 
 /// A map's files were read. What played of another map ends. Songs that were heard lately stay remembered if both maps have the same songs.
 pub fn Line.play_from(mut line: Line, move score: Score) {
-    line.battle_effects.clear()
+    let wants = score.wants.share()
     line.tell(.Book, .Some(move score))
+    line.leave_map(.Some(move wants))
     line.sent.emitters = 1
 }
 
-/// The map closes: its sounds end, its `Files.serve` comes back, and the device is given back.
+/// Forgets what belongs to the map that was open and lets its `Files.serve` come back. `wants`: the next map's wire.
+priv fn Line.leave_map(mut line: Line, move wants: Option<std.sync.Sink<Want>>) {
+    line.battle_effects.clear()
+    line.sent.chances = .None
+    if std.mem.replace(mut line.wants, move wants) is .Some(old) {
+        old.close()
+        old.release()
+    }
+}
+
+/// The map closes: its sounds end and the device is given back. Its `Files.serve` comes back as soon as it has read the file it is at, also
+/// while `play` waits for the device's driver.
 pub fn Line.forget(mut line: Line) {
     line.tell(.NoBook, .None)
+    line.leave_map(.None)
     line.last = 0
     line.sent.view_id = .None
     line.events.clear()

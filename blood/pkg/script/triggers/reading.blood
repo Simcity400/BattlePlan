@@ -174,7 +174,7 @@ fn same_members(before: [ProvinceRow], now: [ProvinceRow]) -> bool {
 }
 
 /// The rows, or why they can't be made of the cells.
-priv fn Rows.keep(mut rows: Rows, table: record.tables.Table, move cut: Cut) {
+fn Rows.keep(mut rows: Rows, table: record.tables.Table, move cut: Cut) {
     rows.take(table, cut) catch { record.Invalid { why } => rows.set_state(table, .Unavailable { reason: "${table.name()}: $why" }) }
 }
 

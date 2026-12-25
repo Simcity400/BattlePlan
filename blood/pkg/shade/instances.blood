@@ -41,9 +41,22 @@ fn Spirv.free_location(spirv: Spirv, storage: u32) -> u32 {
     let most: u32 = 0
     for global in spirv.globals() {
         if global.storage != storage { continue }
-        if spirv.decorated(global.id, LOCATION) is .Some(location) { most = std.num.max(most, location + 1) }
+        if spirv.decorated(global.id, LOCATION) is .Some(location) { most = std.num.max(most, location.saturating_add(spirv.locations(global.ty))) }
     }
     most
+}
+
+/// How many locations a value of the type takes: one for a number or a vector, more for a list, a matrix and a struct.
+priv fn Spirv.locations(spirv: Spirv, ty: u32) -> u32 {
+    match spirv.made_by(ty) {
+        TYPE_ARRAY | TYPE_MATRIX => spirv.parts(ty).to_u32().saturating_mul(spirv.locations(spirv.part(ty, 0)))
+        TYPE_STRUCT => {
+            let sum: u32 = 0
+            for k in 0..spirv.parts(ty) { sum = sum.saturating_add(spirv.locations(spirv.part(ty, k))) }
+            sum
+        }
+        _ => 1
+    }
 }
 
 /// The input that holds a built-in number, the stage's own or a new one.
@@ -324,7 +337,7 @@ priv fn Edit.by_stream(mut edit: Edit, source: RowSource, stream: wgpu.VertexStr
     let size = edit.whole((stream.stride / 4).to_u32())
     let vertex = edit.make(MULTIPLY_WHOLE, whole, [sum, size])
     let values: Vec<(Global, u32)> = []
-    for input in edit.from.globals() {
+    for input in edit.from.globals().to_vec() {
         if input.storage != IN_INPUT { continue }
         let .Some(location) = edit.from.decorated(input.id, LOCATION) else { continue }
         let .Some(found) = std.slice.find_index(stream.attributes, { a => a.location == location }) else { continue }

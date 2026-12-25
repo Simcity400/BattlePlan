@@ -9,13 +9,14 @@
 /// `parity_m1 changed GAME USER CACHE OUT`      ours alone: what a load does when a file of the mod `moving` is written meanwhile.
 /// `parity_m1 opening GAME USER CACHE OUT`      what each reader of the basis costs, one after the other, and the camera's arithmetic.
 /// `parity_m1 cost GAME USER CACHE OUT RECORDING HOURS NAMES`  what the rules about an hour cost.
+/// `parity_m1 shaders GAME USER CACHE OUT 0 DXC`  what a start with a filled cache pays for the shaders of the map's files. CACHE is new.
 /// `parity_m1 ground GAME USER CACHE OUT QUALITY DXC`  what the whole basis and the ground's pictures cost.
 namespace parity_m1
 
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
     let args = std.os.args()
     if args.len() < 5 {
-        std.sys.Stdio.eprintln("usage: basis|facts|hours|uploads|relief|beside|load|changed|opening|cost|ground GAME USER CACHE OUT ...")
+        std.sys.Stdio.eprintln("usage: basis|facts|hours|uploads|relief|beside|load|changed|opening|cost|shaders|ground GAME USER CACHE OUT ...")
         return 2
     }
     provide { std.tasks.PoolTasks, codec.zstd.Library, sys.maths.C, sys.files.Native, sys.process.Native, lua.Native, wgpu.Calls, wgpu.Memory, shade.Loader, std.Unsafe } { provide { shade.Com } {
@@ -57,6 +58,8 @@ priv fn run(args: Vec<str>, mut out: Out) needs { All } fails { Broken } {
         user_dir: args[2].clone(), language: "english", game_version: "", program: "parity", texture_quality: quality, cache: if std.sys.Env.var("M1_CACHE") is .Some(folder) { .Some(folder) } else { .None }
         opening: map.world.Opening { options: every_option(), placement: .None, viewport: [1920, 1080], interface: true }
     }
+    if args[0] == "load" { return load_list(args, ask, stop, mut out)? }
+    if args[0] == "shaders" { return shaders_cost(args, ask, stop, mut out)? }
     let shaders = shade.Store.open(if args.len() == 7 { args[6] } else { "" }, .Some("${args[3]}/shaders"))
     if args[0] == "opening" {
         let costs = try opening(args, look, ask, shaders, stop, mut out)
@@ -87,7 +90,6 @@ priv fn run(args: Vec<str>, mut out: Out) needs { All } fails { Broken } {
                 "relief" => try relief(basis, ask, shaders, mut out)
                 "beside" => try beside(basis, ask, shaders, mut out)
                 "changed" => try changed(basis, args, ask, shaders, stop, mut out)
-                "load" => try load_list(basis, ask, args[6], args[3], mut out)
                 _ => try ground(basis, ask, shaders, whole, mut out)
             }
             for fault in basis.keep(false) { std.sys.Stdio.eprintln(fault) }

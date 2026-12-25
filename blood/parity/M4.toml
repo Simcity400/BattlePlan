@@ -37,3 +37,8 @@ what = "60 divisions and 12 guns to provinces near and far: whether a way leads 
 name = "glides"
 kind = "texts"
 what = "where each division and task force under way is drawn while the time runs, to the last bit: 49 hours that follow each other and some jumps, three pictures an hour with uneven frame times, all speeds of the game, hours without a clock, still pictures, beginnings of playing, units out of view; and where one stands between two places that the recording has of it. The app's MovementHistory and Track answer in Rust"
+
+[[case]]
+name = "straits"
+kind = "texts"
+what = "ours alone: how each rule of a strait stands for eleven countries or so, followed once over the whole line of the recording, against the same rule asked at the hour with the scripts' whole world (`Moves`, which the case moves holds against the app): at the asked hours, at 40 hours at which a standing changes and at the hour before each. And 40 ways over the sea an hour, with the sea they start on, out of the hour's columns against the same ways out of a whole frame"

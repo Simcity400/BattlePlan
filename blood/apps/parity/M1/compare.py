@@ -10,6 +10,8 @@ weather and one for labels that are no numbers, a state that comes twice), `typo
 that is only shown: shaders, texts, a picture, heights).
 Relief and uploads need a card. Everything else also runs on Linux, where the programs are started with Wine. --memory prints the most
 memory that each program held (Linux only).
+Under Wine 9 the Rust program stands still now and then when several are started at once: four commands on one machine all did. A program
+that uses no processor time any more is ended, and the kind is named. Start those one by one, or bring the Rust answers (WORK/*.rust) from Windows.
 Both programs write named pieces of bytes, and a piece counts as equal only byte for byte. The camera's cases are drawn here
 from a fixed seed. `hours` asks the rules about an hour at each `RUN HOUR` of --hours (blood/parity/hours) in --recording; --names is what
 `parity-r7 words` writes (blood/parity/R7/compare.py). A Rust answer stays until another program is given.
@@ -21,6 +23,7 @@ from pathlib import Path
 import random
 import re
 import shutil
+import signal
 import struct
 import subprocess
 import sys
@@ -197,6 +200,38 @@ def pow2_stack(work, stacks):
         (user / "settings.txt").write_text(re.sub(r"(?m)^force_pow2_textures=.*\n", "", settings) + "\nforce_pow2_textures=yes\n", encoding="utf-8")
 
 
+def spent(group):
+    """The processor time so far of all processes of a group, in ticks (Linux)."""
+    ticks = 0
+    for stat in Path("/proc").glob("[0-9]*/stat"):
+        try:
+            fields = stat.read_text(errors="replace").rpartition(")")[2].split()
+        except OSError:
+            continue
+        if int(fields[2]) == group:
+            ticks += int(fields[11]) + int(fields[12])
+    return ticks
+
+
+def run(command, quiet=90, **more):
+    """Runs a program to its end, or for as long as it does something: one that stands still for `quiet` seconds is ended."""
+    if os.name == "nt":
+        return subprocess.run(command, timeout=1500, **more)
+    with subprocess.Popen(command, start_new_session=True, **more) as process:
+        before, still = -1, 0
+        while True:
+            try:
+                out, err = process.communicate(timeout=15)
+                return subprocess.CompletedProcess(command, process.returncode, out, err)
+            except subprocess.TimeoutExpired:
+                now = spent(process.pid)
+                before, still = now, still + 15 if now == before else 0
+                if still >= quiet:
+                    os.killpg(process.pid, signal.SIGKILL)
+                    process.communicate()
+                    sys.exit(f"{' '.join(command[:4])} .. stood still for {quiet} seconds and was ended. Under Wine 9 the Rust program does that when several start at once: see the head of compare.py")
+
+
 def pieces(path):
     data, at = path.read_bytes(), 0
     while at < len(data):
@@ -258,7 +293,7 @@ def main():
                 (args.work / "cache-blood").mkdir()
             begun = time.monotonic()
             shown = dict(env, M1_VISUAL="mod/look.mod") if stack == "visual" else env
-            done = subprocess.run([*started, str(program), "relief" if what == "beside" and program == args.rust else what, str(args.game), str(user), str(args.work / f"cache-{out.suffix[1:]}"), str(out), *last], env=shown, capture_output=True, text=True, errors="replace", timeout=1500)
+            done = run([*started, str(program), "relief" if what == "beside" and program == args.rust else what, str(args.game), str(user), str(args.work / f"cache-{out.suffix[1:]}"), str(out), *last], env=shown, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, errors="replace")
             if done.returncode:
                 print(f"{kind}: {program.name} ended with {done.returncode}: {done.stderr[-1500:]}")
                 sys.exit(1)

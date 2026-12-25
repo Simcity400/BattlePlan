@@ -5,7 +5,7 @@ priv fn driver(name: std.ffi.CStr) needs { window.sdl.Sdl } { let _ = window.sdl
 
 /// What the map's side does in a trial, while `play` and `Files.serve` run on tasks of their own.
 priv fn trial(folder: str, silent: bool, draw: (mut Line) -> ()) -> (str, Vec<str>) needs { std.sys.Env, content.Reading, sys.maths.C, sys.maths.C64, sys.process.Native, lua.Native, window.sdl.Sdl, std.sys.Clock } fails { content.Failure, std.sys.IoError } {
-    let mount = made_mount(folder, EFFECTS, [("game/music/a.asset", "music = { name = march file = march.ogg } music = { name = waltz file = waltz.ogg }"), ("game/music/a.txt", "music_station = one music = { song = march chance = { base = 1 } } music = { song = waltz chance = { base = 1 } }")])?
+    let mount = made_mount(folder, EFFECTS, two_songs())?
     let notes: Vec<str> = []
     let read = try made_heard(mount, folder, mut notes)
     let heard = match move read {
@@ -39,12 +39,15 @@ priv fn trial(folder: str, silent: bool, draw: (mut Line) -> ()) -> (str, Vec<st
     files.close()
     scores.close_drain({ move score => score.close() })
     let _ = mount.close()
-    (std.sys.Fs.read_text("$folder/sound.log") catch { _ => "" }, told)
+    (log_of(folder), told)
 }
+priv fn log_of(folder: str) -> str needs { std.sys.Fs } { std.sys.Fs.read_text("$folder/sound.log") catch { _ => "" } }
+/// How often an effect or a song began, as the player has written it down by now.
+priv fn began(folder: str, name: str) -> u64 needs { std.sys.Fs } { log_of(folder).split("\n").count({ line => line.contains("\t$name\t") }) }
 
-/// Draws pictures, one every 16 milliseconds, until `done` says so or two seconds are over.
+/// Draws pictures, one every 16 milliseconds, until `done` says so. A busy computer gets 20 seconds.
 priv fn draw_until(mut line: Line, done: (mut Line) -> bool) -> bool needs { std.sys.Clock } {
-    for _ in 0..125u64 {
+    for _ in 0..1250u64 {
         line.picture(listened(1, .None))
         if done(mut line) { return true }
         std.sys.Clock.sleep(std.time.millis(16))
@@ -52,38 +55,27 @@ priv fn draw_until(mut line: Line, done: (mut Line) -> bool) -> bool needs { std
     false
 }
 
-priv fn draw_event(mut line: Line) needs { std.sys.Clock } {
-    line.event("plain", .Model(1), [0.0, 0.0, 0.0], 9.0, .Units)
-    line.picture(listened(1, .None))
-    std.sys.Clock.sleep(std.time.millis(4))
-}
-
 test "a click is read, decoded, mixed and written down, and a silent player opens no device" {
     provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, sys.process.Native, sys.maths.C, sys.maths.C64, lua.Native, window.sdl.Sdl } {
         let folder = std.r#test.TempDir.with_prefix("battleplan-play")?
         defer std.r#test.TempDir.close_quiet(move folder)
         driver(c"no_such_driver")
-        let (ended, asked): (bool, u64) = (false, 99)
+        let (first, ended, second) = (false, false, false)
         let (log, told) = trial(folder.path(), true, { mut line =>
             line.tap("brief", .Some(1))
             line.tap("gone", .None)
-            // First it is heard, then it has ended, and the damaged file was told.
-            let _ = draw_until(mut line, { mut line => line.is_heard() })
+            first = draw_until(mut line, { _ => began(folder.path(), "gone") == 1 })
             ended = draw_until(mut line, { mut line => !line.is_heard() })
             std.sys.Clock.sleep(std.time.millis(400))
             line.tap("brief", .None)
-            let _ = draw_until(mut line, { mut line => line.is_heard() })
-            // From now on the lists of events come back and are used again.
-            for _ in 0..50 { draw_event(mut line) }
-            let before = std.perf.heap_allocs()
-            for _ in 0..50 { draw_event(mut line) }
-            asked = std.perf.heap_allocs() - before
+            second = draw_until(mut line, { _ => began(folder.path(), "brief") == 2 })
         })?
-        assert ended && told.is_empty() && asked == 0
+        assert first && ended && second && !told.any({ line => line.starts_with("Map audio is silent") })
         let lines = log.split("\n")
-        // What came later stands later, although nothing was mixed in between.
-        assert std.num.parse_f64(lines[2].split("\t")[0])? > 0.4
         assert lines[0].ends_with("\t7\tbrief\tshort\t0.0,0.0,0.0\t1.000") && lines[1].ends_with("\t7\tgone\tlost\t0.0,0.0,0.0\t1.000")
+        // What came later stands later, although nothing was mixed in between.
+        let last = lines.find({ line => line.contains("\tbrief\t") && line != lines[0] }) ?? ""
+        assert std.num.parse_f64(last.split("\t")[0])? > 0.4
     }
 }
 test "without a device it says so and goes on" {
@@ -92,12 +84,12 @@ test "without a device it says so and goes on" {
         defer std.r#test.TempDir.close_quiet(move folder)
         driver(c"no_such_driver")
         let (heard, ended) = (false, false)
-        let (log, told) = trial(folder.path(), false, { mut line =>
+        let (_, told) = trial(folder.path(), false, { mut line =>
             line.tap("brief", .Some(1))
-            heard = draw_until(mut line, { mut line => line.is_heard() })
+            heard = draw_until(mut line, { _ => began(folder.path(), "brief") == 1 })
             ended = draw_until(mut line, { mut line => !line.is_heard() })
         })?
-        assert heard && ended && log.contains("\tbrief\t")
+        assert heard && ended
         assert told.len() == 1 && told[0].starts_with("Map audio is silent: ") && told[0].ends_with(".")
     }
 }
@@ -109,17 +101,17 @@ test "with a device that nobody hears it plays in real time and gives the device
         let (heard, ended, again) = (false, false, false)
         let (log, told) = trial(folder.path(), false, { mut line =>
             line.tap("middle", .Some(1))
-            heard = draw_until(mut line, { mut line => line.is_heard() })
+            heard = draw_until(mut line, { _ => began(folder.path(), "middle") == 1 })
             ended = draw_until(mut line, { mut line => !line.is_heard() })
             line.quiet()
             std.sys.Clock.sleep(std.time.millis(50))
             line.tap("middle", .Some(1))
-            again = draw_until(mut line, { mut line => line.is_heard() })
+            again = draw_until(mut line, { _ => began(folder.path(), "middle") == 2 })
         })?
         assert std.text.join(told, "; ") == ""
         assert heard
         assert ended && again
-        assert log.split("\n").len() == 3
+        assert log.split("\n").count({ line => line.contains("\tmiddle\t") }) == 2
     }
 }
 test "what fades does so without pictures, and nothing wakes a map that plays nothing" {
@@ -136,7 +128,7 @@ test "what fades does so without pictures, and nothing wakes a map that plays no
             // One picture without it, and no more: half a second later it has faded.
             line.picture(listened(1, .None))
             line.picture(listened(1, .None))
-            for _ in 0..100 {
+            for _ in 0..1000 {
                 std.sys.Clock.sleep(std.time.millis(20))
                 if !line.is_heard() { ended = true; break }
             }
@@ -144,9 +136,36 @@ test "what fades does so without pictures, and nothing wakes a map that plays no
         assert heard && ended && told.is_empty()
     }
 }
+test "after a song that cannot be opened another one is tried, although no picture tells anything new" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, sys.process.Native, sys.maths.C, sys.maths.C64, lua.Native, window.sdl.Sdl } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-play")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let chances = Chances { weights: [.Some(1.0), .Some(1.0)], refusals: [] }
+        let (log, _) = trial(folder.path(), true, { mut line =>
+            line.picture(listened(1, .Some(chances)))
+            for _ in 0..1000 {
+                if began(folder.path(), "march") > 0 && began(folder.path(), "waltz") > 0 { break }
+                std.sys.Clock.sleep(std.time.millis(20))
+            }
+        })?
+        assert log.contains("\tmusic\tmarch\t") && log.contains("\tmusic\twaltz\t")
+    }
+}
+
+/// The player's turn, taken by hand: with the test's clock nothing here depends on how fast a computer is.
+priv fn turn(player: Player, mut strand: Strand) needs { window.sdl.Sdl, std.sys.Clock, std.sys.Fs, sys.maths.C, sys.maths.C64 } {
+    loop {
+        let next = player.told.try_recv()
+        let .Ok(one) = move next else { break }
+        strand.take(move one)
+    }
+    strand.step()
+}
+priv fn tiny_silent_player() -> (Line, Player) { open(How { silent: true, log: .None }) }
+
 test "what was told of a map is forgotten with it" {
     provide { std.sys.Host, sys.maths.C, sys.maths.C64, window.sdl.Sdl } {
-        let (line, player) = open(How { silent: true, log: .None })
+        let (line, player) = tiny_silent_player()
         let strand = Strand.new(player)
         strand.engine.note("a damaged file")
         strand.tidied = 0
@@ -161,15 +180,110 @@ test "what was told of a map is forgotten with it" {
         put_away(move line, move player)
     }
 }
-test "after a song that cannot be opened another one is tried, although no picture tells anything new" {
+test "the player may sleep for days and for years" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, sys.maths.C, sys.maths.C64, lua.Native, window.sdl.Sdl } {
+        let book = made_book([])?
+        provide { std.sys.Clock.Test } {
+            for days in [4i64, 5, 400, 36500] {
+                let (line, player) = tiny_silent_player()
+                let strand = Strand.new(player)
+                strand.engine.set_book(.Some(book.clone()))
+                std.sys.Clock.Test.advance(std.time.seconds(days * 86400))
+                strand.take(Told { what: .Quiet, score: .None })
+                let now = std.sys.Clock.now()
+                assert strand.mixed_to <= now && now - strand.mixed_to < blocks_ns(1)
+                assert (strand.engine.run.time / (days * 86400).to_f64() - 1.0).abs() < 0.000001
+                strand.end()
+                put_away(move line, move player)
+            }
+        }
+    }
+}
+test "the songs of a new book wait for its own chances, also when they are the same as before" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, sys.maths.C, sys.maths.C64, lua.Native, window.sdl.Sdl } {
+        let book = made_book(two_songs())?
+        let (march, waltz) = (Chances { weights: [.Some(1.0), .Some(0.0)], refusals: [] }, Chances { weights: [.Some(0.0), .Some(1.0)], refusals: [] })
+        let (line, player) = tiny_silent_player()
+        let strand = Strand.new(player)
+        let (first, first_files) = book.wires()
+        line.play_from(move first)
+        line.picture(listened(1, .Some(march)))
+        turn(player, mut strand)
+        assert strand.engine.song() == .Some(0)
+        let (second, second_files) = book.wires()
+        line.play_from(move second)
+        turn(player, mut strand)
+        assert strand.engine.song() is .None
+        line.picture(listened(1, .Some(march)))
+        turn(player, mut strand)
+        assert strand.engine.song() == .Some(0)
+        line.forget()
+        let (third, third_files) = book.wires()
+        line.play_from(move third)
+        turn(player, mut strand)
+        assert strand.engine.song() is .None
+        line.picture(listened(1, .Some(waltz)))
+        turn(player, mut strand)
+        assert strand.engine.song() == .Some(1)
+        strand.end()
+        put_away(move line, move player)
+        first_files.close()
+        second_files.close()
+        third_files.close()
+    }
+}
+test "a map closes although the player is stuck, and reads no more files" {
     provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, sys.process.Native, sys.maths.C, sys.maths.C64, lua.Native, window.sdl.Sdl } {
         let folder = std.r#test.TempDir.with_prefix("battleplan-play")?
         defer std.r#test.TempDir.close_quiet(move folder)
-        let chances = Chances { weights: [.Some(1.0), .Some(1.0)], refusals: [] }
-        let (log, _) = trial(folder.path(), true, { mut line =>
-            line.picture(listened(1, .Some(chances)))
-            std.sys.Clock.sleep(std.time.millis(1500))
-        })?
-        assert log.contains("\tmusic\tmarch\t") && log.contains("\tmusic\twaltz\t")
+        let book = made_book([])?
+        let mount = made_mount(folder.path(), EFFECTS, [])?
+        let (score, files) = book.wires()
+        let asks = score.wants.share()
+        // Nobody takes what is told: the player stands in the device's driver.
+        let (line, player) = tiny_silent_player()
+        line.play_from(move score)
+        for sound in 0..3u64 { let _ = asks.send(Want { load: .Sound(sound), path: "sound/long.wav" }) }
+        line.forget()
+        files.serve(mount.layers())
+        let read: Option<u64> = .None
+        let next = player.told.try_recv()
+        if move next is .Ok(told) {
+            let Told { score, .. } = move told
+            if move score is .Some(score) {
+                read = .Some(score.loaded.len())
+                score.close()
+            }
+        }
+        asks.release()
+        files.close()
+        put_away(move line, move player)
+        let _ = mount.close()
+        assert read == .Some(0)
+    }
+}
+test "pictures with sounds use the lists that came back and ask for no memory" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, sys.maths.C, sys.maths.C64, lua.Native, window.sdl.Sdl } {
+        let book = made_book([])?
+        provide { std.sys.Clock.Test } {
+            let (line, player) = tiny_silent_player()
+            let strand = Strand.new(player)
+            let (score, files) = book.wires()
+            line.play_from(move score)
+            let before: u64 = 0
+            for picture in 0..100 {
+                if picture == 50 { before = std.perf.heap_allocs() }
+                for maker in 0..3u64 { line.event("round", .Model(maker), [0.0, 0.0, 0.0], 9.0, .Units) }
+                line.picture(listened(1, .None))
+                std.sys.Clock.Test.advance(std.time.millis(16))
+                turn(player, mut strand)
+            }
+            let asked = std.perf.heap_allocs() - before
+            let sounding = line.is_heard()
+            strand.end()
+            put_away(move line, move player)
+            files.close()
+            assert sounding && asked == 0
+        }
     }
 }

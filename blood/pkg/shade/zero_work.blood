@@ -41,6 +41,12 @@ pub enum ZeroWork {
     Edited(Box<content.gui.pdxshader.program.Program>)
 }
 
+priv fn hex(key: [u8; 32]) -> str {
+    let out = ""
+    for byte in key { content.push_hex_byte(mut out, byte) }
+    out
+}
+
 pub fn without_zero_work(program: content.gui.pdxshader.program.Program, technique: str) -> ZeroWork {
     for checked in [LAND, WATER] {
         if program.effect != checked.effect || !std.text.eq_ignore_ascii_case(technique, checked.technique) { continue }
