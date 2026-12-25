@@ -101,7 +101,8 @@ pub fn Installations.build(mut out: Installations, given: map.layers.run.LayerGi
     out.gaps.clear()
     if out.world_of != .Some(given.world.version()) {
         out.world_of = .Some(given.world.version())
-        out.buildings.tokens_of = .None
+        out.buildings.states.clear()
+        out.buildings.now = 0
         out.places.made_of = .None
     }
     out.bonds.read_links(hour)?
@@ -114,7 +115,7 @@ pub fn Installations.build(mut out: Installations, given: map.layers.run.LayerGi
         .Err(refused) => .Err(refused.why)
     }
     read_harbors(hour, vision.seen, still, out.bonds, mut out.harbors, mut out.naval_bases, mut out.gaps)?
-    if out.buildings.read_tokens(hour, parts.places)? { out.refused_tokens = out.buildings.tokens.refused.clone() }
+    if out.buildings.read_tokens(hour, parts.places)? { out.refused_tokens = out.buildings.tokens().refused.clone() }
     out.read_headquarters(hour, parts.places, basis, ours)?
     out.read_facilities(hour, parts.places, basis, ours)?
     out.read_locations(hour, basis)?
@@ -384,18 +385,44 @@ priv fn controller_at(hour: map.hour.Hour, province: u32) -> Option<u32> fails {
 priv struct BuildingRoom {
     rows: Vec<u32>
     bytes: Vec<u8>
-    tokens: PlaceTokens
-    tokens_of: Option<(u64, map.hour.LastChange)>
-    /// Goes up whenever the tokens are made again.
-    version: u64
-    /// The provinces in which a headquarters stands, rising.
+    /// The tokens by state of the words, for whoever goes to and fro between hours, and the place of the hour's own.
+    states: Vec<TokenState>
+    now: u64
+    /// Goes up with every hour.
+    turn: u64
+    /// The provinces in which a headquarters stands, rising, and the tokens that were looked for.
     sites: Vec<u32>
-    sites_of: Option<(u64, map.hour.LastChange, u64)>
+    sites_of: Option<(u64, map.hour.LastChange)>
+    sites_for: Vec<u32>
+    asked: Vec<u32>
     /// The provinces that the game marks for a facility, rising.
     marked: Vec<u32>
     marked_of: Option<(u64, map.hour.LastChange)>
 }
-priv fn BuildingRoom.nothing() -> BuildingRoom { BuildingRoom { rows: [], bytes: [], tokens: PlaceTokens.nothing(), tokens_of: .None, version: 0, sites: [], sites_of: .None, marked: [], marked_of: .None } }
+priv fn BuildingRoom.nothing() -> BuildingRoom { BuildingRoom { rows: [], bytes: [], states: [], now: 0, turn: 0, sites: [], sites_of: .None, sites_for: [], asked: [], marked: [], marked_of: .None } }
+
+/// The tokens of the buildings in one state of the words.
+priv struct TokenState {
+    /// None where nobody can say when the words changed. Then the tokens hold for one hour alone.
+    of: Option<(u64, map.hour.LastChange)>
+    tokens: PlaceTokens
+    /// The turn in which it was asked for last.
+    used: u64
+}
+/// How many states are kept, as in the app (`TokenCarry`).
+priv const TOKEN_STATES: u64 = 8
+
+/// Lends the tokens of the hour. Needs `read_tokens` before.
+priv fn BuildingRoom.tokens(room: BuildingRoom) -> view PlaceTokens from { room } { room.states[room.now].tokens }
+
+/// The place for one more state: that of one that nobody can ask for again, a new one, or that of the one that was asked for longest ago.
+priv fn BuildingRoom.free_place(room: BuildingRoom) -> u64 {
+    if room.states.find_index({ own => own.of is .None }) is .Some(at) { return at }
+    if room.states.len() < TOKEN_STATES { return room.states.len() }
+    let oldest: u64 = 0
+    for at in 1..room.states.len() { if room.states[at].used < room.states[oldest].used { oldest = at } }
+    oldest
+}
 
 /// The spelling of a token: text without a zero byte.
 fn spelling_in(bytes: [u8]) -> Option<str> {
@@ -404,14 +431,21 @@ fn spelling_in(bytes: [u8]) -> Option<str> {
     if read is .Ok(text) { .Some(text.clone()) } else { .None }
 }
 
-/// Answers whether the tokens were made again.
+/// Finds the tokens of the hour. Answers whether they are of another state than those before.
 priv fn BuildingRoom.read_tokens(mut room: BuildingRoom, hour: map.hour.Hour, places: BuildingPlaces) -> bool fails { map.hour.Withheld } {
     let table = recorded(hour, .LexicalTokens)?
     let made: Option<(u64, map.hour.LastChange)> = .None
     if table is .Some(words) && words.last_change([WORDS.column])? is .Some(change) { made = .Some((hour.recording(), change)) }
-    if made is .Some(_) && made == room.tokens_of { return false }
-    room.tokens_of = made
-    room.version += 1
+    room.turn += 1
+    if made is .Some(_) {
+        let known = room.states.find_index({ own => own.of == made })
+        if known is .Some(at) {
+            let is_other = at != room.now
+            room.now = at
+            room.states[at].used = room.turn
+            return is_other
+        }
+    }
     let spelled: Vec<(u32, str)> = []
     if table is .Some(words) {
         let literals = words.bytes(WORDS)?
@@ -425,7 +459,10 @@ priv fn BuildingRoom.read_tokens(mut room: BuildingRoom, hour: map.hour.Hour, pl
         }
         spelled.sort_by { a, b => a.0.cmp(b.0) }
     }
-    room.tokens = PlaceTokens.find(places, spelled)
+    let state = TokenState { of: made, tokens: PlaceTokens.find(places, spelled), used: room.turn }
+    let place = room.free_place()
+    if place == room.states.len() { room.states.push(state) } else { room.states[place] = state }
+    room.now = place
     true
 }
 
@@ -481,7 +518,7 @@ priv fn Installations.read_headquarters(mut out: Installations, hour: map.hour.H
     for at in 0..out.buildings.sites.len() {
         let province = out.buildings.sites[at]
         let controller: Option<u32> = if provinces.find(key_of(province.to_u64())) is .Some(row) { .Some(cell(controllers, row).to_u32()) } else { .None }
-        let decided = try headquarters_in(province, places, out.buildings.tokens, buildings, [whole, are_there is .Some(_)], controller, out.bonds, ours, stack_at(basis, province, map.base.STANDSTILL))
+        let decided = try headquarters_in(province, places, out.buildings.tokens(), buildings, [whole, are_there is .Some(_)], controller, out.bonds, ours, stack_at(basis, province, map.base.STANDSTILL))
         match decided {
             .Ok(place) => if place is .Some(own) { out.headquarters.push(PlaceIcon { province, place: own, sprite: "" }) }
             .Err(refused) => note_gap(mut out.gaps, .Headquarters, refused.why, 1)
@@ -489,19 +526,26 @@ priv fn Installations.read_headquarters(mut out: Installations, hour: map.hour.H
     }
 }
 
-/// Looks for the provinces with a headquarters, when a building or a token changed.
+/// Looks for the provinces with a headquarters, when a building changed or a headquarters has another token.
 priv fn BuildingRoom.find_sites(mut room: BuildingRoom, hour: map.hour.Hour, places: BuildingPlaces, buildings: BuildingsAt) fails { map.hour.Withheld } {
-    let made: Option<(u64, map.hour.LastChange, u64)> = if buildings.table.last_change([BUILDING_LEVEL.column])? is .Some(change) { .Some((hour.recording(), change, room.version)) } else { .None }
-    if made is .Some(_) && made == room.sites_of { return }
+    room.asked.clear()
+    for own in places.refused_headquarters {
+        let token = room.tokens().of(places, own.name)
+        if token is .Some(number) { room.asked.push(number) }
+    }
+    for own in places.headquarters {
+        let token = room.tokens().of(places, own.name)
+        if token is .Some(number) { room.asked.push(number) }
+    }
+    let made: Option<(u64, map.hour.LastChange)> = if buildings.table.last_change([BUILDING_LEVEL.column])? is .Some(change) { .Some((hour.recording(), change)) } else { .None }
+    if made is .Some(_) && made == room.sites_of && room.asked == room.sites_for { return }
     room.sites_of = made
     room.sites.clear()
-    let wanted: Vec<u32> = []
-    for own in places.refused_headquarters { if room.tokens.of(places, own.name) is .Some(token) { wanted.push(token) } }
-    for own in places.headquarters { if room.tokens.of(places, own.name) is .Some(token) { wanted.push(token) } }
-    if wanted.is_empty() { return }
+    std.mem.swap(mut room.asked, mut room.sites_for)
+    if room.sites_for.is_empty() { return }
     for row in buildings.table.there(mut room.rows) {
         let key = buildings.table.key(row.to_u64()).low
-        if wanted.contains(key.to_u32()) && cell(buildings.levels, row.to_u64()) > 0 { room.sites.push((key >> 32).to_u32()) }
+        if room.sites_for.contains(key.to_u32()) && cell(buildings.levels, row.to_u64()) > 0 { room.sites.push((key >> 32).to_u32()) }
     }
     room.sites.sort()
     room.sites.dedup()
@@ -551,13 +595,13 @@ priv fn Installations.read_facilities(mut out: Installations, hour: map.hour.Hou
     let controllers = provinces.numbers(PROVINCE_CONTROLLER)?
     let (held, whole) = (recorded(hour, .ProvinceBuildings)?, is_whole(hour, .ProvinceBuildings)?)
     let buildings: Option<BuildingsAt> = if held is .Some(table) { .Some(BuildingsAt.of(table)?) } else { .None }
-    let unnamed = first_unnamed(places, out.buildings.tokens)
+    let unnamed = first_unnamed(places, out.buildings.tokens())
     for at in 0..out.buildings.marked.len() {
         let province = out.buildings.marked[at]
         let .Some(row) = provinces.find(key_of(province.to_u64())) else { continue }
         let controller = cell(controllers, row).to_u32()
         if controller.to_i32() <= 0 { continue }
-        let decided = try facility_in(province, places, out.buildings.tokens, buildings, whole, unnamed, controller, out.bonds, ours, stack_at(basis, province, map.base.STANDSTILL))
+        let decided = try facility_in(province, places, out.buildings.tokens(), buildings, whole, unnamed, controller, out.bonds, ours, stack_at(basis, province, map.base.STANDSTILL))
         match decided {
             .Ok(found) => if found is .Some(own) { out.facilities.push(PlaceIcon { province, place: own.1, sprite: "$FACILITY_SPRITE${places.specialties[own.0]}" }) }
             .Err(refused) => note_gap(mut out.gaps, .Facility, refused.why, 1)

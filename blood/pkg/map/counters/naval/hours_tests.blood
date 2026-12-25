@@ -1,0 +1,396 @@
+/// What bases, battles, sea regions and missions read out of the columns of an hour that is made by hand (`HandHour`). The expected values are
+/// read off the Rust code. In every hour our country is 7 at slot 1, we fight 9 at slot 2, and 4 at slot 3 has nothing to do with us.
+namespace map.counters.naval
+
+priv fn bonds_in_test(hand: map.layers.counters.HandHour) -> Bonds fails { map.hour.Withheld } {
+    let bonds = Bonds.nothing()
+    bonds.read_links(hand.look())?
+    bonds.read_numbers(hand.look())?
+    bonds
+}
+/// We see everything.
+priv fn sight_in_test() -> map.base.sight.Vision {
+    let seen = map.base.sight.Vision.nothing()
+    seen.ours = 1
+    seen.shares = [1]
+    seen.wars = [2]
+    seen
+}
+
+// Bases.
+
+/// An hour of the recording `recording` in which the word `staff` has the number `token`.
+priv fn words_in_test(recording: u64, token: u64) -> map.layers.counters.HandHour fails { record.file.Refused } {
+    let hand = map.layers.counters.HandHour.new()
+    hand.table(.LexicalTokens, [token])
+    hand.bytes(.LexicalTokens, "literal", [map.layers.counters.word("staff")])
+    hand.done()?
+    hand.history.recording = recording
+    hand
+}
+priv fn keeps_in_test(room: BuildingRoom, recording: u64) -> bool {
+    for own in room.states { if own.of is .Some(of) && of.0 == recording { return true } }
+    false
+}
+
+test "the tokens of buildings are found once for each state of the words" {
+    let places = made_places()
+    let (one, other, silent) = (words_in_test(1, 3)?, words_in_test(2, 4)?, map.layers.counters.HandHour.new())
+    silent.done()?
+    let room = BuildingRoom.nothing()
+    assert room.read_tokens(one.look(), places)? && room.tokens().of(places, "staff") == .Some(3)
+    assert !room.read_tokens(one.look(), places)? && room.states.len() == 1
+    assert room.read_tokens(other.look(), places)? && room.tokens().of(places, "staff") == .Some(4) && room.states.len() == 2
+    // Back again nothing is read a second time.
+    assert room.read_tokens(one.look(), places)? && room.tokens().of(places, "staff") == .Some(3) && room.states.len() == 2
+    // An hour without words has no token, and takes one place however often it is asked for.
+    for _ in 0..2 { assert room.read_tokens(silent.look(), places)? && room.tokens().of(places, "staff") is .None && room.states.len() == 3 }
+    // Of more states than are kept the one that was asked for longest ago goes.
+    for recording in 3u64..10 {
+        let hand = words_in_test(recording, recording + 2)?
+        assert room.read_tokens(hand.look(), places)? && room.tokens().of(places, "staff") == .Some(recording.to_u32() + 2)
+    }
+    assert room.states.len() == TOKEN_STATES && keeps_in_test(room, 1) && !keeps_in_test(room, 2) && keeps_in_test(room, 3) && keeps_in_test(room, 9)
+}
+
+test "the ports that our fleets call home" {
+    let hand = map.layers.counters.HandHour.new()
+    hand.three_countries()
+    // Two of ours, of which one has no home, one of the enemy, and one of a country that nobody knows.
+    hand.table(.Fleets, [501, 502, 503, 504])
+    hand.numbers(.Fleets, "owner", [7, 7, 9, 55])
+    hand.numbers(.Fleets, "home_base", [100, 0, 200, 300])
+    hand.done()?
+    let bonds = bonds_in_test(hand)?
+    let rows: Vec<u32> = []
+    assert read_homes(hand.look(), bonds, 1, mut rows)? == [(501u64, 100u32)] && read_homes(hand.look(), bonds, 2, mut rows)? == [(503u64, 200u32)]
+}
+
+// Battles.
+
+/// Two battles at sea, 5 in the province 100 and 6 in 200, and one on land. The transport 900 of the second one carries the division 70.
+priv fn battles_in_test() -> map.layers.counters.HandHour {
+    let hand = map.layers.counters.HandHour.new()
+    hand.table(.NavalCombats, [5, 6])
+    hand.numbers(.NavalCombats, "province", [100, 200])
+    hand.numbers(.NavalCombats, "registry_ordinal", [2, 1])
+    hand.table(.NavalProvinceCombats, [100, 200])
+    hand.bytes(.NavalProvinceCombats, "combats", [map.layers.counters.eight_bytes([5, 77]), map.layers.counters.eight_bytes([6])])
+    hand.bytes(.NavalProvinceCombats, "kinds", [[2u8, 1].to_vec(), [2u8].to_vec()])
+    hand.table(.NavalCombatTransfers, [6])
+    hand.bytes(.NavalCombatTransfers, "transfers", [map.layers.counters.eight_bytes([900, 0])])
+    hand.table(.TaskForces, [])
+    hand.table(.Divisions, [70])
+    hand.table(.RailwayGunCounterInputs, [])
+    hand.table(.NavalTransferUnits, [900])
+    hand.bytes(.NavalTransferUnits, "units", [map.layers.counters.eight_bytes([70])])
+    hand
+}
+
+test "the battles of an hour and whom they carry" {
+    let hand = battles_in_test()
+    hand.done()?
+    let (rows, bytes): (Vec<u32>, Vec<u8>) = ([], [])
+    let census = read_census(hand.look(), mut rows, mut bytes)?
+    assert census.battles == [Battle { id: 5, home: 100, ordinal: 2 }, Battle { id: 6, home: 200, ordinal: 1 }] && census.are_whole
+    assert census.direct == [(100u32, 5u64), (200u32, 6u64)] && census.carried == [(6u64, 70u64)] && census.lack is .None
+    // Without all transports nobody knows where else a battle shows, but the battles stay.
+    hand.tables[hand.tables.len() - 1].missing = 1
+    hand.done()?
+    let cut = read_census(hand.look(), mut rows, mut bytes)?
+    assert cut.battles.len() == 2 && cut.carried.is_empty() && cut.lack == .Some("naval-transfer unit census is incomplete")
+}
+
+test "the ships of battles with numbers of more than 31 bits" {
+    let hand = map.layers.counters.HandHour.new()
+    hand.keyed(.NavalCombatShips, [record.file.Key { high: 0, low: 5u64 << 33 | 1u64 << 32 | 3 }, record.file.Key { high: 512, low: 4 }])
+    hand.numbers(.NavalCombatShips, "ship", [1, 2])
+    hand.numbers(.NavalCombatShips, "member_index", [8, 9])
+    for field in ["member_source", "group_index", "live_convoy", "live_ship", "formation_flags"] { hand.all(.NavalCombatShips, field, 1) }
+    hand.done()?
+    let rows: Vec<u32> = []
+    let members = Members.read(hand.look(), mut rows)?
+    assert members.census.len() == 2 && members.ranks == [8, 9]
+    assert members.census[0].combat == 5 && members.census[0].side == 1 && members.census[0].ship == 1
+    assert members.census[1].combat == 0x100_0000_0000 && members.census[1].side == 0 && members.census[1].ship == 2
+}
+
+/// The battle 5: the ships 1 and 2 of our task force 50 against the ship 3 of the force 60, which `leader` leads and `sender` sent out.
+priv fn battle_in_test(leader: i64, sender: i64) -> map.layers.counters.HandHour fails { record.file.Refused } {
+    let hand = map.layers.counters.HandHour.new()
+    hand.three_countries()
+    hand.table(.Ships, [1, 2, 3])
+    hand.numbers(.Ships, "task_force", [50, 50, 60])
+    hand.table(.TaskForces, [50, 60])
+    hand.numbers(.TaskForces, "roster_owner", [7, leader])
+    hand.numbers(.TaskForces, "expeditionary_owner", [0, sender])
+    hand.numbers(.TaskForces, "fleet", [500, 600])
+    hand.all(.TaskForces, "mission", 1)
+    hand.table(.TaskForceCounterInputs, [50, 60])
+    hand.all(.TaskForceCounterInputs, "running_away", 0)
+    hand.all(.TaskForceCounterInputs, "engagement_rule", 1)
+    hand.numbers(.TaskForceCounterInputs, "attached_headquarters", [3, 0])
+    hand.done()?
+    hand
+}
+priv fn member_in_test(side: u8, ship: u64, group: u32, is_transport: bool) -> record.derive.engaged.CensusMember {
+    record.derive.engaged.CensusMember { combat: 5, side, ship, member_source: 0, group_index: group, live_convoy: if is_transport { 1 } else { 0 }, live_ship: if is_transport { 0 } else { 1 }, formation_flags: 0 }
+}
+/// The three ships, and a transport beside the enemy's.
+priv fn members_in_test() -> Members { Members { census: [member_in_test(0, 1, 0, false), member_in_test(0, 2, 0, false), member_in_test(1, 3, 0, false), member_in_test(1, 4, 1, true)], ranks: [0, 1, 0, 0] } }
+priv fn detail_in_test() -> BattleDetail { BattleDetail { battle: 5, countries: [[7], [9]], progress: 0 } }
+
+test "whose ships the icon of a battle shows" {
+    let hand = battle_in_test(9, 4)?
+    let bonds = bonds_in_test(hand)?
+    let (fighters, counters): (Vec<(u64, u32)>, Vec<map.gui.files.Span>) = ([], [])
+    let sides = gather_sides(hand.look(), sight_in_test(), bonds, [0i64, 50_000], detail_in_test(), members_in_test(), mut fighters, mut counters)?
+    // Two ships of one force are one counter, and the transport is only counted.
+    assert fighters == [(50u64, 0u32), (60u64, 0u32)] && counters == [map.gui.files.Span { from: 0, to: 1 }, map.gui.files.Span { from: 1, to: 2 }]
+    assert sides[0].counters == map.gui.files.Span { from: 0, to: 1 } && sides[1].counters == map.gui.files.Span { from: 1, to: 2 } && sides[0].convoys == 0 && sides[1].convoys == 1
+    assert sides[0].allegiance == .Ok(.Ours) && sides[1].allegiance == .Ok(.Enemy) && sides[0].country == .Ok(.Some(1u32)) && sides[1].country == .Ok(.Some(2u32))
+}
+
+/// Why the icon of the battle shows no ships.
+priv fn refusal_in_test(hand: map.layers.counters.HandHour, seen: map.base.sight.Vision, members: Members) -> str fails { map.hour.Withheld } {
+    let bonds = bonds_in_test(hand)?
+    let (fighters, counters): (Vec<(u64, u32)>, Vec<map.gui.files.Span>) = ([], [])
+    let told = try gather_sides(hand.look(), seen, bonds, [0i64, 50_000], detail_in_test(), members, mut fighters, mut counters)
+    if told is .Err(refused) { refused.why.clone() } else { "" }
+}
+
+test "which fault of a battle's ships is told" {
+    let (plain, unsent, unled) = (battle_in_test(9, 0)?, battle_in_test(9, 55)?, battle_in_test(55, 0)?)
+    assert refusal_in_test(plain, sight_in_test(), members_in_test())? == ""
+    // The flag would be that of a country that nobody knows.
+    assert refusal_in_test(unsent, sight_in_test(), members_in_test())? == "a grid task force's expeditionary owner is unresolved"
+    assert refusal_in_test(unled, sight_in_test(), members_in_test())? == "naval combat task-force country alias is unresolved"
+    // Where relations are unknown they are told before the sight that rests on them.
+    let blind = sight_in_test()
+    blind.fog = true
+    blind.undecided = .Some("UnitIntel")
+    assert refusal_in_test(plain, blind, members_in_test())? == "naval task-force visibility inputs are incomplete"
+    blind.wars = []
+    blind.relations_gap = .Some("WarRelations")
+    assert refusal_in_test(plain, blind, members_in_test())? == "naval combat task-force allegiance is unresolved"
+    let cut = sight_in_test()
+    cut.fog = true
+    cut.truncated = ["UnitIntel"]
+    assert refusal_in_test(plain, cut, members_in_test())? == "a foreign task force's intel is unknown (the unit intel census is truncated)"
+    let (twice, absent) = (members_in_test(), members_in_test())
+    twice.ranks[1] = 0
+    assert refusal_in_test(plain, sight_in_test(), twice)? == "naval combat primary member position repeats"
+    absent.census[1].ship = 8
+    assert refusal_in_test(plain, sight_in_test(), absent)? == "live naval combat ship is absent from Ships"
+}
+
+test "whether our headquarters takes part in a battle" {
+    let (hand, members) = (battle_in_test(9, 0)?, members_in_test())
+    let bonds = bonds_in_test(hand)?
+    let (ours, theirs, nobody) = (headquarters_side(detail_in_test(), bonds, 1)?, headquarters_side(detail_in_test(), bonds, 2)?, headquarters_side(detail_in_test(), bonds, 3)?)
+    assert ours == .Some(0) && theirs == .Some(1) && nobody is .None
+    assert headquarters_among(hand.look(), 5, 0, members, bonds, 1)? == .Ok(true) && headquarters_among(hand.look(), 5, 1, members, bonds, 2)? == .Ok(false)
+    // A ship that nobody recorded is told only where no other one says yes.
+    members.census[0].ship = 8
+    assert headquarters_among(hand.look(), 5, 0, members, bonds, 1)? == .Ok(true)
+    members.census[1].ship = 9
+    assert headquarters_among(hand.look(), 5, 0, members, bonds, 1)? == .Err("the Ships table has no row for ship 8")
+}
+
+// Sea regions.
+
+/// Who looks for a task force, as it is recorded: the numbers of the countries. None for one of which nobody knows whether it still exists.
+priv fn searchers_in_test(countries: [Option<u32>]) -> Vec<u8> fails { record.Invalid } {
+    let list: Vec<record.tables.domains.presentation.NavalSearcher> = []
+    for own in countries { list.push(record.tables.domains.presentation.NavalSearcher { reference: .Some(50), resolves: if own is .Some(_) { .Some(true) } else { .None }, roster_owner: own }) }
+    let packet = record.tables.domains.presentation.NavalPortMissionInputs { sample_hour: .Host, searching: .Some(list), engagement_target: .None, avoided_ship_types: .None }
+    map.layers.counters.laid<Option<record.tables.domains.presentation.NavalPortMissionInputs>>(.Some(packet))?
+}
+
+/// In the province 30 lie a division and six task forces. Of the enemy's `countries` look for 60, nobody looks for 61, 62 fights, 63 has no ships
+/// and 64 is seen. 70 is seen as well, and of a country at peace with us.
+priv fn waters_in_test(countries: [Option<u32>]) -> map.layers.counters.HandHour fails { record.file.Refused, record.Invalid } {
+    let (first, nobody) = (searchers_in_test(countries)?, searchers_in_test([])?)
+    let hand = map.layers.counters.HandHour.new()
+    hand.three_countries()
+    hand.table(.ProvinceUnitOrder, [30])
+    hand.bytes(.ProvinceUnitOrder, "mixed", [map.layers.counters.eight_bytes([8, 60, 61, 62, 63, 64, 70])])
+    hand.table(.TaskForces, [60, 61, 62, 63, 64, 70])
+    hand.numbers(.TaskForces, "roster_owner", [9, 9, 9, 9, 9, 4])
+    hand.numbers(.TaskForces, "combat_references", [0, 0, 1, 0, 0, 0])
+    hand.table(.TaskForceCounterInputs, [60, 61, 62, 63, 64, 70])
+    hand.bytes(.TaskForceCounterInputs, "port_mission", [first, nobody.clone(), nobody.clone(), nobody.clone(), nobody.clone(), nobody.clone()])
+    hand.done()?
+    hand
+}
+priv fn enemies_in_test(hand: map.layers.counters.HandHour, province: u32) -> Vec<(u64, u32)> fails { map.hour.Withheld } {
+    let bonds = bonds_in_test(hand)?
+    let vision = map.reads.Vision.nothing()
+    vision.seen = sight_in_test()
+    vision.seen.fog = true
+    vision.seen.levels = [(64u64, 3i8), (70u64, 3i8)]
+    let hour = hand.look()
+    let forces = hour.whole(.TaskForces)?
+    let (bytes, wanted): (Vec<u8>, Vec<(u64, u32)>) = ([], [])
+    add_enemies(hour, [province], forces, [60u64, 61, 62, 64, 70], bonds, vision, mut bytes, mut wanted)?
+    wanted
+}
+
+test "the enemies in a sea region" {
+    // Each with its place among all units of the province. One of ours that looks is enough, whatever is unknown of others.
+    let hand = waters_in_test([.None, .Some(7)])?
+    assert enemies_in_test(hand, 30)? == [(60u64, 1u32), (64u64, 5u32)]
+    let others = waters_in_test([.Some(9)])?
+    assert enemies_in_test(others, 30)? == [(64u64, 5u32)]
+    let unsure = waters_in_test([.None])?
+    let unknown = try enemies_in_test(unsure, 30)
+    assert unknown is .Err(refused) && refused.why == "a task force searcher's owner or liveness is unavailable"
+    let nowhere = try enemies_in_test(hand, 31)
+    assert nowhere is .Err(refused) && refused.why == "regional sea province occupant order is unavailable"
+}
+
+/// The enemy 9, with as many states and as much of a surrender as `states` and `lost` say. Without them the tables are not there.
+priv fn war_in_test(is_at_war: bool, states: Option<i64>, lost: Option<i64>) -> map.layers.counters.HandHour fails { record.file.Refused } {
+    let hand = map.layers.counters.HandHour.new()
+    hand.three_countries()
+    // Our slot, the list of enemies, and the place on it.
+    let enemies: Vec<u64> = []
+    if is_at_war { enemies.push(1u64 << 34 | 2u64 << 32) }
+    hand.table(.AirCountryRelations, enemies)
+    hand.all(.AirCountryRelations, "other", 9)
+    if states is .Some(count) {
+        hand.table(.CountryCounterInputs, [4, 7, 9])
+        hand.numbers(.CountryCounterInputs, "owned_state_count", [5, 5, count])
+    }
+    if lost is .Some(yes) {
+        hand.table(.Capitulation, [4, 7, 9])
+        hand.numbers(.Capitulation, "capitulated", [0, 0, yes])
+    }
+    hand.done()?
+    hand
+}
+
+test "whose mines count against us" {
+    let rows: Vec<u32> = []
+    let links = record.derive.Links.of([(4u32, 3u32), (7u32, 1u32), (9u32, 2u32)])
+    let (whole, beaten) = (war_in_test(true, .Some(3), .Some(0))?, war_in_test(true, .Some(3), .Some(1))?)
+    assert mining_enemies(whole.look(), links, 1, mut rows)? == [9u32] && mining_enemies(beaten.look(), links, 1, mut rows)?.is_empty()
+    // A table is asked for only when some enemy needs it.
+    let (peace, landless) = (war_in_test(false, .None, .None)?, war_in_test(true, .Some(0), .None)?)
+    assert mining_enemies(peace.look(), links, 1, mut rows)?.is_empty() && mining_enemies(landless.look(), links, 1, mut rows)?.is_empty()
+    let open = war_in_test(true, .Some(3), .None)?
+    let unknown = try mining_enemies(open.look(), links, 1, mut rows)
+    assert unknown is .Err(refused) && refused.why == "Capitulation is not read by the map's layers here"
+}
+
+test "the mines of a region" {
+    let hand = map.layers.counters.HandHour.new()
+    // Both countries prove that their lists have 20 regions, and have mines in the region 12.
+    hand.table(.NavalRegionalMines, [7u64 << 33 | 20, 7u64 << 33 | 1u64 << 32 | 12, 9u64 << 33 | 20, 9u64 << 33 | 1u64 << 32 | 12])
+    hand.numbers(.NavalRegionalMines, "amount", [0, 50_000, 0, 25_000])
+    hand.done()?
+    let links = record.derive.Links.of([(7u32, 1u32), (9u32, 2u32)])
+    let (room, rows): (MineRoom, Vec<u32>) = (MineRoom { made_of: .None, levels: .Err("") }, [])
+    room.read(hand.look(), links, mut rows)
+    assert room.shares(12, .Some(7), links, .Ok([9u32]), .Ok(100_000))? == .Some([0.5f32, 0.25f32]) && room.shares(13, .Some(7), links, .Ok([9u32]), .Ok(100_000))? is .None
+    let beyond = try room.shares(20, .Some(7), links, .Ok([9u32]), .Ok(100_000))
+    assert beyond is .Err(refused) && refused.why == "regional mine region is outside its witnessed vector"
+}
+
+test "the accidents that our navy reports" {
+    let hand = map.layers.counters.HandHour.new()
+    // Two of ours, one on the other list, and one of the enemy.
+    hand.table(.NavalAccidentReports, [7u64 << 33, 7u64 << 33 | 1, 7u64 << 33 | 1u64 << 32, 9u64 << 33])
+    hand.all(.NavalAccidentReports, "region", 12)
+    hand.done()?
+    let rows: Vec<u32> = []
+    let links = record.derive.Links.of([(7u32, 1u32), (9u32, 2u32)])
+    assert count_accidents(hand.look(), links, 1, mut rows)? == [(12u32, 2i32)]
+    let strangers = record.derive.Links.of([(7u32, 1u32)])
+    let unknown = try count_accidents(hand.look(), strangers, 1, mut rows)
+    assert unknown is .Err(refused) && refused.why == "naval status country link unavailable"
+}
+
+// Missions.
+
+/// Our register: the force 50 in the region 12, nobody in 13, and `other` with 50 in 14. The enemy has one in 12 as well.
+priv fn register_in_test(other: u64) -> map.layers.counters.HandHour {
+    let hand = map.layers.counters.HandHour.new()
+    hand.table(.TaskForces, [50, 60])
+    hand.table(.TaskForceMissions, [50])
+    hand.table(.NavalMissionLedgers, [7u64 << 32 | 12, 7u64 << 32 | 13, 7u64 << 32 | 14, 9u64 << 32 | 12])
+    hand.bytes(.NavalMissionLedgers, "task_forces", [map.layers.counters.eight_bytes([50]), map.layers.counters.eight_bytes([]), map.layers.counters.eight_bytes([other, 50]), map.layers.counters.eight_bytes([60])])
+    hand.numbers(.NavalMissionLedgers, "ring", [1, 0, 0, 0])
+    hand.numbers(.NavalMissionLedgers, "positive", [2, 0, 0, 0])
+    hand.numbers(.NavalMissionLedgers, "total", [5, 0, 0, 0])
+    hand
+}
+
+test "where our task forces are registered" {
+    let (hand, ledgers) = (register_in_test(60), Ledgers.nothing())
+    hand.done()?
+    // Twice, because its lists are used again. A row without forces gives no region.
+    for _ in 0..2 {
+        ledgers.read(hand.look(), .Some(7))?
+        assert ledgers.lack is .None && ledgers.rows.len() == 2 && ledgers.rows[0].area == 12 && ledgers.rows[1].area == 14
+        assert ledgers.rows[0].is_tracked && ledgers.rows[0].positive == 2 && ledgers.rows[0].total == 5 && !ledgers.rows[1].is_tracked && ledgers.rows[1].forces == map.gui.files.Span { from: 1, to: 3 }
+        assert ledgers.handles == [50, 60, 50] && ledgers.registered == [50, 60]
+    }
+    ledgers.read(hand.look(), .None)?
+    assert ledgers.lack is .None && ledgers.rows.is_empty() && ledgers.registered.is_empty()
+    // One that is registered and gone takes all missions with it, as does a table that is cut.
+    let gone = register_in_test(99)
+    gone.done()?
+    ledgers.read(gone.look(), .Some(7))?
+    assert ledgers.lack == .Some("a naval ledger registration has no task force")
+    let last = hand.tables.len() - 1
+    hand.tables[last].missing = 1
+    hand.done()?
+    ledgers.read(hand.look(), .Some(7))?
+    assert ledgers.lack == .Some("NavalMissionLedgers is incomplete") && ledgers.rows.is_empty()
+    hand.tables[last - 1].missing = 1
+    hand.done()?
+    ledgers.read(hand.look(), .Some(7))?
+    assert ledgers.lack == .Some("the task-force mission or task-force census is incomplete")
+}
+
+/// Our raiders 50 under `leader`, in an hour that does not say of all countries when they were read.
+priv fn orders_in_test(leader: i64) -> map.layers.counters.HandHour fails { record.file.Refused, record.Invalid } {
+    let staff = map.layers.counters.laid<Vec<u64>>([])?
+    let hand = map.layers.counters.HandHour.new()
+    hand.three_countries()
+    hand.table(.TaskForces, [50])
+    for (field, value) in [("fleet", 500i64), ("mission", 3), ("province", 0), ("roster_owner", 7), ("expeditionary_owner", 0)] { hand.all(.TaskForces, field, value) }
+    hand.table(.Ships, [1])
+    hand.all(.Ships, "task_force", 50)
+    hand.all(.Ships, "class_id", 60)
+    hand.table(.NavalMissionTaskForces, [50])
+    for field in ORDER_FIELDS { hand.all(.NavalMissionTaskForces, field, if field == "leader" { leader } else { 0 }) }
+    hand.bytes(.NavalMissionTaskForces, "headquarters", [staff])
+    hand.table(.NavalDominanceTaskForceRanges, [])
+    hand.table(.NavalMissionCountries, [7])
+    for field in ["coordination", "raiding", "range", "range_factor", "escort", "weather_reduction", "underway"] { hand.all(.NavalMissionCountries, field, 0) }
+    hand.bytes(.NavalMissionCountries, "hubs", [map.layers.counters.four_bytes([100, 200])])
+    hand.table(.NavalMissionCommanders, [])
+    hand.table(.SliceReads, [])
+    hand.tables[hand.tables.len() - 1].missing = 2
+    hand.done()?
+    hand
+}
+
+test "who needs to know when commanders were read" {
+    let (plain, led) = (orders_in_test(0)?, orders_in_test(900)?)
+    let bonds = bonds_in_test(plain)?
+    let facts = MissionFacts.nothing()
+    facts.gather_forces(plain.look(), [50u64])?
+    facts.gather_orders(plain.look(), bonds)?
+    // Without a commander nobody asks.
+    assert facts.lacks.slices is .None && facts.forces.len() == 1 && facts.orders_of(0)?.leader == 0 && facts.commander_value(7, 0, 0, COORDINATION)? == 0
+    facts.clear()
+    facts.gather_forces(led.look(), [50u64])?
+    facts.gather_orders(led.look(), bonds)?
+    assert facts.lacks.slices == .Some("SliceReads is truncated (2 missing rows)") && facts.orders_of(0)?.leader == 900
+    // It costs nothing else: the ships, the country and its hubs are known.
+    let ships = facts.ships_of(0)?
+    assert ships.len() == 1 && ships[0].class == 60 && facts.country(7)?.number == 7 && facts.hubs == [100, 200]
+}
