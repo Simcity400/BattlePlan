@@ -313,5 +313,52 @@ test "a log is read as it stood at an hour" {
         let some = log_at(on, .Recorded(474), record.file.RunHour { run: 1, hour: 5_000 }, 7, 40)
         assert some.rows.len() == 33 && some.place_of(6) is .None && some.place_of(40) is .None && logs_are_right(on, 5_000, 7, 40, 33)
         assert log_at(on, .Recorded(299), record.file.RunHour { run: 1, hour: 5_000 }, 0, 9).standing == .NotInSession
+        // Rows by the hours of their births: no change that came later counts.
+        let every: Vec<i32> = [hour for hour in FIRST..LAST + 1]
+        for hours in [every, [1_023], [1_024], [1_054, 1_023, 9_734, 5_000, 1_054], [LAST, FIRST], [], [LAST + 9]] {
+            let (large, small) = (log_born(on, .Recorded(202), 1, hours), log_born(on, .Recorded(474), 1, hours))
+            let count: u64 = 0
+            for row in 0u64..293 {
+                let born = 1_023 + 31 * row.to_i32()
+                if !hours.contains(born) { continue }
+                assert "${large.rows[count]} ${large.born[count]} ${large.columns[0].numbers[count]}, ${small.rows[count]} ${small.born[count]} ${small.columns[0].numbers[count]} ${std.text.from_utf8_lossy(small.columns[1].bytes(count))}" == log_row(row, born)
+                count += 1
+            }
+            assert large.rows.len() == count && small.rows.len() == count
+        }
     }
+}
+
+test "a part of a log's block holds the same cells as the whole block" {
+    let cells: u64 = 0
+    for name in ["following", "rewritten", "logs"] {
+        let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/$name.recording")? }
+        provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
+            std.sys.Fs.write("r", file)?
+            let unpacker = record.file.Unpacker.open()
+            defer unpacker.close()
+            let on = record.file.Recording.open_runs("r", .Today, mut unpacker)?
+            defer on.close()
+            for run in on.runs { for table in run.directory.tables { for block in table.log_blocks {
+                let whole = on.container.log_rows(table, block, mut unpacker)?
+                let count = whole.born.len()
+                for (from, to) in [(0u64, 1u64), (count / 3, count / 3 + 2), (count / 2, count), (count - 1, count)] {
+                    let (since, until) = (whole.born[from], whole.born[std.num.min(to, count) - 1])
+                    let part = on.container.log_rows_born(table, block, since, until, mut unpacker)?
+                    let skipped = part.first_row - whole.first_row
+                    assert part.born.len() > 0 && part.born[0] == since && part.born[part.born.len() - 1] == until && part.columns.len() == whole.columns.len()
+                    assert (skipped == 0 || whole.born[skipped - 1] < since) && (skipped + part.born.len() == count || whole.born[skipped + part.born.len()] > until)
+                    for at in 0..part.born.len() {
+                        assert part.born[at] == whole.born[skipped + at] && part.keys[at] == whole.keys[skipped + at]
+                        for column in 0..part.columns.len() {
+                            assert part.columns[column].same_cell(at, whole.columns[column], skipped + at)
+                            cells += 1
+                        }
+                    }
+                }
+                assert on.container.log_rows_born(table, block, whole.born[count - 1] + 1, std.i32.MAX, mut unpacker)?.born.is_empty()
+            } } }
+        }
+    }
+    assert cells > 1_000
 }
