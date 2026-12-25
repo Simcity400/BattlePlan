@@ -43,12 +43,16 @@ priv fn Facts.show_level(facts: Facts, mut out: map.windows.land_combat.host.Bin
 // The law of the land
 
 /// The law that holds, and whether it was set for this very country: only then the window tells of it.
-priv struct Picked { law: view content.politics.occupation_laws.Law, paired: Result<bool, str> }
+priv struct Picked { token: str, paired: Result<bool, str> }
+priv fn Facts.declared(facts: Facts, token: str) -> view content.politics.occupation_laws.Law from { facts } fails { content.Refused } {
+    let .Some(law) = facts.laws()?.find(token)? else { fail map.cards.refused("occupation law $token has no content declaration") }
+    law
+}
 
 priv fn Facts.show_law(facts: Facts, mut out: map.windows.land_combat.host.Bindings, mut speech: map.windows.land_combat.host.Speech, resistance: record.tables.domains.politics.StateResistanceRow) {
     let picked = try facts.law(resistance)
     let hover = try facts.law_hover(mut speech, picked, resistance)
-    let icon = try law_icon(picked)
+    let icon = try facts.law_icon(picked)
     match icon {
         .Ok(own) => {
             // Whoever asks for a picture has it read when it is not there yet.
@@ -69,10 +73,10 @@ priv fn show_icon(mut out: map.windows.land_combat.host.Bindings, sheet: Sheet, 
         own.frame = .Some(icon.frame)
     }) }
 }
-priv fn law_icon(picked: Result<Picked, content.Refused>) -> Icon fails { content.Refused } {
-    let own = read_of(picked)?
-    if own.law.frame < 1 { fail map.cards.refused("occupation law ${own.law.token}'s icon frame is not positive") }
-    Icon { sprite: own.law.sprite.clone(), frame: own.law.frame.to_u32() - 1 }
+priv fn Facts.law_icon(facts: Facts, picked: Result<Picked, content.Refused>) -> Icon fails { content.Refused } {
+    let law = facts.declared(read_of(picked)?.token)?
+    if law.frame < 1 { fail map.cards.refused("occupation law ${law.token}'s icon frame is not positive") }
+    Icon { sprite: law.sprite.clone(), frame: law.frame.to_u32() - 1 }
 }
 
 priv fn Facts.laws(facts: Facts) -> view content.politics.occupation_laws.Laws from { facts } fails { content.Refused } { map.cards.lent(part_of(facts.desk.world)?.laws)? }
@@ -88,7 +92,7 @@ priv fn Facts.own_law(facts: Facts, controller: u32, occupied: u32) -> (Option<V
         }
     }
 }
-priv fn Facts.law(facts: Facts, resistance: record.tables.domains.politics.StateResistanceRow) -> Picked from { facts } fails { content.Refused } {
+priv fn Facts.law(facts: Facts, resistance: record.tables.domains.politics.StateResistanceRow) -> Picked fails { content.Refused } {
     let laws = facts.laws()?
     let controller = facts.slot(facts.state.controller)?
     let occupied = facts.slot(resistance.country)?
@@ -126,8 +130,8 @@ priv fn Facts.law(facts: Facts, resistance: record.tables.domains.politics.State
     if group is .Unknown(why) { paired = .Err(why.clone()) }
     let inputs = script.texts.rules.LawInputs { state: state_law, key_resolved: true, overrides_missing, group, default: chosen, fallback }
     let token = inputs.law({ name => try facts.may_have(laws, name, scope, controller) })?
-    let .Some(law) = laws.find(token)? else { fail map.cards.refused("occupation law $token has no content declaration") }
-    Picked { law, paired }
+    let _ = facts.declared(token)?
+    Picked { token, paired }
 }
 /// Whether the holder may have a law here. A law without conditions, or one in his own land that everybody sees, needs no scripts.
 priv fn Facts.may_have(facts: Facts, laws: content.politics.occupation_laws.Laws, name: str, scope: Option<u32>, controller: u32) -> bool fails { content.Refused } {
@@ -150,7 +154,7 @@ priv fn Facts.law_hover(facts: Facts, mut speech: map.windows.land_combat.host.S
     }
     let controller = facts.slot(facts.state.controller)?
     let occupied = facts.slot(resistance.country)?
-    .Some(Told { main: facts.law_text(mut speech, own.law, controller, occupied)?, later: "" })
+    .Some(Told { main: facts.law_text(mut speech, facts.declared(own.token)?, controller, occupied)?, later: "" })
 }
 priv fn Facts.law_text(facts: Facts, mut speech: map.windows.land_combat.host.Speech, law: content.politics.occupation_laws.Law, controller: u32, occupied: u32) -> str fails { content.Refused } {
     let text = map.base.with_newlines("\u{11}H${facts.say(law.token, [])?}\u{11}!", 2)

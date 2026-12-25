@@ -83,8 +83,8 @@ priv fn mission_help(desk: map.windows.land_combat.host.Desk) -> str fails { con
 priv struct Sky { desk: map.windows.land_combat.host.Desk, area: u32 }
 priv fn Sky.ours(sky: Sky) -> u32 { sky.desk.viewer.ours }
 
-/// How well a country sees planes over the region, worked out once for each.
-priv struct Detections { read: view Result<map.cards.RegionalDetection, content.Refused>, known: Map<u32, Result<Seen, content.Refused>> }
+/// How well a country sees planes over the region, worked out once for each; without `read` nobody knows, for the reason beside it.
+priv struct Detections { read: Option<view map.cards.RegionalDetection>, why: str, known: Map<u32, Result<Seen, content.Refused>> }
 @derive(Eq)
 priv struct Seen { value: i64, text: str }
 priv fn Detections.of(mut own: Detections, country: u32) -> Seen fails { content.Refused } {
@@ -94,7 +94,8 @@ priv fn Detections.of(mut own: Detections, country: u32) -> Seen fails { content
     made?
 }
 priv fn Detections.work_out(own: Detections, country: u32) -> Seen fails { content.Refused } {
-    let (value, text) = read_of(own.read)?.of_country(country)?
+    let .Some(regional) = own.read else { fail map.cards.refused(own.why.clone()) }
+    let (value, text) = regional.of_country(country)?
     Seen { value, text }
 }
 /// The best of some countries. One that sees nothing has no text.
@@ -112,9 +113,21 @@ priv fn Sky.show_summary(sky: Sky, mut out: map.windows.land_combat.host.Binding
     let sides = try Sides.read(desk)
     sky.show_weather(mut out)
     let figures = Figures.read(desk, sky.area, wings, sides)
-    let rows = desk.rows()
-    let read = try map.cards.RegionalDetection.read(rows, sky.area, { province => rows.updated_clock(province) })
-    let detections = Detections { read, known: Map.new() }
+    sky.show_sides(mut out, figures, sides)
+    sky.show_power(mut out, mut speech.names, wings)
+    sky.show_cipher(mut out, mut speech.names, wings)
+}
+priv fn Sky.show_sides(sky: Sky, mut out: map.windows.land_combat.host.Bindings, figures: Figures, sides: Result<Sides, content.Refused>) {
+    let rows = sky.desk.rows()
+    let regional = map.cards.RegionalDetection.read(rows, sky.area, { province => rows.updated_clock(province) }) catch { content.Refused { why } => {
+        let nothing = Detections { read: .None, why, known: Map.new() }
+        sky.show_both(mut out, figures, sides, mut nothing)
+        return
+    } }
+    let detections = Detections { read: .Some(regional), why: "", known: Map.new() }
+    sky.show_both(mut out, figures, sides, mut detections)
+}
+priv fn Sky.show_both(sky: Sky, mut out: map.windows.land_combat.host.Bindings, figures: Figures, sides: Result<Sides, content.Refused>, mut detections: Detections) {
     for side in 0..2u64 {
         let name = if side == 0 { "left" } else { "right" }
         sky.show_planes(mut out, figures, side, name)
@@ -123,8 +136,6 @@ priv fn Sky.show_summary(sky: Sky, mut out: map.windows.land_combat.host.Binding
         sky.show_detection(mut out, mut detections, seen, side, name)
         sky.show_efficiency(mut out, figures.efficiency[side], side, name)
     }
-    sky.show_power(mut out, mut speech.names, wings)
-    sky.show_cipher(mut out, mut speech.names, wings)
 }
 
 priv fn Sky.show_weather(sky: Sky, mut out: map.windows.land_combat.host.Bindings) {
