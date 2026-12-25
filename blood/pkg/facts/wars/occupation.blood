@@ -159,7 +159,7 @@ pub const OCCUPIERS_STATES: u32 = 2
 pub struct OccupiersDrawing {}
 impl facts.sweep.Drawing for OccupiersDrawing {
     fn looks_at(_drawing: OccupiersDrawing) -> Vec<facts.kit.Field> { [field for field in OCCUPIERS_READS] }
-    fn put_lines(mut _drawing: OccupiersDrawing, mut past: facts.sweep.Past, mut out: facts.kit.Points) {
+    fn put_lines(mut _drawing: OccupiersDrawing, _found: facts.all.Found, _entry: facts.all.Entry, mut past: facts.sweep.Past, mut out: facts.kit.Points) {
         let totals: view facts.kit.TableAt = past.at(facts.kit.OCCUPIER_TOTALS)
         if !totals.complete() { out.blind(totals.refusal().why); return }
         if out.lit() || past.whole {

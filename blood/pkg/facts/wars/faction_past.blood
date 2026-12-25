@@ -10,6 +10,7 @@ impl facts.sweep.Lasting for FactionHistory {
     fn name() -> str { "faction-history" }
     fn version() -> u32 { 1 }
     fn is_sound(found: FactionHistory, first: i32, through: i32) -> bool { facts.sweep.is_sound_history(found.spans, first, through) }
+    fn memory(found: FactionHistory) -> u64 { facts.sweep.list_bytes(found.spans.spans) + facts.sweep.list_bytes(found.spans.dark) + facts.sweep.texts_bytes(found.spans.reasons) }
 }
 /// `leads`: 1 for the leader, else 0.
 @derive(Copy, Eq)
@@ -94,6 +95,7 @@ impl facts.sweep.Lasting for FactionNames {
         let hours: Vec<i32> = [name.hour for name in found.names]
         facts.sweep.in_hours(hours, first, through) && found.names.all({ name => name.kind <= UNREAD_WORDS && (name.text is .Some(_)) == needs_text(name.kind) && (name.text ?? 0).to_u64() < std.num.max(found.texts.len(), 1) })
     }
+    fn memory(found: FactionNames) -> u64 { facts.sweep.list_bytes(found.names) + facts.sweep.texts_bytes(found.texts) }
 }
 priv fn needs_text(kind: u8) -> bool { kind == STORED || kind == TEMPLATE || kind == UNREAD_WORDS }
 
@@ -194,7 +196,7 @@ priv fn LineName.reads_like(name: LineName, other: LineName) -> bool { if name.s
 /// for templates that name a word which the recording does not have.
 priv fn shown_name(faction: u64, kind: u8, text: [u8]) -> str needs { facts.kit.Content } {
     if kind != STORED && kind != TEMPLATE { return "" }
-    let words = facts.shared.Words { spellings: game.values.lexicon.Spellings.new(), refused: .None }
+    let words = facts.shared.Words.nothing()
     let name = name_from(faction, kind, text, words)
     if name.exact() is .Some(own) { own.text().to_owned() } else { "" }
 }

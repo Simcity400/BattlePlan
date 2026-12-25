@@ -36,6 +36,7 @@ impl facts.sweep.Lasting for Casualties {
         is_sound_holders(found.holders, found.tags.len(), first, through) && found.short.all({ short => short.hour >= first && short.hour <= through })
             && facts.sweep.is_sound_dark(found.dark, found.reasons.len(), first, through)
     }
+    fn memory(found: Casualties) -> u64 { facts.sweep.list_bytes(found.lives) + facts.sweep.list_bytes(found.holders) + facts.sweep.list_bytes(found.short) + facts.sweep.list_bytes(found.dark) + facts.sweep.texts_bytes(found.tags) + facts.sweep.texts_bytes(found.reasons) }
 }
 
 const TAKEN_A: facts.kit.Field = LIFETIME_FIELDS[0]

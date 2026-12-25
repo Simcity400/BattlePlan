@@ -110,6 +110,9 @@ test "packing small stops when it is told to" {
         stopped.ask()
         assert (try tighten(container, std.sys.Fs.open("b", .ReadWriteCreate)?, stopped)) is .Err(.Stopped)
         assert (try treat(container, std.sys.Fs.open("c", .ReadWriteCreate)?, [], [], SHARES, stopped)) is .Err(.Stopped)
+        assert (try tells_the_same(container, container, stopped)) is .Err(.Stopped)
+        assert (try holds_the_same(container, container, stopped)) is .Err(.Stopped)
+        tells_the_same(container, container, Stop.new())?
     }
 }
 
@@ -234,19 +237,31 @@ priv fn wrong_big(path: str, first: i32, to: i32, columns: u64, bytes: u64) -> s
 
 test "much that waits between two commits is written early and reads back" {
     provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, codec.zstd.Library } {
-        // 12 columns of 300 KB an hour: none reaches the most of one column before all together are too much.
+        // 24 columns of 200 KB an hour: none reaches the most of one column before all together are too much.
         let writer = Writer.create(std.sys.Fs.open("a", .ReadWriteCreate)?, LIVE_RULES)?
         defer writer.close()
-        begin_big(mut writer, 1_012, 12)?
+        begin_big(mut writer, 1_012, 24)?
         let most: u64 = 0
         for hour in 1_012..1_045i32 {
-            write_big_hour(mut writer, hour, 12, 300_000)?
+            write_big_hour(mut writer, hour, 24, 200_000)?
             most = std.num.max(most, writer.held().waiting)
         }
         // No commit came, and still less waits than the hours between two looks bring.
-        assert most <= MOST_HELD + 17 * 12 * 300_100 && writer.len() > 60_000_000
+        assert most <= MOST_HELD + 17 * 24 * 200_100 && writer.len() > 60_000_000
         writer.finish_run(0, [])?
-        assert wrong_big("a", 1_012, 1_045, 12, 300_000) == ""
+        assert wrong_big("a", 1_012, 1_045, 24, 200_000) == ""
+        // What is written early ends at the hour at hand: half of all at the second look, the other columns once each has 4 MiB.
+        let container = record.file.Container.open("a", .Today)?
+        defer container.close()
+        let unpacker = container.unpacker()
+        defer unpacker.close()
+        let directory = container.run_directory(container.runs[0], mut unpacker)?
+        let early: Vec<i32> = []
+        for column in directory.tables[0].columns {
+            for epoch in all_epochs(container, column, mut unpacker)? { for part in epoch.parts { if part.through != 1_044 && !early.contains(part.through) { early.push(part.through) } } }
+        }
+        early.sort()
+        assert early == [1_028, 1_032]
         // One column alone: it is written as soon as it keeps 4 MiB waiting.
         let one = Writer.create(std.sys.Fs.open("b", .ReadWriteCreate)?, LIVE_RULES)?
         defer one.close()
@@ -262,9 +277,9 @@ test "much that waits between two commits is written early and reads back" {
     }
 }
 
-test "when rows go, the epoch of a column in which nothing changed ends as soon as its state is worth less" {
+test "when rows go, the epoch of a column that they never had a cell in ends as soon as its state is worth less" {
     provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, codec.zstd.Library } {
-        // 3,000 rows make a state of 24,000 bytes; after 2,000 went it counts as the least, 8,192.
+        // 3,000 rows make a state of 24,000 bytes; after 2,000 went it counts as the least, 8,192. The changes took 16,000.
         let rule = CloseRule { times: 1, least_hours: 4, most_hours: 1_000_000 }
         let writer = Writer.create(std.sys.Fs.open("a", .ReadWriteCreate)?, CloseRules { hourly: rule, daily: rule, rare: rule })?
         defer writer.close()
@@ -273,9 +288,8 @@ test "when rows go, the epoch of a column in which nothing changed ends as soon 
         for hour in 0..20i32 {
             for key in 0..3_000u64 {
                 if hour >= 10 && key >= 1_000 { continue }
-                let row = writer.runs[0].states[0].born(record.file.Key { high: 0, low: key })?
-                // The first column changes in 1,500 rows in one early hour, the second one never.
-                writer.runs[0].states[0].set(row, 0, .Number(if hour >= 2 && key < 1_500 { 1 } else { 0 }))?
+                let row = writer.runs[0].states[0].born_to_fill(record.file.Key { high: 0, low: key })?
+                if key < 1_000 { writer.runs[0].states[0].set(row, 0, .Number(std.num.min(hour, 2).to_i64()))? }
                 writer.runs[0].states[0].set(row, 1, .Number(7))?
             }
             if hour == 10 { for row in 1_000..3_000u32 { writer.runs[0].states[0].died(row)? } }
@@ -289,5 +303,21 @@ test "when rows go, the epoch of a column in which nothing changed ends as soon 
         let directory = container.run_directory(container.runs[0], mut unpacker)?
         let firsts: Vec<i32> = [held.entry.first for held in all_epochs(container, directory.tables[0].columns[1], mut unpacker)?]
         assert firsts == [0, 10]
+    }
+}
+
+test "an installed image stays where it is when a floor lies above its new place" {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, codec.zstd.Library } {
+        write_first("a", 5_000, false)?
+        let container = record.file.Container.open("a", .Today)?
+        defer container.close()
+        let writer = Writer.resume(std.sys.Fs.open("a", .ReadWrite)?, container, LIVE_RULES)?
+        defer writer.close()
+        let .Some(begun) = writer.begin_compaction(0, false)? else { assert false; return }
+        let image = writer.lay_out_here("a", begun, Manner { ends: false, groups: .ByTable, budget: 0 })?
+        assert writer.install(image)?
+        let before = std.sys.Fs.read("a")?
+        assert !(writer.settle(begun.from + 1)?) && std.sys.Fs.read("a")? == before
+        assert writer.settle(begun.from)? && std.sys.Fs.read("a")?.len() < before.len()
     }
 }

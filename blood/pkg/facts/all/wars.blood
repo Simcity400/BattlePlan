@@ -2,18 +2,6 @@
 /// have one line for all of them, which leads here.
 namespace facts.all
 
-priv fn figure_column(key: str, label: str, unit: str, decimals: u8, meaning: str) -> Column { Column { key: key.clone(), label: label.clone(), kind: .Figure, unit: unit.clone(), decimals, meaning: meaning.clone() } }
-priv fn text_column(key: str, label: str, meaning: str) -> Column { Column { key: key.clone(), label: label.clone(), kind: .Text, meaning: meaning.clone() } }
-priv fn art_column(key: str, label: str, meaning: str) -> Column { Column { key: key.clone(), label: label.clone(), kind: .Art, meaning: meaning.clone() } }
-/// The name, the colour, the flag and the tag of the country that a row is about.
-priv fn country_columns() -> Vec<Column> {
-    [
-        text_column("name", "name", "The country's name at the hour, from the recording's own content and identities")
-        Column { key: "paint", label: "paint", kind: .Paint, meaning: "The country's recorded map colour at the hour" }
-        art_column("art", "art", "The country's recorded flag chain at the hour (the flag keys the game tries, in order); the file is chosen from the current installation when it is drawn")
-        text_column("tag", "tag", "The country's tag, qualified with its slot (TAG#slot) only while another slot holds the same tag")
-    ]
-}
 priv fn last_hour_column() -> Column { figure_column("last-hour", "Last Active Hour", "", 0, "The last game hour this country identity held a slot; empty while it still holds a slot at the hour") }
 priv fn faction_column() -> Column { text_column("faction", "faction", "The key of the faction the country belongs to at the hour (faction#id, the recorded faction's id); the faction datasets file each faction's rows under this key") }
 priv fn with_columns(move columns: Vec<Column>, more: [Column]) -> Vec<Column> { for column in more { columns.push(column.clone()) }; columns }
@@ -346,31 +334,12 @@ fn wars_findings(dataset: Dataset) -> Vec<Finding> {
         _ => []
     }
 }
-priv fn place_of_run(found: [Found], run: u32) -> Option<u64> { found.find_index({ held => held.run == run }) }
-fn casualties_of(found: [Found], run: u32) -> Option<view facts.wars.Casualties> {
-    let .Some(at) = place_of_run(found, run) else { return .None }
-    if found[at].casualties is .Some(own) { .Some(own) } else { .None }
-}
-fn overview_of(found: [Found], run: u32) -> Option<view facts.wars.WarOverview> {
-    let .Some(at) = place_of_run(found, run) else { return .None }
-    if found[at].war_overview is .Some(own) { .Some(own) } else { .None }
-}
-fn faction_names_of(found: [Found], run: u32) -> Option<view facts.wars.FactionNames> {
-    let .Some(at) = place_of_run(found, run) else { return .None }
-    if found[at].faction_names is .Some(own) { .Some(own) } else { .None }
-}
-fn faction_rules_of(found: [Found], run: u32) -> Option<view facts.wars.FactionRules> {
-    let .Some(at) = place_of_run(found, run) else { return .None }
-    if found[at].faction_rules is .Some(own) { .Some(own) } else { .None }
-}
-fn peace_of(found: [Found], run: u32) -> Option<view facts.wars.PeaceRows> {
-    let .Some(at) = place_of_run(found, run) else { return .None }
-    if found[at].peace_rows is .Some(own) { .Some(own) } else { .None }
-}
-fn own_wars_of(found: [Found], run: u32) -> Option<view facts.wars.OwnWars> {
-    let .Some(at) = place_of_run(found, run) else { return .None }
-    if found[at].own_wars is .Some(own) { .Some(own) } else { .None }
-}
+fn casualties_of(found: [Found], run: u32) -> Option<view facts.wars.Casualties> { if place_of_run(found, run) is .Some(at) { lent(found[at].casualties) } else { .None } }
+fn overview_of(found: [Found], run: u32) -> Option<view facts.wars.WarOverview> { if place_of_run(found, run) is .Some(at) { lent(found[at].war_overview) } else { .None } }
+fn faction_names_of(found: [Found], run: u32) -> Option<view facts.wars.FactionNames> { if place_of_run(found, run) is .Some(at) { lent(found[at].faction_names) } else { .None } }
+fn faction_rules_of(found: [Found], run: u32) -> Option<view facts.wars.FactionRules> { if place_of_run(found, run) is .Some(at) { lent(found[at].faction_rules) } else { .None } }
+fn peace_of(found: [Found], run: u32) -> Option<view facts.wars.PeaceRows> { if place_of_run(found, run) is .Some(at) { lent(found[at].peace_rows) } else { .None } }
+fn own_wars_of(found: [Found], run: u32) -> Option<view facts.wars.OwnWars> { if place_of_run(found, run) is .Some(at) { lent(found[at].own_wars) } else { .None } }
 /// The three findings of the breakdown, or nothing when one of them is not there.
 fn breakdown_of(found: [Found], run: u32) -> Option<facts.wars.BreakdownFound> from { found } {
     let casualties: view facts.wars.Casualties = casualties_of(found, run)?
@@ -433,9 +402,8 @@ fn wars_handed_on(dataset: Dataset, tables: facts.kit.Tables, over: facts.kit.Ha
 
 /// The figures of a dataset of wars, or nothing when it was asked before it was ready. Histories are not asked for their rows, and the
 /// series are drawn (`answers.blood`).
-fn wars_answer(tables: facts.kit.Tables, found: [Found], brought: Brought, ask: Ask) -> Option<facts.kit.Answer> needs { facts.kit.Content } {
+fn wars_answer(tables: facts.kit.Tables, desk: facts.shared.Desk, found: [Found], brought: Brought, ask: Ask) -> Option<facts.kit.Answer> needs { facts.kit.Content } {
     let run = ask.at.run
-    let desk = facts.shared.Desk.of(tables, ask.dataset.desk_parts(), ask.at)
     match ask.dataset {
         .CasualtyBreakdown => {
             let .Breakdown(entry) = brought else { return .None }
@@ -489,16 +457,15 @@ fn wars_answer(tables: facts.kit.Tables, found: [Found], brought: Brought, ask: 
 /// The history of one run, for the two datasets that are asked for spans (`facts.kit.Spans.over` puts the runs together).
 fn wars_span_rows(dataset: Dataset, found: Found, brought: Brought) -> Option<facts.kit.SpanRows> {
     match dataset {
-        .FactionHistory => if found.faction_history is .Some(own) { .Some(own.spans.clone()) } else { .None }
+        .FactionHistory => if lent(found.faction_history) is .Some(own) { .Some(own.spans.clone()) } else { .None }
         .WarParticipants => {
             let .Wars(entry) = brought else { return .None }
-            if found.war_overview is .Some(own) { .Some(entry.view().participants(own)) } else { .None }
+            if lent(found.war_overview) is .Some(own) { .Some(entry.view().participants(own)) } else { .None }
         }
         _ => .None
     }
 }
-fn wars_names(dataset: Dataset, tables: facts.kit.Tables, answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } {
-    let desk = facts.shared.Desk.of(tables, dataset.desk_parts(), answer.at)
+fn wars_names(dataset: Dataset, tables: facts.kit.Tables, desk: facts.shared.Desk, answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } {
     match dataset {
         .CasualtyBreakdown => facts.wars.casualty_breakdown_names(tables, desk, answer, rows)
         .CasualtyPairs | .CasualtyTotals => facts.wars.casualty_names(desk, answer, rows)
@@ -515,11 +482,7 @@ fn wars_names(dataset: Dataset, tables: facts.kit.Tables, answer: facts.kit.Answ
         _ => facts.kit.Names.of(0, 0)
     }
 }
-fn wars_keys(dataset: Dataset, tables: facts.kit.Tables, answer: facts.kit.Answer, rows: [u32]) -> Vec<str> {
-    // Only keys with a tag in them ask who holds what.
-    let spells_tags = dataset is .CasualtyBreakdown | .CasualtyPairs | .CasualtyTotals | .Factions | .Scoreboard | .WarContributions
-    let parts: Vec<facts.shared.DeskPart> = if spells_tags { [.Holding] } else { [] }
-    let desk = facts.shared.Desk.of(tables, parts, answer.at)
+fn wars_keys(dataset: Dataset, desk: facts.shared.Desk, answer: facts.kit.Answer, rows: [u32]) -> Vec<str> {
     match dataset {
         .CasualtyBreakdown => [facts.wars.casualty_breakdown_key(desk, answer, row.to_u64()) for row in rows]
         .CasualtyPairs | .CasualtyTotals => [facts.wars.casualty_key(desk, answer, row.to_u64()) for row in rows]

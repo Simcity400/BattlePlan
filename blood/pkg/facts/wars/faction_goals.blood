@@ -122,7 +122,7 @@ priv fn put_manifest_row(faction: u64, token: facts.kit.NameId, mut answer: fact
 
 /// What the game's files say of a goal. `script`: a description that depends on the state of the world, before it is worked out.
 @derive(Eq)
-priv struct GoalWords { name: value.Value<value.Text>, art: Option<facts.kit.Art>, term: Option<value.Value<value.Text>>, description: Option<value.Value<value.Text>>, spelling: str, script: Option<str> }
+priv struct GoalWords { name: value.Value<value.Text>, art: Option<value.Art>, term: Option<value.Value<value.Text>>, description: Option<value.Value<value.Text>>, spelling: str, script: Option<str> }
 priv fn GoalWords.missing(why: str) -> GoalWords { GoalWords { name: unnamed(why), art: .None, term: .None, description: .None, spelling: "", script: .None } }
 priv fn GoalWords.read(tables: facts.kit.Tables, words: facts.shared.Words, token: u32) -> GoalWords needs { facts.kit.Content } {
     let told = facts.shared.spelling(tables, token)
@@ -151,7 +151,7 @@ priv fn GoalWords.read(tables: facts.kit.Tables, words: facts.shared.Words, toke
     }
     if facts.kit.Content.faction_goal_icon(spelling) is .Ok(.Some(sprite)) {
         let short: str = if goal.name.measured() is .Some(name) { name.text().to_owned() } else { spelling.clone() }
-        goal.art = .Some(facts.kit.Art.sprite(sprite, short))
+        goal.art = .Some(facts.shared.sprite(sprite, short))
     }
     goal.spelling = spelling
     goal

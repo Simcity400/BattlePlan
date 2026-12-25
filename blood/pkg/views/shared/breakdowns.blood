@@ -24,22 +24,186 @@ pub struct PartTree {
     pub holds: Vec<widget.core.OptionHold> = []
 }
 /// A whole that the recording does not have.
-pub fn PartTree.unrecorded(format: value.format.Format, why: str) -> PartTree { sys.missing() }
+pub fn PartTree.unrecorded(format: value.format.Format, why: str) -> PartTree { PartTree { format: format.clone(), whole: value.not_recorded(value.Reason.of(why)) } }
 /// Calls for every part from the top down, with its depth.
-pub fn PartTree.each(mut tree: PartTree, f: (mut TreePart, u64) -> ()) { sys.missing() }
+pub fn PartTree.each(mut tree: PartTree, f: (mut TreePart, u64) -> ()) { for own in mut tree.parts { each_part(mut own, 0, f) } }
+priv fn each_part(mut own: TreePart, depth: u64, f: (mut TreePart, u64) -> ()) {
+    f(mut own, depth)
+    for child in mut own.children { each_part(mut child, depth + 1, f) }
+}
 
 /// Reads the parts out of a table of parts (`facts.shared.PartKey`). `figure`: the dataset's own column.
 ///
 /// In a frame: nothing while the answer stands; else a pass over its rows and the names of those of one owner.
-pub fn parts_tree(on: Ground, options: Options, look: BreakdownLook, ask_at: u64, figure: u64, mut work: Work) -> PartTree needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { Fault } { sys.missing() }
+pub fn parts_tree(on: Ground, options: Options, look: BreakdownLook, ask_at: u64, figure: u64, mut work: Work) -> PartTree needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { Fault } {
+    let known = work.columns(ask_at)
+    let rows: Vec<u32> = []
+    let (fallback, no_whole): (str, str) = match look.scope {
+        .Country { none, .. } => (none.clone(), NO_WHOLE.clone())
+        .Owner { missing, .. } => (missing.clone(), missing.clone())
+    }
+    match look.scope {
+        .Country { none, .. } => {
+            let .Some(tag) = options.country(COUNTRY) else { fail choose_country() }
+            let slots = on.world.slots(tag)
+            let answer = work.answer(ask_at)?
+            let met: Vec<u32> = []
+            for row in 0..answer.keys.len() {
+                let slot = owner_slot(answer, row)
+                if !slots.contains(slot) { continue }
+                rows.push(row.to_u32())
+                if !met.contains(slot) { met.push(slot) }
+            }
+            if met.is_empty() { fail not_recorded("$none $tag at this hour") }
+            if met.len() > 1 { fail shared_tag() }
+        }
+        .Owner { owner, .. } => {
+            let every: Vec<u32> = [row.to_u32() for row in 0..work.answer(ask_at)?.keys.len()]
+            let names = Work.names(on, mut work, ask_at, every)?
+            for row in every { if names.texts[facts.shared.PART_OWNER][row.to_u64()] is .Some(own) { if own.measured() is .Some(text) { if text.text() == owner { rows.push(row) } } } }
+        }
+    }
+    let names = Work.names(on, mut work, ask_at, rows)?
+    let answer = work.answer(ask_at)?
+    let tree = PartTree { format: known.format_at(known.of_figure(figure)), whole: value.not_recorded(value.Reason.of(no_whole)) }
+
+    // Each row below the words of the parts above it.
+    let below: Map<str, Vec<u64>> = Map.new()
+    let tops: Vec<u64> = []
+    let words: Vec<str> = []
+    for place in 0..rows.len() {
+        let row = rows[place].to_u64()
+        let word: str = facts.shared.part_word(answer, row) ?? ""
+        words.push(word.clone())
+        if word.is_empty() {
+            if tree.whole_row is .None {
+                tree.whole_row = .Some(rows[place])
+                tree.whole = figure_at(answer, figure, row, fallback)
+            }
+            continue
+        }
+        if facts.shared.part_above(answer, row) is .Some(above) {
+            let held = below.remove(above) ?? []
+            held.push(place)
+            below.insert(above, held)
+        } else { tops.push(place) }
+    }
+    let source = PartRows { answer, names, rows: rows.view_of(), words: words.view_of(), figure, fallback }
+    for place in tops { tree.parts.push(source.part(below, place, words[place])) }
+    tree
+}
+priv const NO_WHOLE: str = "The recording holds no whole for this country at this hour."
+priv fn owner_slot(answer: facts.kit.Answer, row: u64) -> u32 { (answer.keys[row].high >> 32).to_u32() }
+/// The rows of one owner. `words`: what each part is called among its neighbours.
+priv struct PartRows { answer: view facts.kit.Answer, names: view facts.kit.Names, rows: view [u32], words: view [str], figure: u64, fallback: view str }
+/// A row with all rows below it. `path`: its own word behind those of the parts above it, so every step down is longer and none leads back.
+priv fn PartRows.part(source: PartRows, below: Map<str, Vec<u64>>, place: u64, path: str) -> TreePart from {} {
+    let names = source.names
+    let own = widget.breakdown.Part { key: value.RowKey.of(source.words[place]), name: text_at(names, facts.shared.PART_NAME, place, source.fallback), figure: figure_at(source.answer, source.figure, source.rows[place].to_u64(), source.fallback) }
+    if facts.shared.PART_PAINT < names.paints.len() { if names.paints[facts.shared.PART_PAINT][place] is .Some(paint) { own.paint = .Some(paint_of(paint)) } }
+    if facts.shared.PART_ART < names.arts.len() { own.art = names.arts[facts.shared.PART_ART][place].clone() }
+    let out = TreePart { part: own }
+    if below.get_view(path) is .Some(places) { for child in places.view_of() { out.children.push(source.part(below, child, "$path/${source.words[child]}")) } }
+    out
+}
 /// What came together since another hour: each part of `tree` less what it was in `before`. Parts without anything are left out.
-pub fn PartTree.since(move tree: PartTree, before: PartTree) -> PartTree { sys.missing() }
+pub fn PartTree.since(move tree: PartTree, before: PartTree) -> PartTree {
+    let own = move tree
+    if before.whole_row is .Some(_) && own.whole_row is .Some(_) { own.whole = less(own.whole, before.whole) }
+    own.parts = parts_since(own.parts, before.parts)
+    own
+}
+/// Where the difference is too large the total stays.
+priv fn less(now: value.Value<value.number.Fixed>, then: value.Value<value.number.Fixed>) -> value.Value<value.number.Fixed> { value.difference(now, then) catch { std.Overflow {} => now.clone() } }
+priv fn parts_since(parts: [TreePart], before: [TreePart]) -> Vec<TreePart> {
+    let out: Vec<TreePart> = []
+    for own in parts {
+        let at = before.find_index({ other => other.part.key == own.part.key }) ?? before.len()
+        if at == before.len() { out.push(own.clone()); continue }
+        let figure = less(own.part.figure, before[at].part.figure)
+        if figure == (value.Value<value.number.Fixed>.Known(value.number.Fixed.ZERO)) { continue }
+        let left = own.clone()
+        left.part.figure = figure
+        left.children = parts_since(own.children, before[at].children)
+        out.push(left)
+    }
+    out
+}
 /// The picture, with what the options of breakdowns say: labels, legend, decimals, hidden parts.
-pub fn breakdown_of(on: Ground, options: Options, look: BreakdownLook, move tree: PartTree) -> widget.breakdown.Breakdown fails { Fault } { sys.missing() }
+pub fn breakdown_of(on: Ground, options: Options, look: BreakdownLook, move tree: PartTree) -> widget.breakdown.Breakdown fails { Fault } {
+    let own = move tree
+    let has_labels = options.toggle_or(PART_LABELS, true)
+    let spec = widget.breakdown.Spec {
+        form: look.form, title: look.title.clone(), label: look.label.clone(), format: own.format.clone(), unit: look.unit.clone(), whole: own.whole.clone()
+        has_labels, has_legend: options.toggle(SHOW_LEGEND) || (look.form is .Ring && !has_labels), hierarchy: look.hierarchy.clone(), basis: look.basis.clone()
+        outside: own.outside.clone(), details: own.details.clone(), placed: legend_at(options), hidden: hidden_keys(options).to_vec(), holds: own.holds.clone()
+    }
+    if own.count_label is .Some(counted) {
+        spec.count_label = .Some(counted.0.clone())
+        spec.per_unit = counted.1.clone()
+    }
+    if own.empty is .Some(words) { spec.empty = .Some(value.body.Empty { label: words.clone() }) } else if own.parts.is_empty() && own.whole.is_nothing() { spec.empty = .Some(value.body.Empty { label: look.nothing.clone() }) }
+    let parts: Vec<widget.breakdown.Part> = []
+    for top in own.parts { put_part(options, top, .None, mut parts) }
+    let model = widget.breakdown.Breakdown { hour: on.hour(), spec, parts }
+    model.check() catch { why => fail not_built(why.why) }
+    model
+}
+/// A part and all below it, one behind the other. The key of a part leads down to it.
+priv fn put_part(options: Options, own: TreePart, parent: Option<value.RowKey>, mut into: Vec<widget.breakdown.Part>) {
+    let part = own.part.clone()
+    let word: str = own.part.key.text.clone()
+    if parent is .Some(above) { part.key = widget.breakdown.child_key(above.text, word) }
+    part.parent = parent.clone()
+    let holder = last_word(word)
+    if is_country_key(holder) {
+        part.is_country = true
+        if options.look.country_colours is .Some(colours) { if widget.core.country_paint(colours, holder) is .Some(paint) { part.paint = .Some(paint) } }
+    }
+    let key: Option<value.RowKey> = .Some(part.key.clone())
+    into.push(part)
+    for child in own.children { put_part(options, child, key, mut into) }
+}
+/// What stands behind the last `/`.
+priv fn last_word(key: str) -> str {
+    let at = key.len()
+    while at > 0 && key.byte(at - 1) != '/' { at -= 1 }
+    key[at..].clone()
+}
+/// `GER#1`, also with something behind an `@`.
+priv fn is_country_key(key: str) -> bool {
+    let mark = std.bytes.find_byte(key, 0, key.len(), '#')
+    if mark == 0 || mark == key.len() { return false }
+    let end = std.bytes.find_byte(key, mark, key.len(), '@')
+    let slot: Option<u64> = try std.num.parse_u64(key[mark + 1..end])
+    slot is .Some(_)
+}
 
 /// What has gone or been spent in all, in IC: what had come together and what the rate has added since.
 ///
 /// `units`: hundred-thousandths of IC a day, summed over hours.
-pub fn ic_of_hours(units: game.number.Wide) -> value.Value<value.number.Fixed> { sys.missing() }
+pub fn ic_of_hours(units: game.number.Wide) -> value.Value<value.number.Fixed> {
+    if units == game.number.Wide.ZERO { return .Known(value.number.Fixed.ZERO) }
+    let per = game.number.Wide.from_i64(2_400_000)
+    if value.number.Fixed.from_ratio(units, per) is .Some(whole) { return .Known(whole) }
+    // Not a number that ends: the nearest millionth, away from nothing where two are as near.
+    let half = if units.is_negative() { game.number.Wide.ZERO.wrapping_sub(per) } else { per }
+    let doubled = units.wrapping_mul(game.number.Wide.from_i64(2_000_000)).wrapping_add(half)
+    let millionths: Option<game.number.Wide> = (try doubled.checked_div(game.number.Wide.from_i64(4_800_000))).ok()
+    if millionths is .Some(own) { if (try value.number.Fixed.from_wide(own, 6)) is .Ok(x) { return .Known(x) } }
+    value.not_recorded(value.Reason.of(TOTAL_TOO_LARGE))
+}
 /// The same between two hours: the later total less the earlier. A lower bound where either is one.
-pub fn ic_between(end: value.Value<value.number.Fixed>, start: Option<value.Value<value.number.Fixed>>) -> value.Value<value.number.Fixed> { sys.missing() }
+pub fn ic_between(end: value.Value<value.number.Fixed>, start: Option<value.Value<value.number.Fixed>>) -> value.Value<value.number.Fixed> {
+    let .Some(from) = start else { return end.clone() }
+    let .Some(now) = end.figure() else { return end.clone() }
+    let .Some(then) = from.figure() else { return value.not_recorded(value.Reason.of(NO_RANGE_START)) }
+    let left: Option<value.number.Fixed> = (try now.checked_sub(then)).ok()
+    let .Some(x) = left else { return value.not_recorded(value.Reason.of(TOTAL_TOO_LARGE)) }
+    if x.is_zero() && !(end is .Part { .. }) && !(from is .Part { .. }) { return .Known(value.number.Fixed.ZERO) }
+    if end is .Part { reason, .. } { return .Part { value: x, reason: reason.clone(), bound: .Partial } }
+    if from is .Part { reason, .. } { return .Part { value: x, reason: reason.clone(), bound: .Partial } }
+    .Known(x)
+}
+priv const TOTAL_TOO_LARGE: str = "The total is too large to show"
+priv const NO_RANGE_START: str = "The total at the range's start is not known, so the range's total is not known"

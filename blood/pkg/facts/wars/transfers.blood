@@ -85,6 +85,11 @@ impl facts.sweep.Lasting for PeaceRows {
             && found.torn.all({ row => row.list <= OF_SETTLEMENT }) && is_sound_holders(found.holders, found.texts.len(), first, through)
             && found.links.all({ link => is_stretch(link.first, link.last, first, through) }) && (found.short ?? first) >= first && (found.short ?? first) <= through
     }
+    fn memory(found: PeaceRows) -> u64 {
+        let bytes = facts.sweep.list_bytes(found.conferences) + facts.sweep.list_bytes(found.outcomes) + facts.sweep.list_bytes(found.settlements) + facts.sweep.list_bytes(found.torn) + facts.sweep.list_bytes(found.holders) + facts.sweep.list_bytes(found.links) + facts.sweep.texts_bytes(found.texts)
+        for own in found.settlements { bytes += facts.sweep.list_bytes(own.winners) + facts.sweep.list_bytes(own.losers) + facts.sweep.list_bytes(own.actions) + facts.sweep.list_bytes(own.transfers) + facts.sweep.list_bytes(own.subjects) }
+        bytes
+    }
 }
 priv const OF_CONFERENCE: u8 = 0
 priv const OF_OUTCOME: u8 = 1
@@ -159,7 +164,7 @@ priv fn PeaceSweep.follow_links(mut sweep: PeaceSweep, past: facts.sweep.Past) {
     let table: view facts.kit.TableAt = past.at(facts.kit.COUNTRY_LINKS)
     let now: Map<u32, u32> = Map.new()
     for row in table.rows() {
-        if !was_read(table, row) { continue }
+        if !table.witnessed(row) { continue }
         if table.number(facts.kit.COUNTRY_READS[0], row) is .Some(slot) { now.insert(table.key(row).low.to_u32(), slot.to_u32()) }
     }
     let gone: Vec<u32> = [number for number in sweep.linked.keys_view() if now.get_cloned(number) != .Some(sweep.found.links[sweep.linked.get_cloned(number) ?? 0].slot)]
@@ -179,7 +184,7 @@ priv fn PeaceSweep.new_rows(mut sweep: PeaceSweep, past: facts.sweep.Past, table
     let own: view facts.kit.TableAt = past.at(table)
     let rows: Vec<u32> = if past.whole || past.moves(table).stood || !own.complete() { own.rows() } else { past.moves(table).touched.clone() }
     rows.sort_by { a, b => own.key(a).cmp(own.key(b)) }
-    [row for row in rows if was_read(own, row) && sweep.seen.insert((list, own.key(row)))]
+    [row for row in rows if own.witnessed(row) && sweep.seen.insert((list, own.key(row)))]
 }
 priv fn PeaceSweep.note_torn(mut sweep: PeaceSweep, key: record.file.Key, list: u8, hour: i32) { sweep.found.torn.push(FoundTorn { hour, list, high: key.high, low: key.low }) }
 priv fn PeaceSweep.take_conference(mut sweep: PeaceSweep, table: facts.kit.TableAt, row: u32, hour: i32) {

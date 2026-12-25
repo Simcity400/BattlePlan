@@ -25,6 +25,14 @@ impl facts.sweep.Lasting for OwnWars {
         facts.sweep.in_hours(hours, first, through) && facts.sweep.is_sound_dark(found.dark, found.reasons.len(), first, through)
             && found.scenes.all({ scene => scene.wars.all({ war => war.relations.all({ at => at.to_u64() < relations }) }) })
     }
+    fn memory(found: OwnWars) -> u64 {
+        let bytes = facts.sweep.list_bytes(found.relations) + facts.sweep.list_bytes(found.scenes) + facts.sweep.list_bytes(found.dark) + facts.sweep.texts_bytes(found.reasons)
+        for scene in found.scenes {
+            bytes += facts.sweep.list_bytes(scene.wars)
+            for war in scene.wars { bytes += facts.sweep.list_bytes(war.relations) }
+        }
+        bytes
+    }
 }
 
 /// The overview of one country as it was reckoned last. `looked_at`: every country that the reckoning looked at. Nothing about it can

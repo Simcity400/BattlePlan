@@ -87,6 +87,13 @@ impl facts.sweep.Lasting for WarOverview {
             && found.falls.all({ fall => fall.tag.to_u64() < texts && fall.capitulated <= fall.hour })
             && facts.sweep.is_sound_dark(found.dark, found.reasons.len(), first, through)
     }
+    fn memory(found: WarOverview) -> u64 {
+        let bytes = facts.sweep.list_bytes(found.relations) + facts.sweep.list_bytes(found.groups) + facts.sweep.list_bytes(found.sights) + facts.sweep.list_bytes(found.scenes) + facts.sweep.list_bytes(found.again) + facts.sweep.list_bytes(found.notes) + facts.sweep.list_bytes(found.shares) + facts.sweep.list_bytes(found.falls) + facts.sweep.list_bytes(found.dark)
+        for group in found.groups { bytes += facts.sweep.list_bytes(group.first) + facts.sweep.list_bytes(group.second) + facts.sweep.list_bytes(group.relations) }
+        for scene in found.scenes { bytes += facts.sweep.list_bytes(scene.sights) }
+        for note in found.notes { bytes += note.operands.memory() }
+        bytes + facts.sweep.texts_bytes(found.reasons) + facts.sweep.texts_bytes(found.texts)
+    }
 }
 /// The first hour after `hour` and before `end` in which the app groups the wars of the same scene anew.
 fn WarOverview.next_look(found: WarOverview, hour: i32, end: i32) -> Option<i32> {

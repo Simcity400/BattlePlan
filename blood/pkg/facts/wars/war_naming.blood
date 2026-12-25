@@ -53,6 +53,17 @@ priv fn WarOperands.nothing() -> WarOperands {
         state: .None, state_custom: .None, state_owner: .None, goal_country: .None, goal_country_tag: [], goal_looks: [], instigator_looks: [], defender_looks: []
     }
 }
+/// What the texts of the operands take, beside the operands themselves.
+fn WarOperands.memory(of: WarOperands) -> u64 {
+    let bytes = of.failed.cap() + of.prefix.cap() + of.instigator_tag.cap() + of.defender_tag.cap() + of.allied.cap() + facts.sweep.texts_bytes(of.allied_why) + of.goal_country_tag.cap()
+    for text in [of.goal, of.state_custom, of.state_owner] { bytes += text_bytes(text) }
+    for looks in [of.goal_looks, of.instigator_looks, of.defender_looks] {
+        bytes += facts.sweep.list_bytes(looks)
+        for look in looks { bytes += look.tag.cap() + look.name_tag.cap() + look.cosmetic_tag.cap() + look.leader_ideology.cap() + text_bytes(look.ruling_group) + text_bytes(look.autonomy) }
+    }
+    bytes
+}
+priv fn text_bytes(text: Option<Vec<u8>>) -> u64 { if text is .Some(own) { own.cap() } else { 0 } }
 /// Whether operands out of a file make sense.
 fn WarOperands.is_sound(of: WarOperands) -> bool { of.steps <= ALL_STEPS && of.allied.len() == 2 && of.allied_why.len() == 2 }
 

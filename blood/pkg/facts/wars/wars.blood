@@ -213,7 +213,7 @@ priv fn put_fallen(answer: facts.kit.Answer, at: u64, mut names: facts.kit.Names
 fn put_noted(slot: u32, tag: str, shared: bool, hour: i32, spots: facts.shared.CountrySpots, mut names: facts.kit.Names) needs { facts.kit.Content } {
     let identity = facts.kit.Content.country(tag, .Some(slot), hour)
     if spots.name is .Some(at) { names.texts[at].push(.Some(identity.name)) }
-    if spots.paint is .Some(at) { names.paints[at].push(identity.paint) }
+    if spots.paint is .Some(at) { names.paints[at].push(facts.shared.recorded_paint(identity.paint)) }
     if spots.art is .Some(at) { names.arts[at].push(identity.art) }
     if spots.tag is .Some(at) { names.texts[at].push(.Some(value.text_or(.Some(if shared { "$tag#$slot" } else { tag.clone() }), value.Reason.of(NO_TAG)))) }
 }

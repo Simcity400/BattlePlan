@@ -127,7 +127,7 @@ priv fn state_of(writer: record.write.hours.HourWriter, saves: bool, more: [u8])
     out.into_vec()
 }
 
-priv fn saved_text(writer: record.write.hours.HourWriter) -> str { if writer.saved() is .Some(place) { "saved ${place.length}\n" } else { "saved 0\n" } }
+priv fn saved_text(writer: record.write.hours.HourWriter) -> str { if writer.saved() is .Some(place) { "saved ${place.length} length ${writer.file.len()}\n" } else { "saved 0 length ${writer.file.len()}\n" } }
 
 /// Goes on until the recording is to be taken up again. True at the script's end.
 priv fn hours_stretch(mut script: Script, asked: Asked, path: str, is_new: bool, mut stage: Stage, mut out: std.bytes.Bytes) -> bool needs { record.write.Writing } fails { record.write.NotWritten } {
@@ -221,9 +221,12 @@ priv fn hours_act(op: u8, mut script: Script, asked: Asked, mut writer: record.w
             let run = script.num().to_u32()
             let branch = script.num()
             stage.hour = script.int().to_i32()
-            stage.pins = []
             writer.begin_run(run, branch, record.file.RunStart { first: stage.hour, branch: .Some(branch), ..record.file.RunStart.nowhere() })?
-            stage.store.begin_run(stage.hour)
+            // Behind a run that retired the recorder goes on with the store as it is.
+            if !script.flag() {
+                stage.store.begin_run(stage.hour)
+                stage.pins = []
+            }
         }
         10 => {
             for table in 0..asked.shapes.len() { if asked.shapes[table].keeps_last { stage.store.tables[table].note_last(true) } }
@@ -236,6 +239,7 @@ priv fn hours_act(op: u8, mut script: Script, asked: Asked, mut writer: record.w
             let saves = script.flag()
             let caller = state_of(writer, saves, script.blob())
             writer.commit(stage.store, caller)?
+            out.push_str("length ${writer.file.len()}\n")
             // The Rust side lays an image out on another thread and waits for it here.
             let image: Option<record.write.Image> = if stage.begun is .Some(begun) { .Some(writer.file.lay_out_here(stage.beside.path, begun, stage.beside.manner())?) } else { .None }
             stage.begun = stage.beside.after_commit(mut writer, image)?
@@ -246,6 +250,7 @@ priv fn hours_act(op: u8, mut script: Script, asked: Asked, mut writer: record.w
             let saves = script.flag()
             let caller = state_of(writer, saves, script.blob())
             writer.finish_run(caller)?
+            out.push_str("length ${writer.file.len()}\n")
             stage.beside.end(mut writer)?
             stage.begun = .None
             out.push_str(saved_text(writer))
@@ -451,6 +456,7 @@ fn hour_seeds(prefix: str, from: u64, to: u64, mut out: std.bytes.Bytes) -> u8 n
             continue
         }
         let apart = where_apart(path, "$prefix$seed.rust")
+        let _ = try std.sys.Fs.write("$prefix$seed.said", said.view_of().to_vec())
         if ours != rust && apart.is_empty() && told_lines(said.view_of()) == told_lines(trace) {
             reordered += 1
             let _ = try std.sys.Fs.remove(path)
@@ -472,7 +478,7 @@ priv fn told_lines(text: [u8]) -> Vec<u8> {
     for at in 0..text.len() {
         if text[at] != '\n' { continue }
         let line = text[from..at + 1]
-        if !line.starts_with(b"hour ") && !line.starts_with(b"compacted ") && !line.starts_with(b"file ") { kept.push_bytes(line) }
+        if !line.starts_with(b"hour ") && !line.starts_with(b"compacted ") && !line.starts_with(b"length ") && !line.starts_with(b"saved ") && !line.starts_with(b"file ") { kept.push_bytes(line) }
         from = at + 1
     }
     kept.into_vec()

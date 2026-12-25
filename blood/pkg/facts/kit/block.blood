@@ -1,0 +1,168 @@
+/// Whole steps of all lines over some hours, once worked out. A page keeps many of them, so they are packed small.
+namespace facts.kit
+
+pub const NO_REASON: u32 = 4_294_967_295
+
+/// 64 whole steps. Which steps a block has does not depend on the chart, so blocks are made side by side, stay while the page moves
+/// through the campaign, and make those of longer steps.
+struct Block {
+    /// The place of the block in the campaign: its first step is this times 64.
+    at: i64
+    shift: u32
+    /// The number of its first step, and how many it has: fewer where the campaign begins or ends.
+    first: i64
+    steps: u64
+    /// In rising order.
+    keys: Vec<u64>
+    lines: Vec<PackedLine>
+    /// The figures of all lines, each in the list of its width.
+    ones: Vec<u8>
+    twos: Vec<u16>
+    fours: Vec<u32>
+    eights: Vec<u64>
+    flags: Vec<u8>
+    /// By place among the steps of all lines: what few of them have.
+    extras: Vec<Extra>
+    /// The first is that of its first hour.
+    lights: Vec<LightFrom>
+    /// When a chart showed it last.
+    used: u64
+}
+/// Where the figures of a line stand: for every step `each` of them, by as much as they are above `low`, from place `from` on in the list
+/// for figures of `width` bytes. `each` is 1 where every step is the same from its first hour to its last, else 4: the first, the last, the
+/// lowest and the highest. `flags_from`: their place among the flags, or `ALIKE` when all steps have `flags`.
+@derive(Copy)
+struct PackedLine { low: i64, from: u32, width: u8, each: u8, flags: u8, flags_from: u32 }
+priv const ALIKE: u32 = 4_294_967_295
+/// What incomplete figures come to, and the first reason given in the step.
+@derive(Copy)
+struct Extra { place: u32, partial_min: i64, partial_max: i64, why: u32 }
+const BLOCK_STEPS: u32 = 6
+
+fn Block.new(at: i64, shift: u32, first: i64, steps: u64, move lights: Vec<LightFrom>) -> Block {
+    Block { at, shift, first, steps, keys: [], lines: [], ones: [], twos: [], fours: [], eights: [], flags: [], extras: [], lights: move lights, used: 0 }
+}
+/// Puts a line behind the others: what each of the block's steps comes to, and the first reason given in it.
+fn Block.add(mut block: Block, key: u64, sums: [Sum], whys: [u32]) {
+    if sums.is_empty() { return }
+    let place = block.keys.len() * block.steps
+    let (low, high) = (std.i64.MAX, std.i64.MIN)
+    let (each, alike): (u8, bool) = (1, true)
+    for step in 0..sums.len() {
+        let sum = sums[step]
+        low = std.num.min(std.num.min(low, std.num.min(sum.first, sum.last)), std.num.min(sum.min, sum.max))
+        high = std.num.max(std.num.max(high, std.num.max(sum.first, sum.last)), std.num.max(sum.min, sum.max))
+        if sum.first != sum.last || sum.first != sum.min || sum.first != sum.max { each = 4 }
+        alike = alike && sum.flags == sums[0].flags
+        if sum.is_partial() || whys[step] != NO_REASON { block.extras.push(Extra { place: (place + step).to_u32(), partial_min: sum.partial_min, partial_max: sum.partial_max, why: whys[step] }) }
+    }
+    let line = PackedLine { low, from: 0, width: width_of(above(high, low)), each, flags: sums[0].flags, flags_from: if alike { ALIKE } else { block.flags.len().to_u32() } }
+    line.from = match line.width { 0 => 0, 1 => block.ones.len(), 2 => block.twos.len(), 4 => block.fours.len(), _ => block.eights.len() }.to_u32()
+    for sum in sums {
+        block.pack(line, sum.first)
+        if each == 4 {
+            block.pack(line, sum.last)
+            block.pack(line, sum.min)
+            block.pack(line, sum.max)
+        }
+        if !alike { block.flags.push(sum.flags) }
+    }
+    block.keys.push(key)
+    block.lines.push(line)
+}
+@inline
+priv fn above(number: i64, low: i64) -> u64 { number.wrapping_sub(low).to_u64() }
+priv fn width_of(most: u64) -> u8 { if most == 0 { 0 } else if most < 1 << 8 { 1 } else if most < 1 << 16 { 2 } else if most < 1 << 32 { 4 } else { 8 } }
+@inline
+priv fn Block.pack(mut block: Block, line: PackedLine, number: i64) {
+    let own = above(number, line.low)
+    match line.width {
+        0 => ()
+        1 => block.ones.push(own.to_u8())
+        2 => block.twos.push(own.to_u16())
+        4 => block.fours.push(own.to_u32())
+        _ => block.eights.push(own)
+    }
+}
+@inline
+priv fn Block.number(block: Block, line: PackedLine, at: u64) -> i64 {
+    let own: u64 = match line.width {
+        0 => 0
+        1 => block.ones[at].to_u64()
+        2 => block.twos[at].to_u64()
+        4 => block.fours[at].to_u64()
+        _ => block.eights[at]
+    }
+    line.low.wrapping_add(own.to_i64())
+}
+@inline
+priv fn Block.flags_of(block: Block, line: PackedLine, step: u64) -> u8 { if line.flags_from == ALIKE { line.flags } else { block.flags[line.flags_from.to_u64() + step] } }
+/// Whether a line shows anything in the steps from `from` up to `to`.
+fn Block.shows_any(block: Block, line: u64, from: u64, to: u64) -> bool {
+    let own = block.lines[line]
+    if own.flags_from == ALIKE { return own.flags != 0 && from < to }
+    block.flags.view_of()[own.flags_from.to_u64() + from..own.flags_from.to_u64() + to].any({ flags => flags != 0 })
+}
+/// What a step of a line comes to, and the first reason given in it.
+fn Block.step(block: Block, line: u64, step: u64) -> (Sum, u32) {
+    let own = block.lines[line]
+    let flags = block.flags_of(own, step)
+    if flags == 0 { return (Sum.EMPTY, NO_REASON) }
+    let at = own.from.to_u64() + step * own.each.to_u64()
+    let first = block.number(own, at)
+    let sum = Sum { first, last: first, min: first, max: first, partial_min: 0, partial_max: 0, flags }
+    if own.each == 4 {
+        sum.last = block.number(own, at + 1)
+        sum.min = block.number(own, at + 2)
+        sum.max = block.number(own, at + 3)
+    }
+    if flags & (value.series.PARTIAL | value.series.MISSING) == 0 { return (sum, NO_REASON) }
+    let place = line * block.steps + step
+    let held = block.extras.view_of().partition_point({ extra => extra.place.to_u64() < place })
+    if held == block.extras.len() || block.extras[held].place.to_u64() != place { return (sum, NO_REASON) }
+    let extra = block.extras[held]
+    (Sum { partial_min: extra.partial_min, partial_max: extra.partial_max, ..sum }, extra.why)
+}
+/// The place of a line, if the block has it.
+fn Block.line(block: Block, key: u64) -> Option<u64> {
+    let at = block.keys.view_of().partition_point({ held => held < key })
+    if at < block.keys.len() && block.keys[at] == key { .Some(at) } else { .None }
+}
+
+/// The steps from `first` up to `end`, out of blocks that follow each other.
+fn joined(fine: [Block], at: i64, shift: u32, first: i64, end: i64) -> Block {
+    let keys: Vec<u64> = []
+    let lights: Vec<LightFrom> = []
+    for block in fine {
+        keys.append_copy(block.keys)
+        for held in block.lights { if lights.is_empty() || lights[lights.len() - 1].light != held.light { lights.push(held) } }
+    }
+    keys.sort()
+    keys.dedup()
+    let up = (shift - fine[0].shift).to_i64()
+    let block = Block.new(at, shift, first, if end > first { (end - first).to_u64() } else { 0 }, lights)
+    let absent = Sum.held(.Absent)
+    let sums: Vec<Sum> = Vec.with_capacity(block.steps)
+    let whys: Vec<u32> = Vec.with_capacity(block.steps)
+    let places: Vec<Option<u64>> = Vec.with_capacity(fine.len())
+    for key in keys {
+        places.clear()
+        for own in fine { places.push(own.line(key)) }
+        sums.clear()
+        whys.clear()
+        for step in first..first + block.steps.to_i64() {
+            let (sum, why) = (Sum.EMPTY, NO_REASON)
+            for own in std.num.max(step << up, fine[0].first)..(step + 1) << up {
+                let part = ((own >> BLOCK_STEPS.to_i64()) - fine[0].at).to_u64()
+                let (more, reason) = if places[part] is .Some(line) { fine[part].step(line, (own - fine[part].first).to_u64()) } else { (Sum.EMPTY, NO_REASON) }
+                sum = sum.then(if more.is_empty() { absent } else { more })
+                if reason == NO_REASON { continue }
+                if why == NO_REASON { why = reason } else if why != reason { sum.flags |= VARIED }
+            }
+            sums.push(if sum.shows() { sum } else { Sum.EMPTY })
+            whys.push(why)
+        }
+        block.add(key, sums, whys)
+    }
+    block
+}

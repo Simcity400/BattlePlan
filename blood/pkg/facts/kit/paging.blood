@@ -10,9 +10,11 @@ pub trait LogSource {
     /// many rows these are; none for a row that is not to be seen.
     fn put_row(source: Self, row: LogRowAt, mut answer: Answer) -> u32
 }
-/// The hours that a line has in a run.
+/// The hours that a line has in a run. `from`: the first hour whose rows count. It lies one before `first` when the run read its parent's last
+/// hour again: that hour is shown as the parent has it, but what this run wrote into the log in it counts as well. A run that has only that
+/// hour so far has a `first` behind its `last`.
 @derive(Copy, Eq)
-pub struct RunHours { pub run: u32, pub first: i32, pub last: i32 }
+pub struct RunHours { pub run: u32, pub first: i32, pub last: i32, pub from: i32 }
 /// A row, and what has changed in it by the hour that is asked for: the places of these changes in the `amended` of the logs, the
 /// latest last. `run`: places in the line.
 pub struct LogRowAt { pub run: u64, pub row: u32, pub changes: Vec<LogChange> }
@@ -27,8 +29,8 @@ pub struct PickedRow { pub position: u64, pub run: u64, pub row: u32 }
 /// The rows of a run that the line has seen begin by the hour: from place to place.
 priv fn born_within(log: LogRows, hours: RunHours, hour: i32) -> (u64, u64) {
     let last = std.num.min(hours.last, hour)
-    if hours.first > last { return (0, 0) }
-    (log.born.view_of().partition_point({ birth => birth.hour < hours.first }), log.born.view_of().partition_point({ birth => birth.hour <= last }))
+    if hours.from > last { return (0, 0) }
+    (log.born.view_of().partition_point({ birth => birth.hour < hours.from }), log.born.view_of().partition_point({ birth => birth.hour <= last }))
 }
 /// Whether a row can be found under a value of the filter, by the places of the rows, in rising order and each once.
 priv fn chosen_rows<S: LogSource>(source: S, runs: [RunHours], run: u64, hour: i32, filter: Filter) -> Vec<u32> {
@@ -45,15 +47,42 @@ priv fn chosen_rows<S: LogSource>(source: S, runs: [RunHours], run: u64, hour: i
     }
     // What later runs of the line found out about the rows of this one.
     for later in run + 1..runs.len() {
-        if runs[later].first > runs[later].last { continue }
         for own in source.log_of(later).chosen_before {
-            if own.run != runs[run].run || own.column != filter.column.to_u32() || own.since > std.num.min(runs[later].last, hour) || own.since < runs[later].first { continue }
+            if own.run != runs[run].run || own.column != filter.column.to_u32() || own.since > std.num.min(runs[later].last, hour) { continue }
             if own.row.to_u64() >= from && own.row.to_u64() < until && filter.holds(own.value) { rows.push(own.row) }
         }
     }
     rows.sort()
     rows.dedup()
     rows
+}
+/// How many rows of the log are found under each value of a column at an hour, by value.
+pub fn count_chosen<S: LogSource>(source: S, runs: [RunHours], hour: i32, column: u8) -> Vec<(u64, u64)> {
+    // Every row once under each of its values, wherever that was found out.
+    let found: Vec<(u64, u64, u32)> = []
+    for run in 0..runs.len() {
+        let last = std.num.min(runs[run].last, hour)
+        if runs[run].from > last { continue }
+        let log = source.log_of(run)
+        for own in log.chosen { if own.column == column.to_u32() && own.since <= last && is_born(source, runs, run, own.row, hour) { found.push((own.value, run, own.row)) } }
+        for own in log.chosen_before {
+            if own.column != column.to_u32() || own.since > last { continue }
+            let .Some(of) = runs.find_index({ held => held.run == own.run }) else { continue }
+            if is_born(source, runs, of, own.row, hour) { found.push((own.value, of, own.row)) }
+        }
+    }
+    found.sort_by { a, b => a.0.cmp(b.0).then(a.1.cmp(b.1)).then(a.2.cmp(b.2)) }
+    let counts: Vec<(u64, u64)> = []
+    for at in 0..found.len() {
+        if at > 0 && found[at] == found[at - 1] { continue }
+        let last = counts.len()
+        if last > 0 && counts[last - 1].0 == found[at].0 { counts[last - 1].1 += 1 } else { counts.push((found[at].0, 1)) }
+    }
+    counts
+}
+priv fn is_born<S: LogSource>(source: S, runs: [RunHours], run: u64, row: u32, hour: i32) -> bool {
+    let born = source.log_of(run).born[row.to_u64()].hour
+    born >= runs[run].from && born <= std.num.min(runs[run].last, hour)
 }
 fn Filter.holds(filter: Filter, value: u64) -> bool {
     let at = filter.values.view_of().partition_point({ held => held < value })
@@ -103,13 +132,13 @@ pub fn row_at<S: LogSource>(source: S, runs: [RunHours], run: u64, row: u32, hou
     let changes: Vec<LogChange> = []
     for own in run..runs.len() {
         let last = std.num.min(runs[own].last, hour)
-        if runs[own].first > last { continue }
+        if runs[own].from > last { continue }
         let log = source.log_of(own)
         // By row, and for each by hour.
         let at = log.amended.view_of().partition_point({ held => held.run < runs[run].run || (held.run == runs[run].run && held.row < row) })
         while at < log.amended.len() && log.amended[at].run == runs[run].run && log.amended[at].row == row {
             let when = log.amended[at].hour
-            if when >= runs[own].first && when <= last { changes.push(LogChange { run: own, at: at.to_u32() }) }
+            if when <= last { changes.push(LogChange { run: own, at: at.to_u32() }) }
             at += 1
         }
     }
@@ -131,7 +160,7 @@ pub fn log_gaps<S: LogSource>(source: S, runs: [RunHours], hour: i32, loads: [i3
         let log = source.log_of(run)
         for dark in log.dark {
             let (first, end) = (std.num.max(dark.first, own.first), std.num.min(dark.last, last))
-            if first > end { continue }
+            if first > end || (run == 0 && is_opening(dark, own)) { continue }
             let why = place_of(mut reasons, std.text.from_utf8_lossy(log.reasons[dark.why.to_u64()]))
             add_gap(mut gaps, LogGap { first, last: end, light: .Blind(why), loaded: loads.any({ load => load == first }) })
         }
@@ -144,6 +173,9 @@ pub fn log_gaps<S: LogSource>(source: S, runs: [RunHours], hour: i32, loads: [i3
     }
     gaps
 }
+/// Whether a log is only not known in the hour in which its line begins, or the reason is another one from the next hour on. The app passes
+/// over that hour (`opening` in recording-query/src/scan.rs).
+fn is_opening(dark: DarkHours, first: RunHours) -> bool { dark.first <= first.first && (dark.last <= first.first || first.last == first.first) }
 /// One that goes on for the same reason lengthens the one before, unless a save was loaded at its beginning.
 priv fn add_gap(mut gaps: Vec<LogGap>, gap: LogGap) {
     let count = gaps.len()
@@ -156,6 +188,7 @@ priv fn add_gap(mut gaps: Vec<LogGap>, gap: LogGap) {
 pub fn quiet_around<S: LogSource>(source: S, runs: [RunHours], hour: i32) -> record.hour.Held {
     if runs.is_empty() || runs[runs.len() - 1].last < hour { return record.hour.Held.at(hour) }
     let own = runs[runs.len() - 1]
+    if own.first > own.last { return record.hour.Held.at(hour) }
     let log = source.log_of(runs.len() - 1)
     let held = record.hour.Held { from: own.first, until: own.last.saturating_add(1) }
     let next = log.born.view_of().partition_point({ birth => birth.hour <= hour })

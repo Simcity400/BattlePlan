@@ -145,7 +145,7 @@ priv fn BreakdownEntry.lives_at(entry: BreakdownEntry, table: facts.kit.TableAt,
         let life = entry.casualties.lives[at]
         if !lives[at].is_seen { continue }
         if lives[at].now.living {
-            if table.find(life.key.high, life.key.low) is .Some(row) { lives[at].is_unread = !was_read(table, row) }
+            if table.find(life.key.high, life.key.low) is .Some(row) { lives[at].is_unread = !table.witnessed(row) }
         } else if entry.casualties.stretch_at(life, found, hour) is .Some(stretch) {
             // It went in hours that nobody could tell, this one among them.
             if found.lives[stretch].unseen && found.lives[stretch].last.saturating_add(1) >= dark_from { lives[at].is_unread = true }
@@ -153,9 +153,6 @@ priv fn BreakdownEntry.lives_at(entry: BreakdownEntry, table: facts.kit.TableAt,
     }
     lives
 }
-/// Whether a row was read in the hour of its table. That is `facts.kit.TableAt.witnessed` of blood/F1; until it is merged every row that is
-/// there counts as read.
-fn was_read(table: facts.kit.TableAt, row: u32) -> bool { table.holds(row) }
 
 /// A row before it is put into the answer. `value`: the figure with what is said about it. `beside`: what stands beside the name.
 priv struct PartRow { owner: u32, kind: u64, war: WarBucket, enemy: u32, slot: u32, value: PartSum, doubt: str, beside: str, last: Option<i32>, called_at: Option<i32>, naming: u64 }
@@ -324,8 +321,8 @@ pub fn casualty_breakdown_names(tables: facts.kit.Tables, desk: facts.shared.Des
         names.texts[PARTS_OWNER].push(.Some(part_text(owner)))
         let beside = word_id(answer, at + 3)
         names.texts[PARTS_COMPOSITION].push(if beside.is_empty() { .None } else { .Some(part_text(beside)) })
-        let paint: Option<facts.kit.Rgb> = .None
-        let art: Option<facts.kit.Art> = .None
+        let paint: Option<facts.kit.PartPaint> = .None
+        let art: Option<value.Art> = .None
         match breakdown_row(answer, row.to_u64()) {
             .Status => { push_part_texts(mut names, .None, .None, .Some(part_text("Casualties Status"))) }
             .Whole(_) => { push_part_texts(mut names, .None, .None, .None) }
@@ -334,7 +331,7 @@ pub fn casualty_breakdown_names(tables: facts.kit.Tables, desk: facts.shared.Des
                 let identity = enemy_identity(desk, answer, at, hour, mut names)
                 let key: str = if told_country(answer, at + 2) is .Some(told) { told.spelled(desk) } else { "" }
                 push_part_texts(mut names, .Some(key), .Some(war.text()), .Some(opponent(identity.name)))
-                paint = identity.paint
+                paint = facts.shared.recorded_paint(identity.paint)
                 art = identity.art.clone()
             }
         }

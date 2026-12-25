@@ -270,41 +270,41 @@ pub fn faction_pool_names(tables: facts.kit.Tables, desk: facts.shared.Desk, ans
             .Nothing => put_no_name(POOL_SPOTS, mut names)
             .Said(said) => {
                 let why = name_of_said(answer, said)
-                put_pool_name(why, .None, if is_member { .Some(why.clone()) } else { .None }, mut names)
+                put_pool_name(why, series_of(answer, at), .None, if is_member { .Some(why.clone()) } else { .None }, mut names)
             }
             .Word(word) => put_reserved(answer.words[word.to_u64()].clone(), mut names)
             .Number(number) => if is_member { facts.shared.name_country(desk, .Some(number.to_u32()), answer.at.hour, POOL_SPOTS, mut names) } else if kind == OF_RESOURCE {
-                if desk.resources().find(number.to_u32()) is .Some(resource) { put_pool_name(resource.name(), resource.art(), .None, mut names) } else { put_no_name(POOL_SPOTS, mut names) }
+                if desk.resources().find(number.to_u32()) is .Some(resource) { put_pool_name(resource.name(), series_of(answer, at), resource.art(), .None, mut names) } else { put_no_name(POOL_SPOTS, mut names) }
             } else { put_doctrine(tables, number.to_u32(), mut names) }
         }
     }
     names.held = names.held.and(desk.held([.Resources, .Words]))
     names
 }
-/// The colour of a resource is the one for series with its number modulo 256, the fourth id of its row, and that of the reserved country the
-/// first. `Names.paints` cannot say that before blood/F1 is merged (`needs` of F9: `facts.kit.PartPaint`), so until then there is none.
-priv fn put_pool_name(name: value.Value<value.Text>, art: Option<facts.kit.Art>, tag: Option<value.Value<value.Text>>, mut names: facts.kit.Names) {
+priv fn put_pool_name(name: value.Value<value.Text>, paint: Option<facts.kit.PartPaint>, art: Option<value.Art>, tag: Option<value.Value<value.Text>>, mut names: facts.kit.Names) {
     names.texts[POOLS_NAME].push(.Some(name.clone()))
     names.texts[POOLS_TAG].push(tag.clone())
-    names.paints[0].push(.None)
+    names.paints[0].push(paint)
     names.arts[0].push(art.clone())
 }
+/// The colour for series that a resource has by its number, also one without a name. The other rows have none.
+priv fn series_of(answer: facts.kit.Answer, at: u64) -> Option<facts.kit.PartPaint> { if answer.ids[at + 3] is .Number(ordinal) { .Some(.Series(ordinal.to_u8())) } else { .None } }
 /// The country that the game keeps for nobody is called by its tag's text, or by its tag.
 priv fn put_reserved(tag: str, mut names: facts.kit.Names) needs { facts.kit.Content } {
     let own: Option<str> = if facts.kit.Content.text(tag) is .Text(text) { .Some(text) } else { .Some(tag.clone()) }
     let name = if facts.kit.Content.withheld(tag) is .Some(_) { facts.kit.text_of(tag) } else { value.text_or(own, value.Reason.of(NO_RESERVED)) }
-    put_pool_name(name, .Some(facts.shared.flag([tag.clone()], tag)), .Some(facts.shared.plain_text(tag)), mut names)
+    put_pool_name(name, .Some(.Series(0)), .Some(facts.shared.flag([tag.clone()], tag)), .Some(facts.shared.plain_text(tag)), mut names)
 }
 priv fn put_doctrine(tables: facts.kit.Tables, word: u32, mut names: facts.kit.Names) needs { facts.kit.Content } {
     let told = facts.shared.spelling(tables, word)
     let words: view facts.kit.TableAt = tables.at(facts.kit.LEXICAL_TOKENS)
     let spelling: str = match told {
         // Here a table that is not whole is not called by its name, and a word that is no text counts as one that nobody recorded.
-        .Err(_) => { put_pool_name(unnamed(if words.complete() { NO_DOCTRINE_SPELLING } else { words.refusal().why }), .None, .None, mut names); return }
-        .Ok(.None) => { put_pool_name(unnamed(NO_DOCTRINE_SPELLING), .None, .None, mut names); return }
+        .Err(_) => { put_pool_name(unnamed(if words.complete() { NO_DOCTRINE_SPELLING } else { words.refusal().why }), .None, .None, .None, mut names); return }
+        .Ok(.None) => { put_pool_name(unnamed(NO_DOCTRINE_SPELLING), .None, .None, .None, mut names); return }
         .Ok(.Some(own)) => own.clone()
     }
-    let art: Option<facts.kit.Art> = .None
+    let art: Option<value.Art> = .None
     let name = match facts.kit.Content.doctrine_folder(spelling) {
         .Ok(.Some(folder)) => {
             let own = match folder.name_key {
@@ -314,14 +314,14 @@ priv fn put_doctrine(tables: facts.kit.Tables, word: u32, mut names: facts.kit.N
             }
             if folder.icon is .Ok(.Some(sprite)) {
                 let short: str = if own.measured() is .Some(text) { text.text().to_owned() } else { spelling.clone() }
-                art = .Some(facts.kit.Art.sprite(sprite, short))
+                art = .Some(facts.shared.sprite(sprite, short))
             }
             own
         }
         .Ok(.None) => facts.kit.text_of(spelling)
         .Err(why) => if why == facts.rules.NOT_OPENED { facts.kit.text_of(spelling) } else { unnamed(why) }
     }
-    put_pool_name(without_script(name, "Doctrine $spelling"), art, .None, mut names)
+    put_pool_name(without_script(name, "Doctrine $spelling"), .None, art, .None, mut names)
 }
 /// A text with something in it that the game works out for whoever looks is no name.
 fn without_script(name: value.Value<value.Text>, what: str) -> value.Value<value.Text> {

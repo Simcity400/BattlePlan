@@ -40,6 +40,7 @@ impl facts.sweep.Lasting for FactionRules {
         }
         found.whole.all({ stretch => stretch.kind < KINDS && is_stretch(stretch.first, stretch.last, first, through) })
     }
+    fn memory(found: FactionRules) -> u64 { facts.sweep.list_bytes(found.rules) + facts.sweep.list_bytes(found.whole) }
 }
 fn is_stretch(from: i32, to: i32, first: i32, through: i32) -> bool { from >= first && from <= through && to >= from && (to <= through || to == facts.kit.STILL) }
 fn FactionRules.is_whole_at(found: FactionRules, kind: u8, hour: i32) -> bool { found.whole.any({ stretch => stretch.kind == kind && stretch.first <= hour && hour <= stretch.last }) }
