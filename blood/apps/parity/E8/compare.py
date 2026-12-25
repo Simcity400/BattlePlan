@@ -19,6 +19,7 @@ One fault of the Rust side is put right in a copy of its source, so that its row
 asks whether a convoy pool holds the country's address, but the game keeps the country's number there, in four bytes, and it may
 be an older number of the same country. REPAIRS has #1949's rule for it. Nothing in crates/ is touched. For the first country of
 which something can't be read Rust refuses the table of all, where ours leaves that country's kinds undecided; hour.blood says so in Rust's words.
+In a damaged world with several faults ours may name the one that costs the whole table, so there two refusals of it (`short !`) may differ in words.
 """
 import argparse
 import os
@@ -134,7 +135,8 @@ def agree(what):
     nothing but refusals, because then nothing of it is compared. NAMED are the kinds whose lines begin with a name."""
     want, got = ((out / f"{what}.{side}").read_bytes().split(b"\n") for side in ("rust", "blood"))
     wrong = [at for at in range(max(len(want), len(got))) if want[at:at + 1] != got[at:at + 1]]
-    allowed = {at for at in wrong if len(want) == len(got) and want[at] in MISJUDGED and got[at] == UNREAD}
+    damaged = next((at for at, line in enumerate(want) if line.startswith(b"seed ")), len(want))
+    allowed = {at for at in wrong if len(want) == len(got) and (want[at] in MISJUDGED and got[at] == UNREAD or at > damaged and want[at].startswith(b"short !") and got[at].startswith(b"short !"))}
     wrong = [at for at in wrong if at not in allowed]
     kinds, answered = {}, set()
     for line in want:
@@ -145,7 +147,7 @@ def agree(what):
             answered.add(name)
     refused = sorted(set(kinds) - answered - NAMED - {""})
     print(" ".join(f"{kind}:{count}" for kind, count in sorted(kinds.items())))
-    print(f"{what}: {len(want) - 1} lines, {len(wrong)} differ" + (f", and {len(allowed)} as the fault of the Rust side allows" if allowed else ""))
+    print(f"{what}: {len(want) - 1} lines, {len(wrong)} differ" + (f", and {len(allowed)} as the head of this file allows" if allowed else ""))
     for at in wrong[:12]:
         a, b = (want[at] if at < len(want) else b"", got[at] if at < len(got) else b"")
         start = max(0, next((i for i, (x, y) in enumerate(zip(a, b)) if x != y), min(len(a), len(b))) - 100)
