@@ -175,7 +175,7 @@ fn slot_or_zero(viewer: map.reads.Viewer, number: u32) -> Option<u32> { if numbe
 /// The slot of the country whose supplies a wing uses: that of a host of its volunteers when it stands on one of its bases. None when nobody
 /// can tell. `hosts` are the pairs of `read_hosts`, `bases` the wing's base and the one that it goes to.
 fn mission_slot(viewer: map.reads.Viewer, tables: FleetTables, hosts: [(u32, u32)], owner: u32, bases: [Option<FlightBase>; 2]) -> Option<u32> fails { map.hour.Withheld } {
-    let own = slot_or_zero(viewer, owner)?
+    let .Some(own) = slot_or_zero(viewer, owner) else { return .None }
     let first = hosts.partition_point({ pair => pair.0 < own })
     if first == hosts.len() || hosts[first].0 != own { return .Some(own) }
     for known in bases {
@@ -193,7 +193,7 @@ priv fn holder_of(tables: FleetTables, base: FlightBase) -> Option<u32> fails { 
     let (.Some(provinces), .Some(province)) = (tables.provinces, base.province) else { return .None }
     let .Some(row) = provinces.find(by_id(province.to_u64())) else { return .None }
     if (provinces.numbers(PROVINCE_STATE)?.value(row) ?? 0).to_u32() != state { return .None }
-    small(provinces.numbers(PROVINCE_HOLDER)?.value(row) ?? 0)
+    .Some((provinces.numbers(PROVINCE_HOLDER)?.value(row) ?? 0).to_u32())
 }
 
 /// Whom the planes of countries stand with and against.

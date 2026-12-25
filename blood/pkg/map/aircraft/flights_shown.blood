@@ -86,6 +86,8 @@ pub struct FlightsShown {
     pub clocks: map.models.Clocks = map.models.Clocks {}
     priv scenes: Vec<SceneShown> = []
     priv launches: Vec<LaunchShown> = []
+    /// `Flights.targets` of the hour that `launches` are of: their stretches mean no other list.
+    priv targets: Vec<Option<map.models.Impact>> = []
     /// The numbers that models draw lots with, and whether the planes of the scenes have theirs.
     priv taken: Set<u32> = Set.new()
     priv is_numbered: bool = false
@@ -146,6 +148,8 @@ pub fn FlightsShown.take(mut shown: FlightsShown, flights: Flights, stock: map.u
     let launched = std.mem.replace(mut shown.launches, [])
     shown.taken.clear()
     shown.is_numbered = false
+    shown.targets.clear()
+    shown.targets.append_copy(flights.targets)
     for launch in flights.launches {
         let own = LaunchShown { launch, seed: claim(mut shown.taken, launch_hash(launch)) }
         if launched.find_index({ old => old.seed == own.seed && old.launch.entity == launch.entity && old.launch.leaves_after == launch.leaves_after }) is .Some(at) {
@@ -230,7 +234,8 @@ priv fn around(bounds: [f32; 4], more: f32) -> [f32; 4] { [bounds[0] - more, bou
 priv fn taking_in(bounds: [f32; 4], at: [f32; 3]) -> [f32; 4] { [bounds[0].min(at[0]), bounds[1].min(at[2]), bounds[2].max(at[0]), bounds[3].max(at[2])] }
 
 /// The ground that ways to and from a scene can touch, without laying one: a way stays between its ends and the three points that bend it.
-fn reach_of(sortie: Sortie, reach: f32, top: f32, radius: f32, rules: WayRules) -> [f32; 4] {
+/// `reach`, `top` and `tail` are those of the scene, `radius` that of the largest model.
+fn reach_of(sortie: Sortie, reach: f32, top: f32, tail: f32, radius: f32, rules: WayRules) -> [f32; 4] {
     let bounds: [f32; 4] = [sortie.origin[0], sortie.origin[2], sortie.origin[0], sortie.origin[2]]
     let (far, highest): (f32, f32) = (0.0f32, sortie.origin[1] + top.max(0.0f32))
     for actor in sortie.actors { if actor is .Some(own) {
@@ -240,7 +245,7 @@ fn reach_of(sortie: Sortie, reach: f32, top: f32, radius: f32, rules: WayRules) 
     } }
     let bend = (far + reach + top.abs()) * 0.9f32
     if rules.extrapolation <= bend { bend = rules.extrapolation }
-    let bent = bend.abs() * 2.5f32
+    let bent = bend.abs() * 2.5f32 * tail
     around(bounds, reach + bent + radius + leaning(highest.max(HIGHEST_GROUND + rules.elevation) + bent))
 }
 /// The same for one that is laid out.
@@ -315,12 +320,13 @@ fn lay_scene(sortie: Sortie, scene: Scene, models: [Option<u32>; 2], library: ma
         laid.group_travel = laid.group_travel.max(travel)
         laid.planes.push(Plane { track: at, model, wing: actor.wing, out: move out, home: move home, travel, delay: 0.0f32, explodes: library.has_state(model, EXPLODES), requests: [] })
     }
-    laid.total = 2.0f32 * laid.group_travel + scene.duration
+    let group_travel = laid.group_travel
+    laid.total = 2.0f32 * group_travel + scene.duration
     for plane in mut laid.planes {
         let track: view SceneTrack = scene.tracks[plane.track]
-        plane.delay = laid.group_travel - plane.travel
+        plane.delay = group_travel - plane.travel
         for asked in map.models.scenario_requests(scene.events, scene.speed, library, plane.model, track.side, track.among, track.own) {
-            if asked.time <= scene.duration { plane.requests.push(map.models.Request { time: (laid.group_travel + asked.time - plane.delay) / rules.clock_speed, state: asked.state }) }
+            if asked.time <= scene.duration { plane.requests.push(map.models.Request { time: (group_travel + asked.time - plane.delay) / rules.clock_speed, state: asked.state }) }
         }
     }
     laid
@@ -344,7 +350,7 @@ priv fn SceneShown.is_ready(mut own: SceneShown, scene: Scene, given: FlyGiven, 
     if !own.is_measured {
         let radius: f32 = 0.0f32
         for model in models { if model is .Some(at) { radius = radius.max(library.models[at.to_u64()].radius) } }
-        own.bounds = reach_of(own.sortie, scene.reach, scene.top, radius, given.rules.ways)
+        own.bounds = reach_of(own.sortie, scene.reach, scene.top, scene.tail, radius, given.rules.ways)
         own.is_doomed = !std.slice.any(scene.tracks, { track => track.lands && models[track.side.to_u64()] is .Some(_) })
         own.is_measured = true
     }
@@ -421,6 +427,9 @@ fn LaidScene.advance(mut laid: LaidScene, mut round: Round, sortie: Sortie, seed
     .Some(0.0f32)
 }
 
+/// Whether a plane of it explodes that is still to be seen.
+fn LaidScene.is_burning(laid: LaidScene) -> bool { std.slice.any(laid.planes, { plane => match plane.fallen { .Exploding { is_over, .. } => !is_over, _ => false } }) }
+
 /// Where a plane is so far into the round, and how large it is drawn. None while it is not on its way.
 fn LaidScene.stands(laid: LaidScene, plane: Plane, sortie: Sortie, scene: Scene, rules: WayRules, time: f32) -> Option<(content.map.mesh.Transform, f32)> {
     if time < laid.group_travel {
@@ -445,6 +454,8 @@ fn LaidScene.put(mut laid: LaidScene, round: Round, sortie: Sortie, seeds: [u32;
     let ways: view WayRules = given.rules.ways
     let turning = ways.smooth_turn * given.rules.clock_speed.abs()
     for at in 0..laid.planes.len() {
+        // Behind a jump nothing hangs on where it was before, also for a plane that is not on its way yet.
+        if frames is .None { laid.planes[at].eased = .None }
         let .Some((pose, scale)) = laid.stands(laid.planes[at], sortie, scene, ways, time) else { continue }
         let phase = (time - laid.planes[at].delay) / given.rules.clock_speed
         let entry: Option<f32> = if laid.planes[at].fallen is .Exploding { entry: own, .. } { .Some(own) } else { .None }
@@ -508,7 +519,8 @@ pub fn FlightsShown.advance(mut shown: FlightsShown, flights: Flights, aircraft:
     if !room.placed.is_empty() || !shown.crowd.is_empty() {
         shown.crowd.place(stock.library, room.placed, PLANE_TILE)
         shown.crowd.hide(room.hidden)
-        shown.crowd.animate(stock.library, room.clocks, time, eyes.ground, copies)
+        // All of them play on, as in the app: an explosion beside the picture says when the round is over, and planes are heard there too.
+        shown.crowd.animate(stock.library, room.clocks, time, .None, [0.0f32])
     } else { shown.crowd.events.clear() }
     let PictureRoom { placed, hidden, clocks } = move room
     shown.placed = placed
@@ -522,7 +534,8 @@ priv fn SceneShown.fly(mut own: SceneShown, scene: Scene, given: FlyGiven, eyes:
     let is_seen = (is_shown || own.is_doomed) && is_in_view(own.bounds, eyes)
     if !is_seen && !own.is_doomed { return }
     let .Some(time) = own.laid[0].advance(mut own.round, own.sortie, own.seeds, scene, given, crowd, mut finished) else { return }
-    if !is_seen { return }
+    // Out of sight too somebody has to play an explosion, or nobody knows when it is over and the round goes on to its end.
+    if !is_seen && !own.laid[0].is_burning() { return }
     let frames: Option<f32> = if own.seen_at + 1 == picture { given.frames } else { .None }
     own.seen_at = picture
     own.laid[0].put(own.round, own.sortie, own.seeds, scene, given, time, frames, is_shown, mut out)
@@ -546,7 +559,8 @@ priv fn FlightsShown.measure_launches(mut shown: FlightsShown, stock: map.units.
 /// Its model and how long that plays. None while the model is not here.
 fn Launch.played(launch: Launch, stock: map.units.Stock, seed: u32) -> Option<(u32, f32)> needs { sys.maths.C } { if stock.find(launch.entity) is .Here(model) { .Some((model, played_length(stock.library, model, seed))) } else { .None } }
 fn period_of(leaves_after: f32, length: f32) -> f32 { STRIKE * (((leaves_after + length) / STRIKE).floor() + 1.0f32) }
-/// How long a model plays what it begins with. One that goes round for ever counts as nothing, as in the app.
+/// How long a model plays what it begins with: once through for one that goes round. One that has gone over into another state already, or plays
+/// nothing, counts as nothing, as in the app.
 priv fn played_length(library: map.models.Library, model: u32, seed: u32) -> f32 needs { sys.maths.C } {
     let rig: view map.models.Rig = library.models[model.to_u64()].rig
     let player = map.models.Player.new(rig)
@@ -602,6 +616,7 @@ priv fn LaunchShown.explosion(own: LaunchShown, targets: [Option<map.models.Impa
 /// Missiles that came down since the last call, for `StrikesShown.explode`. Called once a picture behind `advance`, also when nobody sees them:
 /// each comes down once.
 pub fn FlightsShown.explosions(mut shown: FlightsShown, flights: Flights, stock: map.units.Stock, time: f32, mut out: Vec<map.models.Impact>) needs { sys.maths.C } {
+    let _ = flights
     shown.measure_launches(stock)
     out.append_copy(shown.finished)
     shown.finished.clear()
@@ -615,8 +630,8 @@ pub fn FlightsShown.explosions(mut shown: FlightsShown, flights: Flights, stock:
     for own in shown.launches {
         if own.model is .None { continue }
         let end = own.launch.leaves_after + own.length
-        if is_opening && end <= 0.0f32 && own.explosion(flights.targets, 0) is .Some(impact) { out.push(impact) }
-        if round_ended(end, own.period, since, time) is .Some(round) && own.explosion(flights.targets, round) is .Some(impact) { out.push(impact) }
+        if is_opening && end <= 0.0f32 && own.explosion(shown.targets, 0) is .Some(impact) { out.push(impact) }
+        if round_ended(end, own.period, since, time) is .Some(round) && own.explosion(shown.targets, round) is .Some(impact) { out.push(impact) }
     }
 }
 
@@ -675,13 +690,14 @@ priv fn Way.with_times(way: Way, start: f32, travel: f32, mut out: Vec<(f32, [f3
 
 /// In how many seconds the next missile comes down on ground that `is_seen`, or infinity.
 pub fn FlightsShown.next_impact(shown: FlightsShown, flights: Flights, time: f32, is_seen: [f32; 4] -> bool) -> f32 {
+    let _ = flights
     let next = std.f32.INFINITY
     for own in shown.launches {
         let .Some(span) = own.launch.targets else { continue }
         if own.model is .None { continue }
         let (first, end) = span.range()
         let hits = false
-        for at in first..end { if !hits && flights.targets[at] is .Some(impact) && is_seen(impact.bounds) { hits = true } }
+        for at in first..end { if !hits && shown.targets[at] is .Some(impact) && is_seen(impact.bounds) { hits = true } }
         if !hits { continue }
         let over = own.launch.leaves_after + own.length
         let into = time.rem_euclid(own.period)
