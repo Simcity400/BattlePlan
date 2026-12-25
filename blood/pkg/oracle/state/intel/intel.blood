@@ -1,0 +1,11 @@
+/// Agencies, operatives, networks, operations, subjects, capitulation, flags and variables.
+namespace oracle.state.intel
+
+/// Groups "intel" (with one inside for each table), AgencyOperationBuffers and IntelSourcePools.
+pub fn compare(captured: oracle.Captured, save: content.save.Save, agency_upgrades: Result<content.military.intelligence.AgencyUpgrades, str>, membership: Result<content.save.PartialMapMembership, str>, mut report: oracle.Report) { sys.missing() }
+
+/// The weights of a country's surrender, counted anew from the save (`--recounted-country`), or why they can't be: held and all core land,
+/// held and all other land.
+pub struct Recount { pub tag: Vec<u8>, pub weights: Result<[i32; 4], str> }
+/// Group "Capitulation surrender inputs". Refuses a recount of a country that the recording lacks.
+pub fn compare_surrender_inputs(captured: oracle.Captured, save: content.save.Save, recount: Option<Recount>, mut report: oracle.Report) { sys.missing() }

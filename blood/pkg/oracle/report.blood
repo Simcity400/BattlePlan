@@ -1,0 +1,478 @@
+/// What a comparison found. Its text is what both apps must print alike, so every word, every order and every count in it matters.
+namespace oracle
+
+/// Labels and subjects that are only written when something is wrong are closures here: `{ => "state ${row.id}.owner" }`. The Rust app
+/// makes the text of each for every row it compares.
+pub struct Report {
+    pub hour: i32
+    pub load_hour: bool
+    /// How often each kind of row was compared.
+    pub countries: u64
+    pub provinces: u64
+    pub states: u64
+    pub divisions: u64
+    pub war_relations: u64
+    pub factions: u64
+    pub faction_members: u64
+    pub players: u64
+    pub land_combats: u64
+    pub fleets: u64
+    pub task_forces: u64
+    pub ships: u64
+    pub naval_combats: u64
+    pub naval_combat_participants: u64
+    pub air_wings: u64
+    pub army_orders: u64
+    pub scalar_checks: u64
+    /// The differences in the order they were found, and the group of each.
+    pub differences: Vec<str>
+    pub difference_owners: Vec<str>
+    pub difference_groups: std.BTreeMap<str, u64>
+    /// What can't be compared, by reason.
+    pub limitations: std.BTreeMap<str, Vec<str>>
+    pub failed_comparisons: std.BTreeMap<str, str>
+    pub active_comparison: Option<str>
+    pub excluded_states: std.BTreeSet<u32>
+    pub membership_skips: std.BTreeMap<str, u64>
+    /// By the name of a table or of a part of one.
+    pub compared_tables: std.BTreeMap<str, u64>
+    /// How many rows each table has, or why it has none.
+    pub recorded_tables: std.BTreeMap<record.tables.Table, Result<u64, str>>
+    pub not_recorded: std.BTreeSet<record.tables.Table>
+    pub deferred_tables: std.BTreeMap<record.tables.Table, str>
+    /// The tables that were read in the compared hour, whether that was all of the daily ones, and whether the intelligence was.
+    pub read_now: std.BTreeSet<record.tables.Table>
+    pub forced_full: bool
+    pub intel_walked: bool
+    /// When each daily table was read last. Nothing for a comparison that does not know: then every group is compared.
+    pub read_hours: Option<std.BTreeMap<record.tables.Table, i32>>
+    /// Groups that were not compared because their tables were not read in this hour, with the hour they were.
+    pub carried: std.BTreeMap<str, Option<i32>>
+    pub display_compared: std.BTreeMap<str, str>
+    pub country_emissions: Option<Vec<content.save.countries.SavedCountryEmission>>
+    pub canonical_country_tags: Option<std.BTreeSet<Vec<u8>>>
+    pub boundary_witness: Vec<str>
+    pub boundary_verdict: Option<str>
+    pub sample_boundary: Option<record.identity.SampleBoundary>
+    pub save_after_frame: Option<str>
+    /// The mount's warning about files outside the recorded content. Q3 sets it when all files are read, right before `text`.
+    pub content_warning: Option<str>
+}
+
+pub fn Report.new(move read_hours: Option<std.BTreeMap<record.tables.Table, i32>>) -> Report {
+    Report {
+        hour: 0, load_hour: false, countries: 0, provinces: 0, states: 0, divisions: 0, war_relations: 0, factions: 0, faction_members: 0, players: 0, land_combats: 0, fleets: 0
+        task_forces: 0, ships: 0, naval_combats: 0, naval_combat_participants: 0, air_wings: 0, army_orders: 0, scalar_checks: 0
+        differences: [], difference_owners: [], difference_groups: std.BTreeMap.new(), limitations: std.BTreeMap.new(), failed_comparisons: std.BTreeMap.new(), active_comparison: .None
+        excluded_states: std.BTreeSet.new(), membership_skips: std.BTreeMap.new(), compared_tables: std.BTreeMap.new(), recorded_tables: std.BTreeMap.new()
+        not_recorded: std.BTreeSet.new(), deferred_tables: std.BTreeMap.new(), read_now: std.BTreeSet.new(), forced_full: false, intel_walked: false, read_hours
+        carried: std.BTreeMap.new(), display_compared: std.BTreeMap.new(), country_emissions: .None, canonical_country_tags: .None
+        boundary_witness: [], boundary_verdict: .None, sample_boundary: .None, save_after_frame: .None, content_warning: .None
+    }
+}
+
+/// Runs one group of comparisons. A refusal is kept under the group's name and stops nothing else. The answer says whether the group went
+/// through. A group whose tables were all carried over from an earlier hour is not run, noted as carried, and counts as gone through.
+///
+/// Groups lie in each other: a difference belongs to the innermost one.
+///
+///     let _ = report.attempt("naval units") { mut report => try compare_naval_units(captured, save, mut report) }
+pub fn Report.attempt(mut report: Report, name: str, compare: (mut Report) -> Result<(), record.Invalid>) -> bool {
+    if report.carried_group(name) is .Some(last_read) {
+        report.carried.insert(name.clone(), last_read)
+        return true
+    }
+    let outer = std.mem.replace(mut report.active_comparison, .Some(name.clone()))
+    let result = compare(mut report)
+    report.active_comparison = move outer
+    if result is .Err(refused) {
+        report.incomplete(name, refused.why)
+        return false
+    }
+    true
+}
+/// The same under the name of a table.
+pub fn Report.attempt_table(mut report: Report, table: record.tables.Table, compare: (mut Report) -> Result<(), record.Invalid>) -> bool {
+    let name = table.name()
+    report.attempt(name) { mut report => compare(mut report) }
+}
+/// Notes why a group is incomplete, behind what is already noted for it.
+pub fn Report.incomplete(mut report: Report, group: str, reason: str) {
+    let earlier = report.failed_comparisons.remove(group)
+    report.failed_comparisons.insert(group.clone(), if earlier is .Some(before) { "$before; $reason" } else { reason.clone() })
+}
+
+/// Notes a difference in the group that runs. `field` names the place.
+///
+///     report.difference("state 5.owner", "GER", "POL")      =>  state 5.owner: replay "GER", save "POL"
+pub fn Report.difference<A: Debug, B: Debug>(mut report: Report, field: str, replay: A, save: B) {
+    let text = "$field: replay "
+    Debug.debug(replay, mut text)
+    text.push(", save ")
+    Debug.debug(save, mut text)
+    let group: str = if report.active_comparison is .Some(name) { name.clone() } else { "direct comparisons" }
+    let count = report.difference_groups.remove(group) ?? 0
+    report.difference_groups.insert(group.clone(), count + 1)
+    report.difference_owners.push(group)
+    report.differences.push(text)
+}
+/// Notes a difference if there is one.
+///
+///     report.equal({ => "${label}.level" }, row.level, saved.level)
+pub fn Report.equal<T: Eq + Debug>(mut report: Report, label: () -> str, actual: T, expected: T) { if actual != expected { report.difference(label(), actual, expected) } }
+/// The same, counted among the exact field comparisons (`eq` in the Rust app).
+pub fn Report.check<T: Eq + Debug>(mut report: Report, label: () -> str, actual: T, expected: T) {
+    report.scalar_checks += 1
+    if actual != expected { report.difference(label(), actual, expected) }
+}
+/// Compares a recorded text with a saved one, which ends at its first NUL. What stands behind the NUL is noted as not comparable.
+pub fn Report.equal_text(mut report: Report, label: () -> str, actual: [u8], saved: [u8]) {
+    let text = content.parser.c_string(actual)
+    if text != saved { report.difference(label(), text, saved) }
+    if text.len() < actual.len() { report.limitation("native text string serialization stops at the first NUL; only the string prefix is comparable and the captured NUL/suffix remain uncheckable", label()) }
+}
+/// A recorded text as a save has it: up to its first NUL. What is cut off is noted, in other words than `equal_text` has.
+pub fn Report.saved_text(mut report: Report, field: () -> str, bytes: [u8]) -> [u8] from { bytes } {
+    let text = content.parser.c_string(bytes)
+    if text.len() < bytes.len() { report.limitation("native text serialization ends at the first NUL; captured trailing bytes are not save-comparable", field()) }
+    text
+}
+
+/// Compares an amount; `raw` gives that of the save. A side that is missing is noted by its own words.
+pub fn Report.scalar(mut report: Report, tag: str, field: str, captured: Option<i64>, saved: Option<i64>) {
+    let .Some(actual) = captured else {
+        report.limitation("captured scalar is explicitly unavailable", "$tag.$field")
+        return
+    }
+    let .Some(expected) = saved else {
+        report.difference("$tag.$field", captured, "missing serialized scalar")
+        return
+    }
+    report.scalar_checks += 1
+    if actual != expected { report.difference("$tag.$field", actual, expected) }
+}
+/// The same for a column that is recorded in steps: the saved amount is rounded first. `column` stands in the report once, with its step.
+pub fn Report.scalar_displayed(mut report: Report, tag: str, field: str, captured: Option<i64>, saved: Option<i64>, column: str, step: record.rows.Step) {
+    if captured is .Some(actual) && saved is .Some(exact) {
+        report.scalar_checks += 1
+        let expected = report.displayed(column, step, exact)
+        if actual != expected { report.difference("$tag.$field", actual, expected) }
+        return
+    }
+    report.scalar(tag, field, captured, saved)
+}
+/// The same with a rule of its own, which `precision` describes.
+pub fn Report.scalar_displayed_by(mut report: Report, tag: str, field: str, captured: Option<i64>, saved: Option<i64>, column: str, precision: str, round: (i64) -> i64) {
+    if captured is .Some(actual) && saved is .Some(exact) {
+        report.scalar_checks += 1
+        if !report.display_compared.contains(column) { report.display_compared.insert(column.clone(), precision.clone()) }
+        let expected = round(exact)
+        if actual != expected { report.difference("$tag.$field", actual, expected) }
+        return
+    }
+    report.scalar(tag, field, captured, saved)
+}
+/// A saved amount rounded as the column is recorded, for checks that compare by themselves.
+pub fn Report.displayed(mut report: Report, column: str, step: record.rows.Step, saved: i64) -> i64 {
+    if !report.display_compared.contains(column) { report.display_compared.insert(column.clone(), described(step)) }
+    step.round(saved)
+}
+/// `0.1 (fixed5, toward zero)`: a step in the game's amounts, which have five decimals. No column has a step of another kind.
+priv fn described(step: record.rows.Step) -> str {
+    let rounding = match step.rounding {
+        .TowardZero => "toward zero"
+        .TowardZeroNonzero => "toward zero, nonzero kept"
+        .HalfAwayFromZero => "half away from zero"
+        .HalfAwayFromZeroNonzero => "half away from zero, nonzero kept"
+    }
+    let digits = ""
+    let rest = step.raw % FIXED_SCALE
+    if rest != 0 { digits.push(".") }
+    while rest != 0 {
+        rest *= 10
+        digits.push("${rest / FIXED_SCALE}")
+        rest = rest % FIXED_SCALE
+    }
+    "${step.raw / FIXED_SCALE}$digits (fixed5, $rounding)"
+}
+priv const FIXED_SCALE: i64 = 100_000
+
+/// The value of a column that older recordings may lack. `name` is the column's. The gap itself is told by `record_tables`, so nothing is
+/// written here in a whole comparison.
+///
+///     if report.recorded(row.population, "States.population", { => "state ${row.id}.population" }) is .Some(population) { .. }
+pub fn Report.recorded<T>(mut report: Report, field: record.rows.Recorded<T>, name: str, subject: () -> str) -> Option<view T> from { field } {
+    match field {
+        .Value(value) => .Some(value)
+        .NotRecorded => {
+            if report.recorded_tables.len() == 0 { report.limitation("$name not recorded", subject()) }
+            .None
+        }
+    }
+}
+/// Whether a value that carries its own hour is from `hour`. Counted; a difference if not.
+pub fn Report.packet_fresh(mut report: Report, label: () -> str, sample_hour: record.tables.base.PacketHour, hour: i32) -> bool {
+    report.scalar_checks += 1
+    if sample_hour.fresh_at(hour) { return true }
+    report.difference("${label()}.sample_hour", sample_hour, hour)
+    false
+}
+
+/// Adds to the count of what was compared.
+pub fn Report.compared(mut report: Report, table: str, rows: u64) {
+    let earlier = report.compared_tables.remove(table) ?? 0
+    report.compared_tables.insert(table.clone(), earlier + rows)
+}
+/// Notes something that a save can't prove. The report shows the subjects of each reason in the order they came.
+pub fn Report.limitation(mut report: Report, reason: str, move subject: str) {
+    let subjects = report.limitations.remove(reason) ?? []
+    subjects.push(subject)
+    report.limitations.insert(reason.clone(), subjects)
+}
+
+/// Every table, by number.
+priv fn each_table(see: (record.tables.Table) -> ()) { for id in 0..record.tables.TABLE_COUNT { if record.tables.Table.of(id.to_u16()) is .Some(table) { see(table) } } }
+
+/// Takes over the hour: its rows by table, the gaps in its columns, and what was read in it. Comes before every comparison.
+pub fn Report.record_tables(mut report: Report, captured: Captured) {
+    let frame: view record.derive.Frame = captured.frame
+    report.hour = frame.hour
+    report.recorded_tables = std.BTreeMap.new()
+    report.not_recorded = std.BTreeSet.new()
+    report.read_now = std.BTreeSet.new()
+    let gaps: std.BTreeMap<str, u64> = std.BTreeMap.new()
+    let (daily, daily_now) = (0u64, 0u64)
+    each_table { table =>
+        let whole = try frame.check_complete(table)
+        let rows = if frame.table(table) is .Some(held) { held.len() } else { 0 }
+        report.recorded_tables.insert(table, if whole is .Err(refused) { .Err(refused.why.clone()) } else { .Ok(rows) })
+        let is_recorded = !(frame.table(table) is .Some(held) && held.stand is .NotRecorded { .. })
+        if !is_recorded { let _ = report.not_recorded.insert(table) }
+        let is_read = daily_read(frame, table)
+        if is_read { let _ = report.read_now.insert(table) }
+        if table != .CountryIntel && is_recorded && table.refresh_slot().is_some() {
+            daily += 1
+            if is_read { daily_now += 1 }
+        }
+        if frame.table(table) is .Some(held) && held.stand.has_rows() {
+            for (field, count) in held.gaps() { gaps.insert("${table.name()}.$field", count) }
+        }
+    }
+    report.forced_full = daily > 0 && daily == daily_now
+    report.intel_walked = daily_read(frame, .CountryIntel)
+    gaps.for_each { name, count => report.limitation("$name not recorded", "$name: $count rows not recorded") }
+    for table in [record.tables.Table.LexicalTokens, .ScriptVariables, .ScriptVariableNames, .ScriptVariableValues] {
+        if frame.table(table) is .Some(held) && held.stand is .Unavailable { reason } {
+            report.limitation("explicitly unavailable source remains unverified and makes the overall comparison incomplete; the recorded reason identifies the missing proof or failed read", "${table.name()}: $reason")
+        }
+    }
+}
+/// Whether the hour is the first after a load, which certifies more.
+pub fn Report.set_load_hour(mut report: Report, branch: record.records.BranchStart) { report.load_hour = is_load_hour(branch, report.hour) }
+pub fn is_load_hour(branch: record.records.BranchStart, hour: i32) -> bool { branch.reason == .LoadSignal && branch.loaded_hour == .Some(hour) && branch.first_hour == hour }
+/// Whether the table is as of this hour: read by its rule, or against it.
+pub fn Report.refresh_is_current(report: Report, table: record.tables.Table, hour: i32) -> bool {
+    let cadence = table.cadence()
+    cadence == .Static || cadence.is_refresh(hour) || report.read_now.contains(table)
+}
+/// The same for the compared hour, with the exception that the intelligence has.
+pub fn Report.read_at_hour(report: Report, table: record.tables.Table) -> bool {
+    if report.full_refresh() { return true }
+    if table == .CountryIntel { report.intel_walked } else { report.refresh_is_current(table, report.hour) }
+}
+/// Whether all daily tables were read in the hour.
+pub fn Report.full_refresh(report: Report) -> bool { report.forced_full }
+/// Notes that the owners of a sliced table that were not read now are not compared.
+pub fn Report.carried_owners(mut report: Report, table: record.tables.Table, oldest: Option<i32>) {
+    if report.read_hours.is_some() { report.carried.insert("${table.name()} (owners not read at this hour)", oldest) }
+}
+
+/// The tables behind a group, by the last word of its name.
+priv fn group_tables(name: str) -> Vec<record.tables.Table> {
+    let from = name.len()
+    while from > 0 && name.byte(from - 1) != ' ' { from -= 1 }
+    let last: view str = name[from..]
+    // Every table begins with a capital letter. The checks of the air bases make thousands of groups that end in something else.
+    if last.is_empty() || last.byte(0) < 'A' || last.byte(0) > 'Z' { return [] }
+    match last {
+        "IntelSourcePools" => [.IntelSources, .IntelContributions]
+        "Deployment" => [.DeploymentConveyors, .DeploymentLines, .DeploymentManpower, .DeploymentEquipment]
+        "ArmyUpgrades" => [.ArmyUpgradeGroups, .ArmyUpgradeRequests, .ArmyUpgradeDeliveries, .ArmyUpgradeProduced]
+        "Variants" => [.VariantDefinitions, .VariantModules, .VariantStats, .VariantUpgrades]
+        "IndustrialOrganisations" => [.IndustrialOrganisations, .IndustrialOrganisationHistory]
+        _ => {
+            let own: Vec<record.tables.Table> = []
+            each_table { table => if table.name() == last { own.push(table) } }
+            own
+        }
+    }
+}
+/// When the tables of a group were read last, if all are daily ones and none was read in this hour. Nothing for a group to compare.
+priv fn Report.carried_group(report: Report, name: str) -> Option<Option<i32>> {
+    let .Some(read_hours) = report.read_hours else { return .None }
+    if report.full_refresh() { return .None }
+    let tables = group_tables(name)
+    if tables.is_empty() { return .None }
+    let last: Option<i32> = .None
+    for table in tables {
+        if table.refresh_slot() is .None || report.read_at_hour(table) { return .None }
+        if read_hours.get_cloned(table) is .Some(hour) && (last is .None || last is .Some(earlier) && earlier < hour) { last = .Some(hour) }
+    }
+    .Some(last)
+}
+
+/// Takes over which countries of the save count.
+pub fn Report.record_country_emissions(mut report: Report, save: content.save.Save) {
+    report.country_emissions = save.country_emissions.clone()
+    report.canonical_country_tags = .None
+    let .Some(emissions) = save.country_emissions else { return }
+    let tags: std.BTreeSet<Vec<u8>> = std.BTreeSet.new()
+    for emission in emissions { if emission.identity.actual is .Canonical(_) { let _ = tags.insert(emission.identity.tag.clone()) } }
+    report.canonical_country_tags = .Some(tags)
+}
+/// Whether a tag of the save stands for a country of its own, so that the recording must have it. Every one does when the save came without
+/// its table. Rust's `canonical_countries` is this question at each country:
+///
+///     save.countries.for_each { tag, country => if report.is_canonical(tag) { .. } }
+pub fn Report.is_canonical(report: Report, tag: [u8]) -> bool { if report.canonical_country_tags is .Some(tags) { tags.contains(tag.to_vec()) } else { true } }
+/// Notes that the other values of the reserved country are not compared.
+pub fn Report.refuse_uncaptured_reserved_operands(mut report: Report) {
+    let tags: std.BTreeSet<Vec<u8>> = std.BTreeSet.new()
+    if report.country_emissions is .Some(emissions) {
+        for emission in emissions { if emission.identity.actual == .Reserved { let _ = tags.insert(emission.identity.tag.clone()) } }
+    }
+    tags.for_each { tag =>
+        report.failed_comparisons.insert(
+            "reserved country ${std.text.from_utf8_lossy(tag)} uncaptured save operands",
+            "the admitted reserved country has no canonical country capture; original_tag, positional intel and certified land theatres are compared separately, but its other saved country operands remain unverified"
+        )
+    }
+}
+
+/// Notes what is left out because the content says of some states no more than that they are unreadable. `affected` are those that matter to
+/// the group and `skipped` how many of its rows.
+pub fn Report.membership_skip(mut report: Report, group: str, skipped: u64, membership: content.save.PartialMapMembership, affected: std.BTreeSet<u32>) {
+    membership.excluded_states.for_each { id, _ => let _ = report.excluded_states.insert(id) }
+    if skipped == 0 { return }
+    report.membership_skips.insert(group.clone(), skipped)
+    report.limitation(
+        "excluded state history leaves membership unknown for $group; dependent comparisons are skipped",
+        "$group: $skipped rows with membership-dependent comparisons skipped; ${state_exclusions(membership, affected)}"
+    )
+}
+pub fn Report.membership_content(mut report: Report, membership: content.save.PartialMapMembership) {
+    membership.excluded_states.for_each { id, _ => let _ = report.excluded_states.insert(id) }
+    if report.excluded_states.len() != 0 {
+        let told = "${membership.excluded_states.len()} excluded states: ${state_exclusions(membership, report.excluded_states)}"
+        report.limitation("content state-history exclusions make membership coverage incomplete", told)
+    }
+    for note in membership.notes { report.limitation("state-history reader notes", note.clone()) }
+}
+/// The states with the file and the reasons of each. The same membership named all of them.
+priv fn state_exclusions(membership: content.save.PartialMapMembership, affected: std.BTreeSet<u32>) -> str {
+    let told: Vec<str> = []
+    affected.for_each { id =>
+        let excluded = membership.excluded_states.get_view(id)
+        assert excluded.is_some()
+        if excluded is .Some(state) { told.push("state $id (${state.file}: ${std.text.join(state.reasons, "; ")})") }
+    }
+    std.text.join(told, ", ")
+}
+
+/// A refusal that says more than that a table is not there: the recorder's own checks failed.
+priv fn is_contained(reason: str) -> bool { reason.contains("spool validation failed: ") || reason.contains("hook family ") }
+/// How many tables should be there and are not.
+pub fn Report.unavailable_tables(report: Report) -> u64 {
+    let count: u64 = 0
+    report.recorded_tables.for_each { table, rows =>
+        if rows is .Err(reason) && !table.is_retired() && !report.not_recorded.contains(table) && (!report.deferred_tables.contains(table) || is_contained(reason)) { count += 1 }
+    }
+    count
+}
+priv fn Report.is_whole(report: Report, unavailable: u64) -> bool { unavailable == 0 && report.failed_comparisons.len() == 0 && report.excluded_states.len() == 0 }
+
+/// The whole report, each line with its end.
+pub fn Report.text(report: Report) -> str {
+    let out = ""
+    if report.content_warning is .Some(warning) { out.push("Warning: $warning\n") }
+    if report.save_after_frame is .Some(boundary) { out.push("Warning: $boundary\n") }
+    let kinds: u64 = 0
+    each_table { table => if !table.is_retired() { kinds += 1 } }
+    // The version of the rows, as in the Rust app, and not that of the file.
+    out.push("Replay format ${record.spool.ROW_FORMAT}: comparison checks $kinds table types\n")
+    out.push("Compared: ${report.provinces} provinces, ${report.states} states, ${report.divisions} divisions, ${report.war_relations} war relations, ${report.factions} factions, ${report.faction_members} faction members, ${report.countries} countries, ${report.scalar_checks} exact field comparisons\n")
+    out.push("Map tables: ${report.players} uniquely matched players, ${report.land_combats} land combats, ${report.fleets} fleets, ${report.task_forces} task forces, ${report.ships} ships\n")
+    out.push("Map tables: ${report.naval_combats} naval combats, ${report.naval_combat_participants} naval combat participants, ${report.air_wings} air wings, ${report.army_orders} army orders\n")
+    out.push("Differences: ${report.differences.len()}\n")
+    report.difference_groups.for_each { group, count => out.push("  Differences $group: $count\n") }
+    report.push_coverage(mut out)
+    report.carried.for_each { group, last_read =>
+        if last_read is .Some(hour) { out.push("  $group: carried, not compared (last read hour $hour)\n") } else { out.push("  $group: carried, not compared (read hour unknown)\n") }
+    }
+    report.compared_tables.for_each { table, rows => out.push("Compared $table: $rows\n") }
+    if report.display_compared.len() != 0 {
+        out.push("Compared at display precision (${report.display_compared.len()} columns; the save's exact value is rounded with the recorded step):\n")
+        report.display_compared.for_each { column, precision => out.push("  $column: $precision\n") }
+    }
+    if report.recorded_tables.len() != 0 {
+        out.push("Recorded table coverage (row counts alone do not establish save comparison):\n")
+        report.recorded_tables.for_each { table, rows => out.push("  ${table.name()}: ${report.coverage_of(table, rows)}\n") }
+    }
+    report.failed_comparisons.for_each { group, reason => out.push("  Comparison $group incomplete: $reason\n") }
+    report.push_differences(mut out)
+    if report.sample_boundary is .Some(boundary) {
+        out.push("Boundary witness (engine allocation counters, ${boundary.name()} session, at the compared frame taken as settled by a refresh):\n")
+    } else { out.push("Boundary witness (engine allocation counters at the sampled tick):\n") }
+    if report.boundary_verdict is .Some(verdict) { out.push("  $verdict\n") } else { out.push("  not evaluated; the counter comparison itself failed and is listed above\n") }
+    for line in report.boundary_witness { out.push("  $line\n") }
+    out.push("Limitations:\n")
+    report.limitations.for_each { reason, subjects =>
+        out.push("  $reason: ${subjects.len()} entries\n")
+        for subject in subjects { out.push("    $subject\n") }
+    }
+    out
+}
+/// What the report says of one table.
+priv fn Report.coverage_of(report: Report, table: record.tables.Table, rows: Result<u64, str>) -> str {
+    match rows {
+        .Ok(count) => "$count rows"
+        .Err(reason) => {
+            if table.is_retired() { return "retired, not compared ($reason)" }
+            if report.deferred_tables.get_cloned(table) is .Some(deferred) && !is_contained(reason) { return "publication deferred ($deferred)" }
+            reason.clone()
+        }
+    }
+}
+priv fn Report.push_coverage(report: Report, mut out: str) {
+    let unavailable = report.unavailable_tables()
+    out.push("Comparison status for recorded-format coverage: ${if report.is_whole(unavailable) { "complete" } else { "incomplete" }}; $unavailable table availability issues; ${report.failed_comparisons.len()} failed or skipped comparison groups; ${report.membership_skips.len()} groups with membership exclusions")
+    if report.excluded_states.len() != 0 {
+        let skipped: u64 = 0
+        report.membership_skips.for_each { _, rows => skipped += rows }
+        out.push("; ${report.excluded_states.len()} excluded states; $skipped rows with membership-dependent comparisons skipped")
+    }
+    if report.carried.len() != 0 { out.push("; ${report.carried.len()} comparison groups or sliced scopes carried, not compared (not read at hour ${report.hour})") }
+    out.push("\n")
+}
+/// The differences by group; within one in the order they were found.
+priv fn Report.push_differences(report: Report, mut out: str) {
+    if report.differences.is_empty() { return }
+    out.push("All ${report.differences.len()} differences, by group:\n")
+    let grouped: std.BTreeMap<str, Vec<u64>> = std.BTreeMap.new()
+    for at in 0..report.differences.len() {
+        let places = grouped.remove(report.difference_owners[at]) ?? []
+        places.push(at)
+        grouped.insert(report.difference_owners[at].clone(), places)
+    }
+    grouped.for_each { group, places =>
+        out.push("  $group: ${places.len()} differences\n")
+        for at in places { out.push("    ${report.differences[at]}\n") }
+    }
+}
+/// Refuses, with the counts, unless everything was compared and nothing differs. The command ends with this.
+pub fn Report.outcome(report: Report) fails { record.Invalid } {
+    let unavailable = report.unavailable_tables()
+    let is_whole = report.is_whole(unavailable)
+    if report.differences.is_empty() && is_whole { return }
+    fail invalid("oracle: ${report.differences.len()} differences; $unavailable unavailable, truncated or invalid tables; ${report.failed_comparisons.len()} failed or skipped comparison groups; ${report.membership_skips.len()} groups with membership exclusions; comparison ${if is_whole { "completed" } else { "incomplete" }}")
+}

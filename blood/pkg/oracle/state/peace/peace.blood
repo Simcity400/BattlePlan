@@ -1,0 +1,312 @@
+/// Peace conferences.
+namespace oracle.state.peace
+
+/// Groups PeaceBids and PeaceSettlements. A finished conference is gone from the save, so the hours before are asked, one by one and back
+/// to the last in which it still sat; as a rule that is one hour.
+pub fn compare(past: oracle.Past, captured: oracle.Captured, save: content.save.Save, mut report: oracle.Report) needs { record.file.Reading, std.tasks.Tasks } {
+    let _ = report.attempt_table(.PeaceBids) { mut report => try compare_bids(captured, save, mut report) }
+    let _ = report.attempt_table(.PeaceSettlements) { mut report => try compare_recorded(past, captured, save, mut report) }
+}
+
+/// Notes a difference in the words that these two groups have in the Rust app: each side is written with `{:?}` first, and the report shows
+/// that text in quotes.
+priv fn same<T: Eq + oracle.Debug>(mut report: oracle.Report, label: () -> str, recorded: T, saved: T) { if recorded != saved { report.difference(label(), oracle.debugged(recorded), oracle.debugged(saved)) } }
+
+/// Refuses a conference of which the recorder could not read everything.
+priv fn check_available(row: record.tables.domains.wars.PeaceSettlementRow) fails { record.Invalid } {
+    if row.failure is .None && row.omitted == 0 { return }
+    let why = if row.failure is .Some(bytes) { std.text.from_utf8_lossy(bytes) } else { "" }
+    fail oracle.invalid("conference ${conference_text(row.conference)} unavailable (at least ${row.omitted} unread operands): $why")
+}
+priv fn conference_text(conference: Option<u64>) -> str { if conference is .Some(id) { "$id" } else { "with no recorded identity" } }
+
+priv fn compare_bids(captured: oracle.Captured, save: content.save.Save, mut report: oracle.Report) fails { record.Invalid } {
+    let rows: Vec<record.tables.domains.wars.PeaceSettlementRow> = captured.frame.complete_in(.PeaceBids)?
+    let .Some(conferences) = oracle.there(save.projects.conferences) else { fail oracle.invalid("save lacks peace conference manager") }
+    let countries = captured.countries()?
+    let tokens = captured.tokens(mut report)?
+    let seen: std.BTreeSet<u64> = std.BTreeSet.new()
+    let count: u64 = 0
+    for row in rows {
+        check_available(row)?
+        if row.hour != .Some(captured.frame.hour) { fail oracle.invalid("peace bids are not from the oracle hour") }
+        let id = row.conference ?? 0
+        if id == 0 { fail oracle.invalid("peace bids lack conference identity") }
+        if !seen.insert(id) { fail oracle.invalid("duplicate peace bid conference") }
+        let .Some(conference) = conferences.get_view(id) else {
+            report.difference("PeaceBids $id", "recorded", "absent from save")
+            continue
+        }
+        count += compare_conference(row, id, conference, countries, tokens, mut report)?
+    }
+    conferences.for_each { id, _ => if !seen.contains(id) { report.difference("PeaceBids $id", "absent from replay", "saved conference") } }
+    report.compared("PeaceBids", count)
+    report.limitation(
+        "peace bids compare nonempty country groups in writer order and each turn's ordered actions and cached type names; tag text cannot certify raw reference bits; enabled flags cannot certify noncanonical raw bytes; empty groups and turns, participant aggregates, finalized hour and puppet auxiliary are not action operands compared here",
+        "PeaceBids"
+    )
+}
+/// Answers how many actions were compared.
+priv fn compare_conference(row: record.tables.domains.wars.PeaceSettlementRow, id: u64, conference: content.save.projects.Conference, countries: oracle.Countries, tokens: oracle.Tokens, mut report: oracle.Report) -> u64 fails { record.Invalid } {
+    let groups: std.BTreeMap<Vec<u8>, Vec<u64>> = std.BTreeMap.new()
+    let order: Vec<Vec<u8>> = []
+    for at in 0..row.actions.len() {
+        let .Some(tag) = countries.tag(row.actions[at].country)? else { fail oracle.invalid("peace bid country is null") }
+        let own = groups.remove(tag) ?? []
+        own.push(at)
+        groups.insert(tag.to_owned(), own)
+        if order.is_empty() || order[order.len() - 1].view_of() != tag.view_of() { order.push(tag.to_owned()) }
+    }
+    let saved_order: Vec<Vec<u8>> = []
+    for tag in conference.bid_countries { if conference.bids.get_view(tag) is .Some(turns) && turns.any({ turn => !turn.actions.is_empty() }) { saved_order.push(tag.clone()) } }
+    same(mut report, { => "PeaceBids $id.country_group_order" }, order, saved_order)
+    let count: u64 = 0
+    conference.bids.for_each { tag, turns =>
+        let own = groups.remove(tag) ?? []
+        let name = std.text.from_utf8_lossy(tag)
+        let expected: u64 = 0
+        for turn in turns { expected += turn.actions.len() }
+        same(mut report, { => "PeaceBids $id $name.action_count" }, own.len(), expected)
+        let next: u64 = 0
+        for turn in 0..turns.len() {
+            for ordinal in 0..turns[turn].actions.len() {
+                if next < own.len() {
+                    let place = Place { turn, ordinal, country: turns[turn].country.clone() }
+                    compare_action("PeaceBids $id $name turn $turn action $ordinal", row.actions[own[next]], place, turns[turn].actions[ordinal], countries, tokens, mut report)?
+                    count += 1
+                }
+                next += 1
+            }
+        }
+    }
+    groups.for_each { tag, _ => report.difference("PeaceBids $id ${std.text.from_utf8_lossy(tag)}", "recorded actions", "absent from save history") }
+    count
+}
+/// Where an action stands in the save.
+priv struct Place { turn: u64, ordinal: u64, country: Option<Vec<u8>> }
+priv fn compare_action(label: str, action: record.tables.domains.wars.SettledPeaceAction, place: Place, saved: content.save.projects.PeaceAction, countries: oracle.Countries, tokens: oracle.Tokens, mut report: oracle.Report) fails { record.Invalid } {
+    same(mut report, { => "$label.turn" }, action.turn.to_u64(), place.turn)
+    same(mut report, { => "$label.ordinal" }, action.ordinal.to_u64(), place.ordinal)
+    same(mut report, { => "$label.country" }, countries.tag(action.country)?, oracle.lent(place.country))
+    let .Some(token) = tokens.word(action.token) else { fail oracle.invalid("peace action token is not in the recorded dictionary") }
+    same(mut report, { => "$label.token" }, token.view_of(), saved.token.view_of())
+    if action.cached_name.is_some() { same(mut report, { => "$label.cached_name" }, action.cached_name, saved.name) } else { report.limitation("Peace action cached type name is not recorded", label.clone()) }
+    same(mut report, { => "$label.taker" }, countries.tag(action.taker)?, oracle.lent(saved.taker))
+    same(mut report, { => "$label.giver" }, countries.tag(action.giver)?, oracle.lent(saved.giver))
+    same(mut report, { => "$label.negotiator" }, countries.tag(action.negotiator)?, oracle.lent(saved.negotiator))
+    same(mut report, { => "$label.status" }, action.status, saved.status)
+    same(mut report, { => "$label.cost" }, action.cost, saved.cost)
+    same(mut report, { => "$label.state" }, action.state, saved.state)
+    let flags: Option<[bool; 4]> = if action.flags is .Some(own) { .Some([own[0] != 0, own[1] != 0, own[2] != 0, own[3] != 0]) } else { .None }
+    // The game writes the four flags only for an action with a state or with one of them set.
+    let is_written = saved.state.is_some() || saved.flags[0] || saved.flags[1] || saved.flags[2] || saved.flags[3]
+    let written: Option<[bool; 4]> = if is_written { .Some(saved.flags) } else { .None }
+    same(mut report, { => "$label.flags" }, flags, written)
+    let operand: Option<view Vec<u8>> = if action.country_operand is .Some(raw) { countries.tag(raw)? } else { .None }
+    same(mut report, { => "$label.country_operand" }, operand, if saved.puppet.is_some() { oracle.lent(saved.puppet) } else { oracle.lent(saved.liberate) })
+    let ship: Option<u64> = if action.ship == .Some(0) { .None } else { action.ship }
+    same(mut report, { => "$label.ship" }, ship, saved.ship)
+    if action.ratio is .Some(raw) && saved.ratio is .Some(decimal) { same(mut report, { => "$label.ratio" }, raw, decimal.raw) } else if action.ratio.is_some() || saved.ratio.is_some() {
+        report.difference("$label.ratio", oracle.debugged(action.ratio), oracle.debugged(saved.ratio))
+    }
+}
+
+/// The way back through the hours of a branch. It ends at the first hour of the branch and at a loss of events: what lay behind one can't
+/// be followed.
+priv struct Way { branch: u64, first: Option<i32>, losses: Vec<(i32, i32)>, crossed: Option<(i32, i32)> }
+/// The tables of the conferences at an hour of the way, or nothing behind its end.
+priv fn frame_at(past: oracle.Past, mut way: Way, hour: i32) -> Option<record.derive.Frame> needs { record.file.Reading, std.tasks.Tasks } fails { record.Invalid } {
+    if !(way.first is .Some(first) && hour >= first) { return .None }
+    if way.losses.find_index({ loss => loss.0 == hour }) is .Some(at) {
+        way.crossed = .Some(way.losses[at])
+        return .None
+    }
+    let .Hour(frame) = past.tables_at(way.branch, hour, [.PeaceBids, .PeaceSettlements, .PeaceConferences])? else { fail oracle.invalid(UNSEEN.clone()) }
+    .Some(frame.take())
+}
+priv const UNSEEN: str = "previous hourly PeaceBids sample unavailable; finalized-conference completeness cannot be certified"
+priv fn hour_before(hour: i32) -> Option<i32> { if hour == std.i32.MIN { .None } else { .Some(hour - 1) } }
+/// Whether the recorder could not take over the finished conferences in this hour, because the game was still writing one.
+priv fn is_busy(frame: record.derive.Frame) -> bool { frame.table(.PeaceSettlements) is .Some(held) && held.stand is .Unavailable { reason } && reason == record.tables.domains.wars.PEACE_DRAIN_BUSY }
+
+priv fn compare_recorded(past: oracle.Past, captured: oracle.Captured, save: content.save.Save, mut report: oracle.Report) needs { record.file.Reading, std.tasks.Tasks } fails { record.Invalid } {
+    let first: Option<i32> = .None
+    if past.campaign.records.branches.find_index({ start => start.id == captured.branch }) is .Some(at) { first = .Some(past.campaign.records.branches[at].first_hour) }
+    let way = Way { branch: captured.branch, first, losses: past.campaign.event_losses(captured.branch), crossed: .None }
+    compare_settlements(past, mut way, captured, save, mut report)?
+    if way.crossed is .Some((after, lost)) {
+        report.limitation("a recorded event loss (the recorder was detached) lies between these reads; conferences resident before it and finalized across it have no certified finalizer capture", "PeaceSettlements between the reads of hours $after and $lost")
+    }
+}
+
+/// The settlements of the compared hour, and how many the recorder counted as lost beside them.
+priv fn census(frame: record.derive.Frame) -> (Vec<record.tables.domains.wars.PeaceSettlementRow>, u64) fails { record.Invalid } {
+    let .Some(held) = frame.table(.PeaceSettlements) else { fail oracle.invalid(record.derive.NOT_SELECTED.clone()) }
+    match held.stand {
+        .Complete => (held.rows(frame.hour)?, 0)
+        .Truncated { missing } => {
+            let rows: Vec<record.tables.domains.wars.PeaceSettlementRow> = held.rows(frame.hour)?
+            let operands: u64 = 0
+            for row in rows { operands = operands.saturating_add(row.omitted) }
+            (rows, missing.to_u64().saturating_sub(operands))
+        }
+        .Unavailable { reason } => {
+            if !is_busy(frame) { fail oracle.invalid(reason.clone()) }
+            ([], 0)
+        }
+        .NotRecorded { capture } => fail oracle.invalid("PeaceSettlements is not recorded in a ${if capture == .Full { "full" } else { "map" }} recording")
+    }
+}
+
+/// The conferences that still sat in an earlier hour.
+priv fn resident_in(frame: record.derive.Frame) -> std.BTreeSet<u64> fails { record.Invalid } {
+    let bids: Vec<record.tables.domains.wars.PeaceSettlementRow> = frame.complete_in(.PeaceBids)?
+    let ids: std.BTreeSet<u64> = std.BTreeSet.new()
+    for bid in bids {
+        let id = bid.conference ?? 0
+        if id == 0 { fail oracle.invalid("previous peace bid lacks conference identity") }
+        let _ = ids.insert(id)
+    }
+    ids
+}
+
+/// What became of conferences that are gone: those whose settlement an earlier hour has, and those that were finished before anybody looked.
+priv struct Fate { finalized: std.BTreeSet<u64>, before_observation: std.BTreeSet<u64> }
+priv fn earlier_fate(past: oracle.Past, mut way: Way, from: i32, gone: std.BTreeSet<u64>) -> Fate needs { record.file.Reading, std.tasks.Tasks } fails { record.Invalid } {
+    let fate = Fate { finalized: std.BTreeSet.new(), before_observation: std.BTreeSet.new() }
+    let resident = gone.to_vec_cloned()
+    let hour = from
+    while !resident.is_empty() {
+        let .Some(prior) = frame_at(past, mut way, hour)? else { break }
+        let ids = resident_in(prior)?
+        resident = [id for id in resident if ids.contains(id)]
+        if !resident.is_empty() && !is_busy(prior) {
+            let rows: Vec<record.tables.domains.wars.PeaceSettlementRow> = prior.complete_in(.PeaceSettlements)?
+            for row in rows {
+                let .Some(id) = row.conference else { continue }
+                if !resident.contains(id) { continue }
+                check_available(row)?
+                let .Some(observed) = row.hour else { fail oracle.invalid("peace settlement hour unavailable") }
+                let earliest = hour.saturating_sub(1)
+                if observed < earliest { earliest = busy_since(past, mut way, hour, earliest)? }
+                if observed > hour || observed < earliest { fail oracle.invalid("settlement publication is outside the recorded busy-drain span") }
+                resident = [other for other in resident if other != id]
+                let _ = fate.finalized.insert(id)
+            }
+        }
+        fate.before_observation = std.BTreeSet.new()
+        let sitting: Vec<record.tables.domains.politics.PeaceConferenceRow> = (try prior.complete<record.tables.domains.politics.PeaceConferenceRow>()).ok() ?? []
+        for row in sitting { if row.finalized != 0 && resident.contains(row.id) { let _ = fate.before_observation.insert(row.id) } }
+        let .Some(previous) = hour_before(hour) else { break }
+        hour = previous
+    }
+    fate
+}
+/// The first of the hours before `hour` from which on the recorder found the game busy without a break; `otherwise` when there is none.
+priv fn busy_since(past: oracle.Past, mut way: Way, hour: i32, otherwise: i32) -> i32 needs { record.file.Reading, std.tasks.Tasks } fails { record.Invalid } {
+    let earliest = otherwise
+    let next = hour_before(hour)
+    while next is .Some(at) {
+        let .Some(witness) = frame_at(past, mut way, at)? else { break }
+        witness.check_complete(.PeaceBids)?
+        earliest = at
+        if !is_busy(witness) { break }
+        next = hour_before(at)
+    }
+    earliest
+}
+
+priv fn compare_settlements(past: oracle.Past, mut way: Way, captured: oracle.Captured, save: content.save.Save, mut report: oracle.Report) needs { record.file.Reading, std.tasks.Tasks } fails { record.Invalid } {
+    let now = captured.frame.hour
+    report.limitation("PeaceSettlements destroyed-actions limitation: normal finalization destroys bidding turns and ordered actions before a completed save; a completed save cannot independently certify action types, order, negotiators or operands.", "PeaceSettlements")
+    let (settled, losses) = census(captured.frame)?
+    let known: std.BTreeSet<u64> = std.BTreeSet.new()
+    for row in settled { if row.conference is .Some(id) { let _ = known.insert(id) } }
+    let gone: std.BTreeSet<u64> = std.BTreeSet.new()
+    let earliest = now.saturating_sub(1)
+    let next = hour_before(now)
+    while next is .Some(hour) {
+        let .Some(prior) = frame_at(past, mut way, hour)? else {
+            report.limitation(UNSEEN, "PeaceSettlements")
+            break
+        }
+        earliest = hour
+        let .Some(roster) = oracle.there(save.projects.conferences) else { fail oracle.invalid("save lacks peace conference manager for settlement completeness") }
+        resident_in(prior)?.for_each { id => if !roster.contains(id) && !known.contains(id) { let _ = gone.insert(id) } }
+        if !is_busy(prior) { break }
+        next = hour_before(hour)
+    }
+    let fate = earlier_fate(past, mut way, earliest, gone)?
+    let lost = [id for id in gone.to_vec_cloned() if !fate.finalized.contains(id) && !fate.before_observation.contains(id)]
+    fate.before_observation.for_each { id => report.limitation("conference already finalized at the branch's first resident read; its pre-observation finalizer capture cannot be certified", "PeaceSettlements $id") }
+    report.compared("PeaceSettlements previously finalized resident conferences", fate.finalized.len())
+    if is_busy(captured.frame) {
+        report.deferred_tables.insert(.PeaceSettlements, record.tables.domains.wars.PEACE_DRAIN_BUSY.clone())
+        report.compared("PeaceSettlements conferences deferred by busy drain", lost.len())
+        report.limitation("peace finalizer busy lease at drain defers owned publication until a successful drain", "PeaceSettlements")
+        return
+    }
+    let counted: u64 = 0
+    for id in lost {
+        if counted < losses { counted += 1 } else { report.difference("PeaceSettlements $id.finalized capture", "no settlement row or counted loss", "previous PeaceBids conference absent from save roster") }
+    }
+    report.compared("PeaceSettlements finalized conferences with counted losses", counted)
+    report.compared("PeaceSettlements finalized conference census", lost.len() + known.len() + fate.finalized.len())
+    let countries = captured.countries()?
+    captured.frame.check_complete(.PeaceSettlements)?
+    let outcome = outcome_of(settled, now, earliest, mut report)?
+    compare_outcome(outcome, save, countries, mut report)?
+}
+
+/// Who holds a state and whose subject a country is after all settlements of the hour: the last one counts.
+priv struct Outcome { states: std.BTreeMap<i32, u32>, subjects: std.BTreeMap<u32, u32> }
+priv fn outcome_of(rows: [record.tables.domains.wars.PeaceSettlementRow], now: i32, earliest: i32, mut report: oracle.Report) -> Outcome fails { record.Invalid } {
+    let outcome = Outcome { states: std.BTreeMap.new(), subjects: std.BTreeMap.new() }
+    let previous: Option<u64> = .None
+    for row in rows {
+        check_available(row)?
+        if (row.conference ?? 0) == 0 { fail oracle.invalid("peace settlement identity unavailable") }
+        if previous is .Some(sequence) && row.sequence <= sequence { fail oracle.invalid("peace settlement sequence is not strictly increasing") }
+        previous = .Some(row.sequence)
+        let .Some(hour) = row.hour else { fail oracle.invalid("peace settlement hour unavailable") }
+        if hour > now || hour < earliest { fail oracle.invalid("settlement publication is outside the recorded busy-drain span") }
+        if hour < now.saturating_sub(1) {
+            report.compared("PeaceSettlements events published after busy drain", 1)
+            report.limitation("peace finalizer busy leases at preceding drains deferred this event until the recorded publication hour", "PeaceSettlements ${conference_text(row.conference)}: finalized hour $hour, published hour $now")
+        }
+        for transfer in row.transfers { outcome.states.insert(transfer.state, transfer.taker) }
+        for subject in row.subjects { outcome.subjects.insert(subject.subject, subject.overlord) }
+    }
+    outcome
+}
+priv fn compare_outcome(outcome: Outcome, save: content.save.Save, countries: oracle.Countries, mut report: oracle.Report) fails { record.Invalid } {
+    outcome.states.for_each { state, raw =>
+        if state < 0 { fail oracle.invalid("peace outcome has a negative state id") }
+        let id = state.to_u32()
+        let recipient = countries.tag(raw)?
+        if recipient is .None { fail oracle.invalid("settled state recipient is null") }
+        let .Some(saved) = save.states.get_view(id) else { fail oracle.invalid("settled state $id absent from save") }
+        same(mut report, { => "PeaceSettlements state $id.owner" }, recipient, oracle.lent(saved.owner))
+    }
+    let overlords: std.BTreeMap<Vec<u8>, std.BTreeSet<Vec<u8>>> = std.BTreeMap.new()
+    save.intel.countries.for_each { _, country =>
+        if country.diplomacy is .Some(diplomacy) && diplomacy.subjects is .Some(subjects) {
+            for subject in subjects {
+                if subject.cancel || subject.end_date.is_some() { continue }
+                let own = overlords.remove(subject.second) ?? std.BTreeSet.new()
+                let _ = own.insert(subject.first.clone())
+                overlords.insert(subject.second.clone(), own)
+            }
+        }
+    }
+    outcome.subjects.for_each { subject, overlord =>
+        let .Some(first) = countries.tag(overlord)? else { fail oracle.invalid("settled overlord is null") }
+        let .Some(second) = countries.tag(subject)? else { fail oracle.invalid("settled subject is null") }
+        let settled: std.BTreeSet<Vec<u8>> = std.BTreeSet.new()
+        let _ = settled.insert(first.to_owned())
+        same(mut report, { => "PeaceSettlements ${oracle.shown(second)}.subject overlords" }, settled, overlords.get_cloned(second) ?? std.BTreeSet.new())
+    }
+    report.compared("PeaceSettlements retained state owners", outcome.states.len())
+    report.compared("PeaceSettlements retained subjects", outcome.subjects.len())
+    report.limitation("settlement outcomes compare final recipients with the first following save; unrelated scripted outcomes and earlier intermediate transfers have no independent settlement attribution in a completed save", "PeaceSettlements")
+}
