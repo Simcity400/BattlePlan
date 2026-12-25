@@ -435,7 +435,7 @@ priv fn FindBox.field_rect(own: FindBox) -> Option<([f32; 4], map.gui.files.Spot
     let .Some(spot) = window.named_path(FIELD) else { return .None }
     let .Some(edit) = window.element(spot).edit_box() else { return .None }
     let (at, size, origin) = (edit.position(), edit.size(), own.board[0].window.position())
-    .Some(([(origin[0] + at[0]).to_f32(), (origin[1] + at[1]).to_f32(), size[0].to_f32(), size[1].to_f32()], spot))
+    .Some(([origin[0].wrapping_add(at[0]).to_f32(), origin[1].wrapping_add(at[1]).to_f32(), size[0].to_f32(), size[1].to_f32()], spot))
 }
 priv fn FindBox.place(mut own: FindBox) {
     let placed: Vec<Placed> = []

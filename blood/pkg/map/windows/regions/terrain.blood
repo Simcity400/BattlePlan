@@ -76,7 +76,7 @@ fn Ground.text(ground: Ground, province: u32, mut gaps: GroundGaps) -> str fails
 priv fn Ground.sea_text(ground: Ground, province: u32, mut gaps: GroundGaps) -> str fails { content.Refused } {
     let basis = ground.rows.world.basis()
     let named: Option<str> = .None
-    if (try map.cards.ways_of(ground.rows.world)) is .Ok(ways) && ways.areas.get_cloned(province) is .Some(area) && basis.regions.get_view(area) is .Some(own) { named = own.naval_terrain.clone() }
+    if map.windows.naval_combat.region_of(ground.rows.world, province) is .Some(area) && basis.regions.get_view(area) is .Some(own) { named = own.naval_terrain.clone() }
     let .Some(at) = basis.terrain.naval_category(named) else { fail map.cards.refused("the terrain database declares no ocean") }
     ground.prefix(basis.terrain.categories[at].name, mut gaps.dropped)?
 }

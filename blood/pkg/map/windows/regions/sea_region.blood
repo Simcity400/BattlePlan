@@ -251,11 +251,7 @@ priv fn score_share(part: i64, total: i64) -> i64 {
 
 // Convoys
 
-/// The kinds of what convoys sail for, and the way of a route over the sea.
-priv const SUPPLY_TRANSFER: u8 = 1
-priv const IMPORT: u8 = 2
-priv const LEND_LEASE: u8 = 4
-priv const MARKET: u8 = 6
+/// The way of a route over the sea.
 priv const NAVAL_ROUTE: u8 = 2
 
 /// How many convoys of each country sail through the region, by slot, or why nobody can say. All countries are counted in one walk; Rust walks once for each enemy.
@@ -274,7 +270,8 @@ priv fn Sea.convoys(sea: Sea) -> Convoys fails { content.Refused } {
     // Many clients share a route.
     let known: Map<RouteKey, Result<bool, str>> = Map.new()
     for row in clients {
-        let whose = match row.category { 2 | 1 => row.owner, 4 | 6 => row.other, _ => continue }
+        // Supplies (1) and imports (2) sail for their owner, lend-lease (4) and the market (6) for the other side.
+        let whose = match row.category { 1 | 2 => row.owner, 4 | 6 => row.other, _ => continue }
         sea.add_convoys(links.slot(whose), row.convoys_assigned, RouteKey { class: row.route_class, country: row.route_country, other: row.route_other }, mut known, mut out)
     }
     for row in origins { if row.list == 0 { sea.add_convoys(links.slot(row.country), row.convoys_assigned, RouteKey { class: 0, country: row.country, other: row.state }, mut known, mut out) } }
@@ -425,6 +422,7 @@ priv fn Sea.terrain_text(sea: Sea, mut dropped: Vec<str>) -> str fails { content
     let name = "ocean"
     if own.naval_terrain is .Some(named) && sea.desk.world.basis().terrain.categories.any({ kind => kind.name.view_of() == std.bytes.of_str(named).view_of() }) { name = named.clone() }
     let ground = ground_of(sea.desk)
+    map.cards.told(try sea.desk.frame.check_complete(.Countries))?
     if ground.definitions.gap() is .Some(why) { fail map.cards.refused(why) }
     ground.prefix(name, mut dropped)?
 }

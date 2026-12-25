@@ -45,7 +45,7 @@ fn Facts.say(facts: Facts, key: str, arguments: [(str, content.texts.localisatio
 /// The state's name for a text that needs it.
 fn Facts.state_name(facts: Facts) -> str fails { content.Refused } { read_of(facts.name)?.to_owned() }
 /// The strategic region that the province lies in.
-fn Facts.area(facts: Facts) -> u32 fails { content.Refused } { map.cards.present(map.cards.ways_of(facts.desk.world)?.areas.get_cloned(facts.province.id), "province ${facts.province.id} has no strategic region")? }
+fn Facts.area(facts: Facts) -> u32 fails { content.Refused } { map.cards.present(map.windows.naval_combat.region_of(facts.desk.world, facts.province.id), "province ${facts.province.id} has no strategic region")? }
 /// The provinces of the state, as the files list them.
 fn Facts.members(facts: Facts) -> [u32] from { facts } fails { content.Refused } {
     let .Some(own) = facts.desk.world.basis().states.get(facts.state.id) else { fail map.cards.refused("state ${facts.state.id} has no provinces in the content") }
@@ -408,8 +408,7 @@ priv fn Facts.show_resources(facts: Facts, mut out: map.windows.land_combat.host
 priv fn Facts.resource_rows(facts: Facts, mut out: map.windows.land_combat.host.Bindings) -> Vec<map.windows.land_combat.host.Values> fails { content.Refused } {
     let (frame, run) = (facts.frame(), facts.desk.at.run)
     let known = map.cards.cards_of(facts.desk.world)?.resources()?
-    let types: view Option<content.names.buildings.Buildings> = facts.desk.world.basis().names.buildings
-    let .Some(buildings) = types else { fail map.cards.refused("the recorded building types are not read") }
+    let .Some(buildings) = map.cards.there_in(facts.desk.world.basis().names.buildings) else { fail map.cards.refused("the recorded building types are not read") }
     let words = map.cards.told(try map.base.sight.ResourceWords.read(frame, run, buildings))?
     let hour = map.cards.told(try map.base.sight.ResourceHour.read(frame, run, known, words))?
     let amounts = map.cards.told(try hour.state_amounts(facts.state.id))?

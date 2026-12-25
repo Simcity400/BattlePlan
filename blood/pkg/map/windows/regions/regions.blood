@@ -173,7 +173,7 @@ pub struct RegionRoom {
 }
 pub fn RegionRoom.new() -> RegionRoom { RegionRoom { temperatures: map.cards.Temperatures.new(), ways: map.counters.naval.SeaWays.new() } }
 
-/// The columns of the window of a state, besides those that names of provinces, resources and temperatures need.
+/// The columns of the window of a state, besides those that names of countries, resources and temperatures need.
 priv const STATE_READS: [record.derive.Reads; 28] = [
     record.derive.Reads { table: .Provinces, columns: "state owner controller victory_points" }, record.derive.Reads { table: .ProvinceNames, columns: "name" }
     record.derive.Reads { table: .States, columns: "owner controller custom_name owner_name population marked_owners" }, record.derive.Reads { table: .SimulationFeatures, columns: "dlc_mask" }
@@ -213,7 +213,8 @@ priv const AIR_READS: [record.derive.Reads; 21] = [
 /// The columns that the window of a selection is read from, besides `map.windows.land_combat.host.DESK_READS`. Nothing for a selection that is none of the three. A list made anew with each call: for the
 /// thread that reads, never for the loop of a frame.
 ///
-/// The window of a state that holds a province of a strait's rule needs `strait_reads` as well.
+/// The window of a state that holds a province of a strait's rule needs `strait_reads` as well. The window of a sea region also asks when NavalSupremacy was read, which no column tells: whoever makes the frame
+/// notes it at each hour (`record.derive.note_sampled`), or who rules the sea is refused.
 ///
 /// ```blood
 /// let asked = reads(.State(province))          // provinces, states, buildings, resistance, weather and so on
@@ -223,6 +224,7 @@ pub fn reads(selection: map.reads.combat.Selection) -> Vec<record.derive.Reads> 
     match selection {
         .State(_) => {
             map.cards.join_reads(mut out, STATE_READS)
+            map.cards.join_reads(mut out, record.derive.names.READS)
             map.cards.join_reads(mut out, map.base.sight.RESOURCE_READS)
             map.cards.join_reads(mut out, map.base.sight.RESOURCE_WORD_READS)
             map.cards.join_reads(mut out, map.cards.TEMPERATURE_READS)
@@ -231,6 +233,7 @@ pub fn reads(selection: map.reads.combat.Selection) -> Vec<record.derive.Reads> 
         }
         .NavalRegion(_) => {
             map.cards.join_reads(mut out, SEA_READS)
+            map.cards.join_reads(mut out, record.derive.names.READS)
             map.cards.join_reads(mut out, map.cards.CLOCK_READS)
             map.cards.join_reads(mut out, map.cards.DOMINANCE_READS)
             map.cards.join_reads(mut out, map.cards.MINE_SHARE_READS)
@@ -243,6 +246,7 @@ pub fn reads(selection: map.reads.combat.Selection) -> Vec<record.derive.Reads> 
         }
         .AirRegion(_) => {
             map.cards.join_reads(mut out, AIR_READS)
+            map.cards.join_reads(mut out, record.derive.names.READS)
             map.cards.join_reads(mut out, map.cards.CLOCK_READS)
             map.cards.join_reads(mut out, map.cards.REGIONAL_DETECTION_READS)
             map.cards.join_reads(mut out, map.reads.air.DETECTION_READS)
@@ -299,8 +303,7 @@ pub fn wants_scripts(rows: map.cards.RowsGiven, viewer: u32, selection: map.read
         .AirRegion(_) | .Land(_) | .Naval(_) | .NavalResult(_) => return false
     }
     if required_rule(rows.world, province) is .Ok(.Some(_)) { return true }
-    let types: view Option<content.names.buildings.Buildings> = rows.world.basis().names.buildings
-    if types is .Some(own) && has_conditions(own) { return true }
+    if map.cards.there_in(rows.world.basis().names.buildings) is .Some(own) && has_conditions(own) { return true }
     // Without its rows nobody can say who holds the state: then the window refuses those lines anyway.
     (try holds_against_resistance(rows, viewer, province)).ok() ?? false
 }

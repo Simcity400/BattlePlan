@@ -115,7 +115,7 @@ fn world_point(point: [f32; 2], image: [i32; 4], land: [i32; 2]) -> Option<[f32;
 fn crowds(size: [i32; 2], view_: [i32; 2]) -> bool { size[0].to_i64() * 2 > view_[0].to_i64() || size[1].to_i64() * 3 > view_[1].to_i64() }
 /// Whether a rectangle reaches into the corner that it takes.
 fn meets_corner(rect: [f32; 4], size: [i32; 2], view_: [i32; 2]) -> bool {
-    let (left, top) = ((view_[0] - size[0]).to_f32(), (view_[1] - size[1]).to_f32())
+    let (left, top) = (view_[0].wrapping_sub(size[0]).to_f32(), view_[1].wrapping_sub(size[1]).to_f32())
     rect[2] > 0.0f32 && rect[3] > 0.0f32 && rect[0] + rect[2] > left && rect[1] + rect[3] > top && rect[0] < view_[0].to_f32() && rect[1] < view_[1].to_f32()
 }
 
@@ -207,7 +207,7 @@ fn SmallMap.press(mut own: SmallMap, over: Option<Control>, press: MapPress, has
 /// Lets the window rest where the player has not moved it: out, unless it is too large for the screen or meets the open window. `beside` is how far the larger bar pushes it.
 priv fn SmallMap.rest(mut own: SmallMap, frame: map.gui.files.Frame, view_: [i32; 2], beside: f32, window: Option<view map.windows.land_combat.host.Footprint>) {
     if own.is_chosen { return }
-    let size: [i32; 2] = [view_[0] - frame.at[0] - beside.round().to_i32(), view_[1] - frame.at[1]]
+    let size: [i32; 2] = [view_[0].wrapping_sub(frame.at[0]).wrapping_sub(beside.round().to_i32()), view_[1].wrapping_sub(frame.at[1])]
     let is_met = match window { .Some(ground) => ground.any({ rect => meets_corner(rect, size, view_) }), .None => false }
     if own.rested == .Some((view_, size, is_met)) { return }
     own.slide = SlideState { is_open: !crowds(size, view_) && !is_met, start: .None }
@@ -244,7 +244,7 @@ fn SmallMap.present(mut own: SmallMap, given: ControlsGiven, now: map.windows.la
         .Err(why) => { own.place_refused.insert("its slide is withheld: $why", 1) }
     }
     own.turns = 0
-    slide = slide + beside.round().to_i32()
+    slide = slide.wrapping_add(beside.round().to_i32())
     own.measure(now, mut walk)
     own.cut_border(now, mut walk)
     own.follow_camera(given)
@@ -255,7 +255,7 @@ fn SmallMap.present(mut own: SmallMap, given: ControlsGiven, now: map.windows.la
         own.board[0].version += 1
         own.write()
     }
-    let origin: [i32; 2] = [frame.at[0] + slide, frame.at[1]]
+    let origin: [i32; 2] = [frame.at[0].wrapping_add(slide), frame.at[1]]
     let is_moved = own.board[0].window.position() != origin
     own.board[0].window.place_at(origin)
     let input: Option<map.gui.files.PointerInput> = .None
@@ -310,7 +310,7 @@ priv fn missing_art(art: map.gui.sprites.Art, name: [u8]) -> Option<str> {
 priv fn SmallMap.cut_border(mut own: SmallMap, now: map.windows.land_combat.host.WindowPicture, mut walk: map.gui.files.Walk) {
     let .Some(picture) = own.picture else { return }
     let .Some(border) = own.board[0].window.window().named_path(BORDER) else { return }
-    let cut: Option<[i32; 4]> = .Some([picture[0], picture[1], picture[0] + picture[2], picture[1] + picture[3]])
+    let cut: Option<[i32; 4]> = .Some([picture[0], picture[1], picture[0].wrapping_add(picture[2]), picture[1].wrapping_add(picture[3])])
     if own.board[0].window.instance().control_of(own.board[0].window.window(), border).clip == cut { return }
     let refused: Vec<map.gui.files.Refusal> = []
     own.board[0].window.with_instance({ mut instance, window =>
@@ -382,7 +382,7 @@ priv fn SmallMap.place(mut own: SmallMap, origin: [i32; 2]) {
     own.image = .None
     if own.board[0].window.layout() is .None { return }
     if own.picture is .Some(picture) {
-        let image: [i32; 4] = [origin[0] + picture[0], origin[1] + picture[1], picture[2], picture[3]]
+        let image: [i32; 4] = [origin[0].wrapping_add(picture[0]), origin[1].wrapping_add(picture[1]), picture[2], picture[3]]
         own.image = .Some(image)
         own.placed.push(Placed.plain(.Minimap(.World), [image[0].to_f32(), image[1].to_f32(), image[2].to_f32(), image[3].to_f32()]))
     }

@@ -86,8 +86,10 @@ pub fn draw_chart(
     let window = own.window()
     let .Some(spot) = window.named_path(CHART) else { fail map.cards.refused("air history chart control is absent from the content") }
     let .Some(layout) = own.instance().layout() else { fail map.cards.refused("air history chart has no native layout region") }
+    // A layout names elements of one path by the first of them.
+    let known = window.element(spot).known
     let place: Option<([f32; 4], Option<[i32; 4]>)> = .None
-    for area in layout.regions { if place is .None && area.path == spot { place = .Some((area.rect, area.clip)) } }
+    for area in layout.regions { if place is .None && area.path == known { place = .Some((area.rect, area.clip)) } }
     let .Some((rect, clip)) = place else { fail map.cards.refused("air history chart has no native layout region") }
     if !is_seen(rect, clip) { return }
     let .Some(icon) = window.element(spot).icon() else { fail map.cards.refused("air history chart: air history chart is not an icon") }
@@ -96,7 +98,7 @@ pub fn draw_chart(
     let .Some((effect, half_width)) = line else { fail map.cards.refused("air history chart: line chart $name is not loaded") }
     let origin = own.position()
     let at: [f32; 4] = [rect[0] + origin[0].to_f32(), rect[1] + origin[1].to_f32(), rect[2], rect[3]]
-    let scissor: Option<[i32; 4]> = if clip is .Some(own_clip) { .Some([own_clip[0] + origin[0], own_clip[1] + origin[1], own_clip[2] + origin[0], own_clip[3] + origin[1]]) } else { .None }
+    let scissor: Option<[i32; 4]> = if clip is .Some(own_clip) { .Some([own_clip[0].wrapping_add(origin[0]), own_clip[1].wrapping_add(origin[1]), own_clip[2].wrapping_add(origin[0]), own_clip[3].wrapping_add(origin[1])]) } else { .None }
     // Where the chart lies in the window and how large it is drawn counts like another value; where the window stands is `origin`.
     let laid_as = version
     for part in [rect[0], rect[1], rect[2], rect[3]] { laid_as = mixed(laid_as, part) }

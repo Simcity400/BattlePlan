@@ -83,7 +83,7 @@ priv fn history_rows(frame: record.derive.Frame, country: u32, area: u32, level:
 @derive(Copy)
 priv struct Palette { channels: [u32], colors: [[f32; 4]], scale: f32 }
 priv fn palette_of(desk: map.windows.land_combat.host.Desk) -> Palette from { desk } fails { content.Refused } {
-    let tables = desk.program_tables()?
+    let tables = desk.program_tables() catch { content.Refused { .. } => fail map.cards.refused("air graph palette needs the game's executable tables") }
     let channels = tables.air_graph_channels.get_view() catch { gap => fail map.cards.refused("${gap.part} withheld: ${gap.reason}") }
     let colors = tables.air_graph_colors.get_view() catch { gap => fail map.cards.refused("${gap.part} withheld: ${gap.reason}") }
     let scale = tables.air_graph_scale.get_view() catch { gap => fail map.cards.refused("${gap.part} withheld: ${gap.reason}") }
