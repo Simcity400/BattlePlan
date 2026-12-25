@@ -1,0 +1,54 @@
+Unit W5: pkg/widget/breakdown, pkg/widget/matrix, pkg/widget/lanes, and what they share in pkg/widget/heat; cuts, dates, lists and told in pkg/widget/family
+commit       bac6fb91b1 on blood/W5, with the joined branch as of a61bb3884d in it; what follows it changes a comment, a test, parity/W5.toml and this file.
+             Merged again afterwards with 49c4bfd6cd (V1, V2, G1): in what widgets stand on, that merge only took a second type for pictures out of draw/icons, which no widget used
+             A build of the state with that comment has another checksum; it was compared on the set without AGAIN as well: 6 of 6 parts, 9341453 lines, 0 differ
+reference    the crates of the same commit, with w5-reference and w5-models laid in and the named faults repaired by blood/apps/parity/W5/reference.py
+compiler     as in blood/toolchain/pin.toml, and the patched one. The judged programs are those that ship (--final: an empty store, ThinLTO)
+machines     both sides ran on Boat (Wine 9), the views too: there the Rust app's own page read the recordings and our copy of the game
+
+COMPARED (the commands are in W5.toml). A frame goes as in the app: inputs, a build where one is due, the step, and then it is looked at.
+Made-up widgets in seven sets (AGAIN: none, 21 to 26), release program: 42 of 42 parts, 11900 widgets, 64387358 lines, 0 differ, 0 broken runs
+  breakdowns     set without AGAIN: 933064 lines, 0 differ; all sets: 6920707 lines, 0 differ in 0 of 2100 widgets
+  matrices       set without AGAIN: 2116614 lines, 0 differ; all sets: 13167195 lines, 0 differ in 0 of 2100 widgets
+  cells          set without AGAIN: 932115 lines, 0 differ; all sets: 6556214 lines, 0 differ in 0 of 1400 widgets
+  lanes          set without AGAIN: 1701410 lines, 0 differ; all sets: 12310812 lines, 0 differ in 0 of 2100 widgets
+  held-lanes     set without AGAIN: 1745513 lines, 0 differ; all sets: 11842851 lines, 0 differ in 0 of 2100 widgets
+  held-matrices  set without AGAIN: 1912737 lines, 0 differ; all sets: 13589579 lines, 0 differ in 0 of 2100 widgets
+The set without AGAIN built with the patched compiler: 3 of 6 parts, 3566589 lines, 0 differ; the other 3 parts asked again after their machine had run out of memory: each answer is the same file, byte for byte
+The set without AGAIN with BLOOD_RT_SCRUB=1: 6 of 6 parts, 9341453 lines, 0 differ
+The set without AGAIN with BLOOD_RT_GUARD=1: 6 of 6 parts, 9341453 lines, 0 differ
+Views of the recording long8 (GER), release: 44 of 44, 264 widgets, 1863805 lines, 0 differ
+Views of the recording long8 (GER), patched: 44 of 44, 264 widgets, 1863805 lines, 0 differ
+Views of the recording uk8 (ENG), release: 41 of 44, 246 widgets, 2044195 lines, 0 differ
+Views of the recording uk8 (ENG), patched: 41 of 44, 246 widgets, 2044195 lines, 0 differ
+weather-by-region (3 views) is not available at any hour of uk8, in the Rust app too.
+Before the review the drivers looked at a sheet right after a build, before the step. Seen like that, what eases on a slot that moves stands at another place than in the Rust app for that
+moment; nobody sees it. The set without AGAIN, the only one that was compared then, showed neither that nor the four faults of ours that the reviewer found. So the sets are named here.
+
+THE COST: the table in W5.toml
+
+TESTS (pkg/widget/breakdown, matrix, lanes, heat, family)
+  as they are          40 passed, 0 failed in 5 of 5 folders
+  BLOOD_RT_SCRUB=1     40 passed, 0 failed in 5 of 5 folders
+  --guard              40 passed, 0 failed in 5 of 5 folders
+  BLOOD_CPU=generic    40 passed, 0 failed in 5 of 5 folders
+  PATCHED=1            40 passed, 0 failed in 5 of 5 folders
+check: ok with both compilers. lint of these folders and apps/parity/W5: 0 findings.
+
+WRONG VALUES, like the slips that the review found or that are near them, in one release program from an empty store, and each with the unit tests where the comparison's first set does not show it
+  a a lane that was let go stays lifted, in the place it was dragged to: found, held-lanes: 1675330 lines differ
+  b a lane is put down by the gap of a widget that is not zoomed: found, held-lanes: 659 lines differ
+  c a lane is held after the distance of a widget that is not zoomed: found, held-lanes: 661289 lines differ
+  d a lane that is held keeps its cut: found, held-lanes: 564 lines differ
+  e a row is held after the distance of a widget that is not zoomed: found, held-matrices: 1058201 lines differ
+  f an opened cell is left at an hour in which it has no parts: found, matrices: 977768 lines differ
+  g a key right behind the click scrolls the parts of the cell: not in set 0; found by a unit test (1 failed)
+  h the cell that was left does not shrink: found, cells: 6 lines differ
+  i a ring keeps the part of the keyboard lit when the pointer moves: found, breakdowns: 3348 lines differ
+  j a saved place that is held again is not shown from its beginning: not in set 0; found by a unit test (1 failed)
+  k the names of entries that are left out stay as they were: not in set 0; found by a unit test (1 failed)
+  l a click counts by the distance of a widget that is not zoomed: not in set 0; found by a unit test (1 failed)
+  m a lane is put down by where the lanes are scrolled to with it among them: not in set 0; found by a unit test (1 failed)
+  n an order of a row that is gone is not asked for: not in set 0; found by a unit test (1 failed)
+  the right program: equal in 5 of 5 jobs
+The 62 wrong values of the first round (59 found) were run against the drivers as they were before; they stand in the history of this file (e2e67614bb).

@@ -154,7 +154,6 @@ LOOPS = {
 }
 
 
-# What a pixel stage is given, and what it does with it.
 ABILITIES = {
     "Prim": ("VS_OUTPUT v, uint p : SV_PrimitiveID", "return v.col * ( p & 3 );"),
     "Samp": ("VS_OUTPUT v, uint p : SV_SampleIndex", "return v.col * p;"),
@@ -175,7 +174,6 @@ ABILITIES = {
 FUNCTIONS = {
     "NoInline": ("[noinline] float4 Far( float2 p, int n )\n\t\t{\n\t\t\treturn mul( Many[n], float4( p, 0, 1 ) );\n\t\t}\n\n\t\t", "return Far( v.uv, 1 ) + Far( v.uv.yx, Count & 3 );"),
     "StepKill": ("int Step( float x )\n\t\t{\n\t\t\tif( x > 90.0f ) discard;\n\t\t\treturn 1;\n\t\t}\n\n\t\t", "float s = 0; int i = 0; for( i = 0; i < 5; i += Step( s ) ) { s += Bones[i].x; } return s.xxxx;"),
-    # Zeros that nobody wrote down: a static without a value, a struct that is set to nothing, in arithmetic on written numbers.
     "NullPlain": ("static float Held;\n\t\tstatic float4 Kept;\n\n\t\t", "return ( 0.5f + Held ) * v.col + ( 2.0f - Kept.y );"),
     "NullSum": ("static float Held;\n\n\t\t", "precise float a = 0.5f + Held; return a * v.col;"),
     "NullScale": ("static float Held;\n\n\t\t", "precise float3 a = float3( 1, 2, 3 ) * Held; return float4( a, 1 ) + v.col;"),
@@ -186,8 +184,6 @@ FUNCTIONS = {
     "NullLoop": ("", "VS_OUTPUT o = (VS_OUTPUT)0; float s = 0; for( int i = 0; i < 3; ++i ) { s += ( o.uv.x + 0.5f ) * Tone[i]; if( i > 0 ) o.uv.x = 0.25f - o.uv.y; } return s * v.col;"),
     "LoopReturn": ("float4 Find( float x )\n\t\t{\n\t\t\tfor( int i = 0; i < 5; ++i ) { float4 c = Bones[i] * x; if( c.x > 0.7f ) return c; }\n\t\t\treturn Tone;\n\t\t}\n\n\t\t", "return Find( v.uv.x ) + Find( v.uv.y );"),
 }
-# The texel beside a place, the one at the place, and the one beside it with the step in the place. They have one vertex stage, so that their
-# pictures can be laid side by side; BESIDE in compare.py says which have to be equal.
 READS = {
     "Beside": "return Plain_Texture.Load( int3( v.uv * 8, 0 ), int2( 1, 2 ) ) + Moved_Texture.Load( int3( v.uv * 8, Count & 1 ), int2( -1, 1 ) );",
     "Unmoved": "return Plain_Texture.Load( int3( v.uv * 8, 0 ) ) + Moved_Texture.Load( int3( v.uv * 8, Count & 1 ) );",

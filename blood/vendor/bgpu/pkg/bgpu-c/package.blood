@@ -1,0 +1,22 @@
+/// bgpu as the C library that wgpu-native is: the functions of webgpu.h and wgpu.h which blood/pkg/wgpu calls, by the same names,
+/// with the same records and meanings, and those that blood/libs/wgpu-native adds. The program is the same with either library: the
+/// file that lies beside it decides. tools/blood/bgpu.py builds it: from the namespace `bgpu_c.any` for Windows, and for Linux from the
+/// whole package, which adds on_elf.blood.
+///
+/// What it does otherwise: a handle that is used after its release is refused as a value and named, where wgpu-native ends the
+/// program. A mistake inside the library loses the card instead of the program, unless a handle was asked for.
+Package {
+    name: "bgpu_c"
+    src: "."
+    caps: []
+    deps: [
+        Dep { name: "bgpu_core", allow_ffi: true }
+        Dep { name: "bgpu_hal", allow_ffi: true }
+        Dep { name: "bgpu_types" }
+        Dep { name: "bnaga" }
+    ]
+    ffi: Ffi {
+        symbols: ["wgpu*", "bgpu_c_*", "noted_wgpu*", "free"]
+        common: Link { c_sources: ["native/library.c"], c_flags: ["-std=c17", "-Wall", "-Wextra", "-Werror"] }
+    }
+}

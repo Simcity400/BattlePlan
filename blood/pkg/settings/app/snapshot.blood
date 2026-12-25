@@ -1,0 +1,257 @@
+/// The state of the app in short, as an agent reads it.
+namespace settings.app
+
+@derive(Eq, game.json.Serde)
+pub struct ShownCampaign { pub role: settings.campaigns.Role, pub recording: settings.campaigns.RecordingId, pub name: str, pub path: settings.paths.Path, pub branch: u64, pub first: i32, pub last: i32 }
+@derive(Copy, Eq, game.json.Serde)
+pub struct HistoryEntry { pub id: u64, pub first: i32, pub last: i32, pub main: bool, pub fork: Option<i32> }
+@derive(Eq, game.json.Serde)
+pub struct CampaignState {
+    pub role: settings.campaigns.Role
+    pub state: str
+    pub path: Option<settings.paths.Path>
+    pub recording: Option<settings.campaigns.RecordingId>
+    pub name: Option<str>
+    pub branch: Option<u64>
+    pub branches: Vec<HistoryEntry>
+    pub why: Option<str>
+}
+@derive(Eq, game.json.Serde)
+pub struct StateAndWhy { pub state: str, pub why: Option<str> }
+@derive(Eq, game.json.Serde)
+pub struct LibraryState { pub state: str, pub folder: Option<settings.paths.Path>, pub entries: Vec<settings.library.Entry>, pub unread: Vec<settings.library.Entry>, pub why: Option<str>, pub edit: StateAndWhy }
+@derive(Eq, game.json.Serde)
+pub struct PlaybackState {
+    pub state: str
+    pub branch: Option<u64>
+    pub position: Option<f64>
+    pub hour: Option<i32>
+    pub playing: bool
+    pub hours_per_second: Option<f64>
+    pub speed: str
+    pub first: Option<i32>
+    pub last: Option<i32>
+}
+@derive(Eq, game.json.Serde)
+pub struct HeaderState { pub role: settings.campaigns.Role, pub state: str, pub tag: Option<str>, pub slot: Option<u32> }
+@derive(Eq, game.json.Serde)
+pub struct WidgetState {
+    pub placement: settings.pages.PlacementId
+    pub kind: str
+    pub view: str
+    pub title: str
+    pub cell: settings.pages.Cell
+    pub rect: settings.pages.Rect
+    pub frame: str
+    pub popover: Option<Popover>
+    pub undo_seconds: Option<f64>
+}
+@derive(Eq, game.json.Serde)
+pub struct PageState {
+    pub id: settings.pages.PageId
+    pub label: str
+    pub state: str
+    pub layout: str
+    pub unsaved: bool
+    pub derived: bool
+    pub height: f32
+    pub widgets: Vec<WidgetState>
+    pub expanded: Option<settings.pages.PlacementId>
+}
+@derive(Eq, game.json.Serde)
+pub struct PageEntry { pub id: settings.pages.PageId, pub label: str, pub unsaved: bool }
+@derive(Eq, game.json.Serde)
+pub struct MapState {
+    pub place: Option<settings.map.MapSurface>
+    pub state: str
+    pub recording: Option<settings.campaigns.RecordingId>
+    pub branch: Option<u64>
+    pub camera: settings.map.CameraMode
+    pub why: Option<str>
+}
+@derive(Eq, game.json.Serde)
+pub struct PopOutState { pub state: str, pub why: Option<str>, pub refused: Option<str> }
+/// All three, unlike in the settings file.
+@derive(Eq, game.json.Serde)
+pub struct FoldersView { pub game: Option<settings.paths.Path>, pub user: Option<settings.paths.Path>, pub recordings: Option<settings.paths.Path> }
+priv fn folders_view(folders: settings.choices.Folders) -> FoldersView { FoldersView { game: folders.game.clone(), user: folders.user.clone(), recordings: folders.recordings.clone() } }
+@derive(Eq, game.json.Serde)
+pub struct SettingsView { pub folders: FoldersView, pub session: FoldersView, pub appearance: settings.choices.Appearance, pub map: settings.choices.MapSettings }
+@derive(Eq, game.json.Serde)
+pub struct Writes { pub settings: StateAndWhy, pub layouts: StateAndWhy, pub notes: StateAndWhy }
+@derive(Eq, game.json.Serde)
+pub struct ExportState { pub state: str, pub recording: Option<settings.campaigns.RecordingId>, pub why: Option<str>, pub output: Option<settings.paths.Path>, pub viewport: Option<[u32; 2]> }
+@derive(Eq, game.json.Serde)
+pub struct UpdateState { pub state: str, pub version: Option<str>, pub why: Option<str> }
+@derive(Eq, game.json.Serde)
+pub struct PromptState { pub title: str, pub detail: str }
+@derive(Eq, game.json.Serde)
+pub struct LeavingState { pub state: str, pub prompt: Option<PromptState> }
+@derive(Eq, game.json.Serde)
+pub struct InputState { pub state: str, pub focus: Surface }
+/// A request that is still open. The agent can wait for it.
+@derive(Eq, game.json.Serde)
+pub struct Awaited { @game.json.Serde(rename: "for") pub request: str, @game.json.Serde(leave_out: true) pub role: Option<settings.campaigns.Role>, pub token: settings.machine.Token }
+@derive(Eq, game.json.Serde)
+pub struct Snapshot {
+    pub location: Location
+    pub shown: Option<ShownCampaign>
+    pub campaigns: Vec<CampaignState>
+    pub library: LibraryState
+    pub playback: PlaybackState
+    pub header_countries: Vec<HeaderState>
+    pub page: PageState
+    pub pages: Vec<PageEntry>
+    pub map: Option<MapState>
+    pub popout: PopOutState
+    pub notices: Vec<settings.machine.Notice>
+    pub settings: SettingsView
+    pub unsaved: Vec<Item>
+    pub writes: Writes
+    pub export: ExportState
+    pub update: UpdateState
+    pub leaving: LeavingState
+    pub theme_editor: str
+    pub files: str
+    pub input: InputState
+    pub awaiting: Vec<Awaited>
+}
+
+priv fn await(mut out: Vec<Awaited>, request: str, role: Option<settings.campaigns.Role>, token: Option<settings.machine.Token>) { if token is .Some(own) { out.push(Awaited { request: request.clone(), role, token: own }) } }
+pub fn App.awaiting(app: App) -> Vec<Awaited> {
+    let out: Vec<Awaited> = []
+    for role in app.campaigns.roles() { if app.campaigns.slot(role) is .Some(slot) { await(mut out, "Campaign", .Some(role), slot.awaited()) } }
+    for held in app.headers { await(mut out, "HeaderCountry", .Some(held.role), held.header.awaited()) }
+    await(mut out, "Map", .None, app.map.awaited())
+    await(mut out, "PopOut", .None, app.popout.awaited())
+    await(mut out, "Library", .None, app.library.awaited())
+    await(mut out, "Edits", .None, app.edits.awaited())
+    await(mut out, "Folders", .None, app.folders_asked())
+    await(mut out, "Layouts", .None, app.layouts.awaited())
+    await(mut out, "Settings", .None, app.settings.awaited())
+    await(mut out, "Notes", .None, app.notes.awaited())
+    for token in app.export.awaited() { await(mut out, "Export", .None, .Some(token)) }
+    await(mut out, "Update", .None, app.update.awaited())
+    await(mut out, "Files", .None, app.files.awaited())
+    out
+}
+
+priv fn written<T>(document: settings.machine.Persisted<T>) -> StateAndWhy { StateAndWhy { state: document.kind(), why: if document.why() is .Some(why) { .Some(why.to_owned()) } else { .None } } }
+priv fn owned_path(path: Option<view settings.paths.Path>) -> Option<settings.paths.Path> { if path is .Some(own) { .Some(own.to_owned()) } else { .None } }
+priv fn App.campaign_state(app: App, role: settings.campaigns.Role, slot: settings.campaigns.Slot) -> CampaignState {
+    let entry = CampaignState { role, state: slot.kind(), path: owned_path(slot.path()), recording: .None, name: .None, branch: .None, branches: [], why: .None }
+    if slot.open_now() is .Some(open) {
+        entry.recording = .Some(open.recording.id.clone())
+        entry.name = .Some(app.notes.value().name_of(open.recording).to_owned())
+        entry.branch = .Some(open.branch)
+        entry.branches = [HistoryEntry { id: branch.id, first: branch.extent.first, last: branch.extent.last, main: branch.main, fork: branch.fork } for branch in open.recording.branches]
+    } else if slot.state() is .Failed { why, .. } { entry.why = .Some(why.clone()) }
+    entry
+}
+priv fn App.library_state(app: App) -> LibraryState {
+    let edit = StateAndWhy { state: app.edits.kind(), why: .None }
+    if app.edits.task() is .Failed { why, .. } { edit.why = .Some(why.clone()) }
+    if app.edits.task() is .Warned { why } { edit.why = .Some(why.clone()) }
+    let why: Option<str> = if app.library.state() is .Failed { why: reason, .. } { .Some(reason.clone()) } else { .None }
+    LibraryState { state: app.library.kind(), folder: owned_path(app.library.folder()), entries: [entry.clone() for entry in app.library.entries()], unread: [entry.clone() for entry in app.library.unread()], why, edit }
+}
+priv fn App.playback_state(app: App) -> PlaybackState {
+    let state = PlaybackState { state: app.playback.kind(), branch: .None, position: .None, hour: .None, playing: false, hours_per_second: .None, speed: app.playback.speed().label(), first: .None, last: .None }
+    if app.sample() is .Some(sample) {
+        state.branch = .Some(sample.branch)
+        state.position = .Some(sample.position)
+        state.hour = .Some(sample.hour())
+        state.playing = sample.playing
+        state.hours_per_second = .Some(sample.hours_per_second)
+    }
+    if app.playback.extent() is .Some(extent) {
+        state.first = .Some(extent.first)
+        state.last = .Some(extent.last)
+    }
+    state
+}
+priv fn App.page_state(app: App) -> PageState {
+    let arrangement = app.arrangement()
+    let widgets: Vec<WidgetState> = []
+    for arranged in arrangement.widgets {
+        let .Some(at) = app.pages.at(arranged.id) else { continue }
+        let view = app.pages.placements()[at].view
+        let state = WidgetState { placement: arranged.id, kind: view.kind.clone(), view: view.view.clone(), title: app.pages.known()[at].title().to_owned(), cell: arranged.cell, rect: arranged.rect, frame: "resting", popover: .None, undo_seconds: .None }
+        if app.frames.about() == .Some(arranged.id) {
+            state.frame = app.frames.kind()
+            if app.frames.state() is .Open { popover, .. } { state.popover = .Some(popover) } else if app.frames.state() is .Undoable { left, .. } { state.undo_seconds = .Some(left) }
+        }
+        widgets.push(state)
+    }
+    let page = app.pages.document().shown_page()
+    PageState {
+        id: app.pages.shown().to_owned(), label: app.pages.label(page).to_owned(), state: app.pages.kind(), layout: page.layout().shown_name(), unsaved: app.pages.is_dirty(page.id), derived: arrangement.derived,
+        height: arrangement.height, widgets, expanded: app.expanded(),
+    }
+}
+priv fn App.map_state(app: App) -> Option<MapState> {
+    if app.map.is_closed() { return .None }
+    let state = MapState { place: app.place, state: app.map.kind(), recording: .None, branch: .None, camera: app.map.camera().mode, why: .None }
+    if app.map.showing() is .Some(showing) {
+        state.recording = .Some(showing.recording.clone())
+        state.branch = .Some(showing.branch)
+    }
+    if app.map.state() is .Failed { why, .. } { state.why = .Some(why.clone()) }
+    .Some(state)
+}
+priv fn App.export_state(app: App) -> ExportState {
+    let state = ExportState { state: app.export.kind(), recording: .None, why: .None, output: .None, viewport: .None }
+    if app.export.state().job() is .Some(job) {
+        state.recording = .Some(job.recording.clone())
+        state.viewport = job.framed.viewport
+    }
+    if app.export.state() is .Failed { why, .. } { state.why = .Some(why.clone()) }
+    if app.export.state() is .Done { output, .. } { state.output = .Some(output.clone()) }
+    state
+}
+priv fn App.update_state(app: App) -> UpdateState {
+    let (version, why): (Option<str>, Option<str>) = match app.update.state() {
+        .Disabled { why: reason } => (.None, .Some(reason.clone()))
+        .CheckFailed { why: reason } => (.None, .Some(reason.clone()))
+        .UpToDate { version: own } => (.Some(own.clone()), .None)
+        .Available(of) => (.Some(of.version.clone()), .None)
+        .Downloading { of, .. } => (.Some(of.version.clone()), .None)
+        .Downloaded(of) => (.Some(of.version.clone()), .None)
+        .Installing { of, .. } => (.Some(of.version.clone()), .None)
+        .DownloadFailed { of, why: reason } => (.Some(of.version.clone()), .Some(reason.clone()))
+        .Blocked { of, why: reason } => (.Some(of.version.clone()), .Some(reason.clone()))
+        .InstallFailed { of, why: reason } => (.Some(of.version.clone()), .Some(reason.clone()))
+        _ => (.None, .None)
+    }
+    UpdateState { state: app.update.kind(), version, why }
+}
+pub fn App.snapshot(app: App) -> Snapshot {
+    let shown: Option<ShownCampaign> = .None
+    if app.campaigns.shown_role() is .Some(role) && app.campaigns.shown() is .Some(open) {
+        let extent = open.branch.extent
+        shown = .Some(ShownCampaign { role, recording: open.recording.id.clone(), name: app.notes.value().name_of(open.recording).to_owned(), path: open.recording.path.clone(), branch: open.branch.id, first: extent.first, last: extent.last })
+    }
+    let campaigns: Vec<CampaignState> = []
+    for role in app.campaigns.roles() { if app.campaigns.slot(role) is .Some(slot) { campaigns.push(app.campaign_state(role, slot)) } }
+    let header_countries: Vec<HeaderState> = []
+    for held in app.headers {
+        let state = HeaderState { role: held.role, state: held.header.kind(), tag: .None, slot: .None }
+        if held.header.followed().selection() is .Some(pick) {
+            state.tag = .Some(pick.tag.clone())
+            state.slot = .Some(pick.slot)
+        }
+        header_countries.push(state)
+    }
+    let own = app.settings.value()
+    let document = app.pages.document()
+    let popout_why: Option<str> = if app.popout.state() is .Failed { why } { .Some(why.clone()) } else { .None }
+    Snapshot {
+        location: app.location, shown, campaigns, library: app.library_state(), playback: app.playback_state(), header_countries, page: app.page_state(),
+        pages: [PageEntry { id: page.id.clone(), label: app.pages.label(page).to_owned(), unsaved: app.pages.is_dirty(page.id) } for page in document.pages], map: app.map_state(),
+        popout: PopOutState { state: app.popout.kind(), why: popout_why, refused: if app.popout.refused() is .Some(why) { .Some(why.to_owned()) } else { .None } }, notices: [notice.clone() for notice in app.notices.shown()],
+        settings: SettingsView { folders: folders_view(own.folders), session: folders_view(app.session), appearance: own.appearance.clone(), map: own.map.clone() }, unsaved: app.unsaved().items.to_vec_cloned(),
+        writes: Writes { settings: written(app.settings), layouts: written(app.layouts), notes: written(app.notes) }, export: app.export_state(), update: app.update_state(),
+        leaving: LeavingState { state: app.leaving.kind(), prompt: if app.prompt() is .Some(prompt) { .Some(PromptState { title: prompt.title, detail: prompt.detail }) } else { .None } },
+        theme_editor: app.theme.kind(), files: app.files.kind(), input: InputState { state: app.input.kind(), focus: app.input.focus() }, awaiting: app.awaiting(),
+    }
+}

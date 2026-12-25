@@ -60,7 +60,8 @@ priv fn map_picture(stack: content.layers.Layers, name: str, decode: content.ima
 pub fn read_plain_picture(layers: content.layers.Layers, name: str, decode: content.image.Decode) -> content.image.Rgba needs { content.Reading } fails { content.Failure } {
     let picture = read_picture(layers, name, decode, .Linear)?
     if picture.format != .Rgba8 || picture.faces != 1 { fail content.Failure.invalid("$name loads as a ${picture.format.name()} texture with ${picture.faces} faces, not the RGBA image the map reads") }
-    content.image.Rgba { width: picture.width, height: picture.height, pixels: std.mem.replace(mut picture.mips[0][0].data, []) }
+    let (width, height) = (picture.width, picture.height)
+    content.image.Rgba { width, height, pixels: picture.into_base() }
 }
 
 pub fn expect_size(name: str, width: u32, height: u32, map: MapSize) fails { content.Failure } {

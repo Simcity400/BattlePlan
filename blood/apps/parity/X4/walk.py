@@ -55,7 +55,6 @@ CALC = {"radians": lambda a: a * F(0.017453292), "degrees": lambda a: a * F(57.2
         "clamp": lambda x, a, b: least(most(x, a), b), "sclamp": lambda x, a, b: min(max(x, a), b), "uclamp": lambda x, a, b: signed(min(max(bits(x), bits(a)), bits(b))), "mix": lambda a, b, t: a * (F(1) - t) + b * t, "step": lambda e, x: F(1) if x >= e else F(0),
         "smoothstep": lambda a, b, x: (lambda t: t * t * (F(3) - F(2) * t))(least(most((x - a) / (b - a), F(0)), F(1)))}
 WHOLE = {name for name in CALC if name[0] in "iu" and name != "isqrt" or name in ("slt", "sle", "sgt", "sge", "shl", "bor", "bxor", "band", "bnot", "sshr", "sdiv", "srem", "smod", "and", "or", "not", "leq", "lne")}
-# The Rust app asks another way round whether a picture is magnified, and holds texels inside a picture in another order.
 QUESTIONS = {"lt", "gt", "le", "ge", "slt", "sgt", "sle", "sge", "smin", "smax", "sclamp"}
 nodes, texts, work, turns = {}, [], [], []
 by_hand = [False]
@@ -250,7 +249,6 @@ def run(m, rnd):
             what = node("picture", x[0][1], x[0][2], op, kinds)
             return whole("sample", [[(0, what)], x[1], *more], [0.5 + 0.49 * math.sin(seed * (i + 1) + shift + i) if math.isfinite(seed) else 0.0 for i in range(4)])
         if op == 95:
-            # Of the mask the bits for a level and for what moves the place, written down or worked out; their values follow in this order.
             how = a[4:]; kinds = (how[0] & ~24 | (8 if how[0] & 24 else 0)) if how else 2
             more = [flat(e[i]) for i in how[1:]] if how else [[const(0)]]; level = more[0] if kinds & 2 else [const(0)]
             place = x[1]
@@ -341,7 +339,6 @@ def main():
     ours, theirs, pixels = Path(sys.argv[1]), Path(sys.argv[2]), int(sys.argv[3])
     part, parts = (int(sys.argv[4]), int(sys.argv[5])) if len(sys.argv) > 5 else (0, 1)
     done, tally, shown, lost = {}, collections.Counter(), collections.Counter(), 0
-    # The forms by hand come last: most of them hold the words of a plain one, which are looked at once and then with every question.
     names = sorted((p.name for p in theirs.glob("*.spv")), key=lambda name: (".manual" in name, name))
     for name in names:
         if int(hashlib.sha256(name.split(".")[0].encode()).hexdigest(), 16) % parts != part: continue
@@ -374,7 +371,6 @@ def main():
                 tally["DIFFERENT rounds"] += 1
                 if shown["rounds"] < 6: shown["rounds"] += 1; print("rounds", name, len(rounds), "of ours,", len(turns), "of theirs", [say(n, 3) for n, _ in rounds[:2]], [say(n, 3) for n, _ in turns[:2]])
             both, theirs_order = {n for n in set(order) & set(work) if texts[n][0] not in WHOLE}, work[:]
-            # The Rust app writes some steps of a filter by hand twice.
             if by_hand[0]: order, theirs_order = ([n for n in dict.fromkeys(one) if texts[n][0] not in QUESTIONS] for one in (order, work))
             order, theirs_order = ([n for n in one if n in both] for one in (order, theirs_order))
             if order != theirs_order:

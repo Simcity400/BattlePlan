@@ -22,7 +22,6 @@ pub fn open() -> io::Result<Card> {
     Ok(Card { device, queue })
 }
 
-/// What a picture is made of, as the other side reads it, and the batch that this side draws.
 struct Scene { lines: Vec<String>, batch: Batch }
 
 pub struct Group<'a> { read: &'a Read, pub gui: viewer_native_gui::native_resources::GuiResources, images: Vec<viewer_gpu::textures::GuiSource>, textures: IconTextures, pub pass: SpritePass, lazy: Arc<LazyTextures> }
@@ -44,7 +43,6 @@ impl<'a> Group<'a> {
         let assets = self.read.assets(&self.gui);
         for part in parts { scene.lines.push(self.teller().part(part)); if draw::emit(part, origin, &assets, &mut scene.batch).is_err() { scene.lines.push("refused".into()) } }
     }
-    /// Pictures drawn without the game's shaders, by the app's own.
     fn plain(&self, scene: &mut Scene, names: &[Vec<u8>], dice: &mut Dice, count: usize) {
         let own = Batch::default();
         let mut own = own;

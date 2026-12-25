@@ -1,5 +1,6 @@
 /// The pictures of reference/pictures.rs, drawn on the card. With `drag`, ours alone: what a frame of a drag over them takes of the memory. With
-/// `lost`, ours alone too: what is told of texts whose letters are gone.
+/// `lost`, ours alone too: what is told of texts whose letters are gone. Every second group of pictures shows art that came behind the first, and
+/// while it was on its way another picture came onto the card.
 namespace parity_m12
 
 fn opened_card() -> wgpu.Card needs { All } fails { Broken } { wgpu.Card.open(wgpu.CardAsk.told(std.sys.Env.var("WGPU_ADAPTER_NAME"), std.sys.Env.var("WGPU_BACKEND"), .None)) catch { wgpu.CardFault { why, .. } => fail Broken { why } } }
@@ -14,7 +15,7 @@ fn pictures(given: map.gui.sprites.ArtGiven, lines: Vec<str>, folder: Option<str
     begins.push(lines.len())
     let failed: Option<str> = .None
     for one in 0..begins.len() - 1 {
-        let done = try group(mut card, passes, given, lines.view_of()[begins[one]..begins[one + 1]], folder, drags, loses, mut out)
+        let done = try group(mut card, passes, given, lines.view_of()[begins[one]..begins[one + 1]], one % 2 == 1, folder, drags, loses, mut out)
         if done is .Err(broken) {
             failed = .Some(broken.why.clone())
             break
@@ -26,7 +27,7 @@ fn pictures(given: map.gui.sprites.ArtGiven, lines: Vec<str>, folder: Option<str
 }
 
 /// The pictures that share what was loaded.
-priv fn group(mut card: wgpu.Card, passes: shade.Passes, given: map.gui.sprites.ArtGiven, lines: [str], folder: Option<str>, drags: Option<map.base.Camera>, loses: bool, mut out: Vec<str>) needs { All } fails { Broken } {
+priv fn group(mut card: wgpu.Card, passes: shade.Passes, given: map.gui.sprites.ArtGiven, lines: [str], is_late: bool, folder: Option<str>, drags: Option<map.base.Camera>, loses: bool, mut out: Vec<str>) needs { All } fails { Broken } {
     let wanted = map.gui.sprites.Wanted.nothing()
     for line in lines {
         let words = Words.of(line)
@@ -34,7 +35,7 @@ priv fn group(mut card: wgpu.Card, passes: shade.Passes, given: map.gui.sprites.
         let kind = words.text()
         let _ = match kind { "s" => wanted.sprites.insert(words.name()), "f" => wanted.fonts.insert(words.name()), _ => wanted.textures.insert(words.name()) }
     }
-    let art = lit(mut card, given, wanted)?
+    let art = lit(mut card, given, wanted, is_late)?
     defer art.release()
     let painter = map.gui.sprites.Painter.open(card, passes, art, .Rgba8Unorm) catch { fault => fail faulted(fault) }
     let done = try scenes(mut card, passes, art, mut painter, lines, folder, drags, loses, mut out)
@@ -42,10 +43,10 @@ priv fn group(mut card: wgpu.Card, passes: shade.Passes, given: map.gui.sprites.
     if done is .Err(broken) { fail Broken { why: broken.why.clone() } }
 }
 
-/// The art of a group, on the card.
-fn lit(mut card: wgpu.Card, given: map.gui.sprites.ArtGiven, wanted: map.gui.sprites.Wanted) -> map.gui.sprites.Art needs { All } fails { Broken } {
+/// The art of a group, on the card: at once, or behind the first pictures.
+fn lit(mut card: wgpu.Card, given: map.gui.sprites.ArtGiven, wanted: map.gui.sprites.Wanted, is_late: bool) -> map.gui.sprites.Art needs { All } fails { Broken } {
     let uploads = map.base.Uploads.new(card)
-    let made = try lit_with(card, given, wanted, mut uploads)
+    let made = try lit_with(card, given, wanted, is_late, mut uploads)
     match move made {
         .Ok(art) => {
             uploads.send(mut card) catch { fault => fail faulted(fault) }
@@ -57,9 +58,9 @@ fn lit(mut card: wgpu.Card, given: map.gui.sprites.ArtGiven, wanted: map.gui.spr
         }
     }
 }
-priv fn lit_with(card: wgpu.Card, given: map.gui.sprites.ArtGiven, wanted: map.gui.sprites.Wanted, mut uploads: map.base.Uploads) -> map.gui.sprites.Art needs { All } fails { Broken } {
+priv fn lit_with(card: wgpu.Card, given: map.gui.sprites.ArtGiven, wanted: map.gui.sprites.Wanted, is_late: bool, mut uploads: map.base.Uploads) -> map.gui.sprites.Art needs { All } fails { Broken } {
     let art = map.gui.sprites.Art.begin(given)
-    put_on(mut art, card, given, wanted, mut uploads) catch {
+    put_on(mut art, card, given, wanted, is_late, mut uploads) catch {
         content.Failure { why, .. } => {
             art.release()
             fail Broken { why }
@@ -71,10 +72,12 @@ priv fn lit_with(card: wgpu.Card, given: map.gui.sprites.ArtGiven, wanted: map.g
     }
     art
 }
-priv fn put_on(mut art: map.gui.sprites.Art, card: wgpu.Card, given: map.gui.sprites.ArtGiven, wanted: map.gui.sprites.Wanted, mut uploads: map.base.Uploads) needs { All } fails { content.Failure, wgpu.CardFault } {
+priv fn put_on(mut art: map.gui.sprites.Art, card: wgpu.Card, given: map.gui.sprites.ArtGiven, wanted: map.gui.sprites.Wanted, is_late: bool, mut uploads: map.base.Uploads) needs { All } fails { content.Failure, wgpu.CardFault } {
     art.light(card, mut uploads)?
-    let read = art.read(given, wanted, true)?
+    let read = art.read(given, wanted, !is_late)?
     read.light(card, mut uploads)?
+    // As a portrait does between `Sprites.read_asked` and `Sprites.arrive`.
+    if is_late { let _ = art.add_picture(card, mut uploads, content.image.Texture.from_rgba(content.image.Rgba { width: 1, height: 1, pixels: [255, 0, 255, 255] }))? }
     art.take(move read)
 }
 

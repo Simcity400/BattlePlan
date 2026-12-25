@@ -270,6 +270,8 @@ priv fn every_slice_is_from(store: record.columnar.store.Store, hour: i32) -> bo
     true
 }
 
+priv const NOTHING_FAILED: str = "nothing failed"
+
 /// Writes until the disk refuses something, and then tries everything that is left. Says what still went on, or nothing.
 priv fn goes_on_after(path: str, way: Way) -> str needs { record.write.Writing } {
     let done = try {
@@ -287,7 +289,7 @@ priv fn tries_all(mut writer: HourWriter, way: Way, path: str) -> str needs { re
         writer.begin_run(0, 7, record.file.RunStart { first: FIRST, branch: .Some(7), ..record.file.RunStart.nowhere() })?
         write_from(mut writer, mut store, way, path, FIRST)?
     }
-    let .Err(why) = first else { return "" }
+    let .Err(why) = first else { return NOTHING_FAILED }
     let reason = why.text()
     let beside = way.beside(path)
     let hour = if writer.open() is .Some(open) { open.next } else { FIRST }
@@ -310,26 +312,53 @@ priv fn tries_all(mut writer: HourWriter, way: Way, path: str) -> str needs { re
 test "after a write that failed nothing goes on, and what was committed is taken up as the same file" {
     let way = Way { seed: 3, hours: 12, commits: 2, compacts: 4, budget: 0 }
     let said = std.bytes.Bytes.new()
-    let failures: u64 = 0
-    provide { std.sim.SimDisk, std.sys.SimFs, std.tasks.Tasks.Deterministic, codec.zstd.Library } {
+    let whole: Vec<u8> = provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, codec.zstd.Library } {
         write_whole("whole", way)?
-        let whole = std.sys.Fs.read("whole")?
-        // Every write, sync and cut once, and a disk that is full at any of these lengths, also in the middle of a compaction.
-        for at in 1..220u64 {
-            let faults = if at < 160 { std.sim.SimFsFaults { eio_at: at, space: 0 } } else { std.sim.SimFsFaults { eio_at: 0, space: whole.len() * 2 + whole.len() * (at - 160) / 30 } }
-            let _ = try std.sys.Fs.remove("cut")
-            std.sim.Disk.faults(faults)
-            let still = goes_on_after("cut", way)
-            std.sim.Disk.faults(std.sim.SimFsFaults { eio_at: 0, space: 0 })
-            if still != "" { said.push_str("$at $still; ") }
-            // The disk has room again.
-            let ended = try ends_the_same(way, whole)
-            if !(ended is .Ok(true)) { said.push_str("$at does not end the same; ") }
-            if at < 160 || still != "" { failures += 1 }
+        std.sys.Fs.read("whole")?
+    }
+    // Every write, sync and cut once, and a disk that is full at any of these lengths, also in the middle of a compaction. Each
+    // time on a disk of its own, for a disk counts on through all that is done on it. It is over when nothing was refused.
+    let refused: Vec<u64> = [0, 0]
+    for kind in 0..2u64 {
+        loop {
+            let at = refused[kind] + 1
+            let faults = if kind == 0 { std.sim.SimFsFaults { eio_at: at, space: 0 } } else { std.sim.SimFsFaults { eio_at: 0, space: at * whole.len() / 40 } }
+            let still = provide { std.sim.SimDisk, std.sys.SimFs, std.tasks.Tasks.Deterministic, codec.zstd.Library } {
+                std.sim.Disk.faults(faults)
+                let still = goes_on_after("cut", way)
+                std.sim.Disk.faults(std.sim.SimFsFaults { eio_at: 0, space: 0 })
+                // The disk takes everything again.
+                let ended = try ends_the_same(way, whole)
+                if still != NOTHING_FAILED && !(ended is .Ok(true)) { said.push_str("$kind $at does not end the same; ") }
+                still
+            }
+            if still == NOTHING_FAILED { break }
+            if still != "" { said.push_str("$kind $at $still; ") }
+            refused[kind] += 1
         }
     }
     assert std.text.from_utf8_lossy(said.view_of()) == ""
-    assert failures > 100
+    assert refused[0] > 60 && refused[1] > 30
+}
+
+test "a recorder that falls behind commits less often" {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, codec.zstd.Library } {
+        let writer = HourWriter.create(std.sys.Fs.open("a", .ReadWriteCreate)?, SOON, RECORDING, made_recorded())?
+        defer writer.close()
+        writer.begin_run(0, 7, record.file.RunStart { first: FIRST, branch: .Some(7), ..record.file.RunStart.nowhere() })?
+        let store = made_store(FIRST)
+        for hour in FIRST..FIRST + 24 {
+            assert !writer.is_due()
+            made_hour(mut store, 1, FIRST, hour)?
+            writer.hour(mut store, hour)?
+        }
+        assert writer.is_due()
+        writer.set_cadence(Cadence { hours: 25, bytes: RECORDING.bytes })
+        assert !writer.is_due()
+        writer.commit(store, CALLER)?
+        writer.set_cadence(Cadence { hours: 0, bytes: RECORDING.bytes })
+        assert writer.is_due()
+    }
 }
 
 /// The state of a recorder that names the last save of the game: `tag` 1 for this commit, 2 for the one at `place`.

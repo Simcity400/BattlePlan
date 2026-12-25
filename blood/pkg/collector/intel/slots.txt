@@ -1,0 +1,3 @@
+IntelExceptions one more than the exceptions that the game had thrown when variables were looked at last, 0 when nobody counts them
+thread IntelRoot whose sources of knowledge the game is changing on this thread just now, with the highest bit set when it goes over all of its pools, 0 for nobody
+thread IntelPart which pool and source of it, or where its pools lie and how many there are

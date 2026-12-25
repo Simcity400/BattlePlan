@@ -1,0 +1,383 @@
+/// Instances, cards, devices with their one queue, and what went wrong.
+namespace bgpu_c.any
+
+/// What an instance looks for, and why its last window could not be made.
+linear struct Opened { core: bgpu_core.Instance, backends: u32, fault: str }
+
+/// What a device was refused by this library and not by bgpu, for the thread whose call it was. `born` is how often the library had
+/// failed inside before it was made.
+linear struct Made { core: bgpu_core.Device, faults: Vec<(u64, str)>, born: u32 }
+
+priv const INSTANCES: std.hot.BoxKey<Hand<Opened>> = std.hot.box_key()
+priv const ADAPTERS: std.hot.BoxKey<Hand<bgpu_core.Adapter>> = std.hot.box_key()
+priv const DEVICES: std.hot.BoxKey<Hand<Made>> = std.hot.box_key()
+
+priv fn close_opened(move opened: Opened) needs { Library } {
+    let Opened { core, .. } = move opened
+    bgpu_core.Instance.close(move core)
+}
+priv fn close_made(move made: Made) needs { Library } {
+    let Made { core, .. } = move made
+    bgpu_core.Device.close(move core)
+}
+
+/// Whoever gets one of these closes it.
+fn device_at(device: u64) -> Option<bgpu_core.Device> needs { Native } { with<Made, bgpu_core.Device>(device, DEVICES, |mut m: Made| -> bgpu_core.Device { m.core.share() }) }
+fn instance_at(instance: u64) -> Option<bgpu_core.Instance> needs { Native } { with<Opened, bgpu_core.Instance>(instance, INSTANCES, |mut o: Opened| -> bgpu_core.Instance { o.core.share() }) }
+fn adapter_at(adapter: u64) -> Option<bgpu_core.Adapter> needs { Native } { with<bgpu_core.Adapter, bgpu_core.Adapter>(adapter, ADAPTERS, |mut a: bgpu_core.Adapter| -> bgpu_core.Adapter { a.share() }) }
+
+/// Notes a refusal of our own, as bgpu words them. The thread hears of it when it next asks.
+fn refuse(device: u64, call: str, why: str) needs { Native } {
+    let _ = with<Made, ()>(device, DEVICES, |mut m: Made| { m.faults.push((std.perf.thread_id(), "In $call\n  $why")) })
+}
+
+priv const BACKENDS: [(u64, u32); 3] = [(1, bgpu_types.Backends.VULKAN), (2, bgpu_types.Backends.GL), (8, bgpu_types.Backends.DX12)]
+
+/// AMD's driver tells stores of pipelines apart by the name of who made them, so ours is the Rust app's.
+priv fn create_instance(ask: CInstanceDescriptor) -> u64 needs { Library } {
+    let (backends, flags): (u32, u32) = (0, 0)
+    if linked<CInstanceExtras>(ask.next, INSTANCE_EXTRAS) is .Some(extras) {
+        for i in 0..BACKENDS.len() { if extras.backends & BACKENDS[i].0 != 0 { backends |= BACKENDS[i].1 } }
+        // The two libraries count flags alike.
+        flags = extras.flags.to_u32() & bgpu_types.InstanceFlags.ALL_BITS
+    }
+    if backends == 0 { backends = bgpu_types.Backends.VULKAN | bgpu_types.Backends.DX12 | bgpu_types.Backends.GL }
+    let core = bgpu_core.Instance.new("wgpu", bgpu_types.InstanceDescriptor { backends, flags })
+    boxed<Opened>(INSTANCES, move Opened { core: move core, backends, fault: "" }, |move o: Opened| { close_opened(move o) })
+}
+
+priv fn release_instance(instance: u64) needs { Library } {
+    match move let_go<Opened>(instance, INSTANCES) {
+        .Some(last) => close_opened(move last)
+        .None => ()
+    }
+}
+
+priv fn take_adapters(instance: u64, mut list: CAdapterList) needs { Library } {
+    list = CAdapterList { count: 0, adapters: 0 }
+    let .Some(core) = instance_at(instance) else { return }
+    defer bgpu_core.Instance.close(move core)
+    let backends = with<Opened, u32>(instance, INSTANCES, |mut o: Opened| -> u32 { o.backends }) ?? 0
+    let handles: Vec<u64> = []
+    core.enumerate_adapters(backends, false).drain_with(|move adapter: bgpu_core.Adapter| {
+        let handle = boxed<bgpu_core.Adapter>(ADAPTERS, move adapter, |move a: bgpu_core.Adapter| { bgpu_core.Adapter.close(move a) })
+        if handle != 0 { handles.push(handle) }
+    })
+    list = CAdapterList { count: handles.len(), adapters: Native.longs(handles) }
+}
+
+priv fn release_adapter(adapter: u64) needs { Library } {
+    match move let_go<bgpu_core.Adapter>(adapter, ADAPTERS) {
+        .Some(last) => bgpu_core.Adapter.close(move last)
+        .None => ()
+    }
+}
+
+priv fn adapter_info(adapter: u64, mut info: CAdapterInfo) -> u32 needs { Library } {
+    let .Some(core) = adapter_at(adapter) else { return 0 }
+    defer bgpu_core.Adapter.close(move core)
+    let about: view bgpu_types.AdapterInfo = core.info()
+    let kind: u32 = match about.device_type {
+        .DiscreteGpu => 1
+        .IntegratedGpu => 2
+        .Cpu => 3
+        .Other => 4
+        .VirtualGpu => 5
+    }
+    let backend: u32 = match about.backend {
+        .Dx12 => 4
+        .Gl => 7
+        _ => 6
+    }
+    info = CAdapterInfo {
+        next: 0, vendor: told(about.driver), architecture: told(""), device: told(about.name), description: told(about.driver_info), backend, kind
+        vendor_id: about.vendor, device_id: about.device, subgroup_min: about.subgroup_min_size, subgroup_max: about.subgroup_max_size
+    }
+    SUCCESS
+}
+
+priv fn adapter_limits(adapter: u64, mut limits: CLimits) -> u32 needs { Library } {
+    let .Some(core) = adapter_at(adapter) else { return 0 }
+    defer bgpu_core.Adapter.close(move core)
+    let most = core.limits().to_owned()
+    limits = CLimits {
+        next: limits.next, texture_1d: most.max_texture_dimension_1d, texture_2d: most.max_texture_dimension_2d, texture_3d: most.max_texture_dimension_3d
+        texture_layers: most.max_texture_array_layers, bind_groups: most.max_bind_groups, bind_groups_and_vertex_buffers: most.max_bind_groups_plus_vertex_buffers
+        bindings_per_group: most.max_bindings_per_bind_group, dynamic_uniform_buffers: most.max_dynamic_uniform_buffers_per_pipeline_layout
+        dynamic_storage_buffers: most.max_dynamic_storage_buffers_per_pipeline_layout, sampled_textures: most.max_sampled_textures_per_shader_stage
+        samplers: most.max_samplers_per_shader_stage, storage_buffers: most.max_storage_buffers_per_shader_stage
+        storage_textures: most.max_storage_textures_per_shader_stage, uniform_buffers: most.max_uniform_buffers_per_shader_stage
+        uniform_binding_size: most.max_uniform_buffer_binding_size, storage_binding_size: most.max_storage_buffer_binding_size
+        uniform_offset_alignment: most.min_uniform_buffer_offset_alignment, storage_offset_alignment: most.min_storage_buffer_offset_alignment
+        vertex_buffers: most.max_vertex_buffers, buffer_size: most.max_buffer_size, vertex_attributes: most.max_vertex_attributes
+        vertex_stride: most.max_vertex_buffer_array_stride, inter_stage_variables: most.max_inter_stage_shader_variables
+        color_attachments: most.max_color_attachments, color_bytes_per_sample: most.max_color_attachment_bytes_per_sample
+        workgroup_storage: most.max_compute_workgroup_storage_size, workgroup_invocations: most.max_compute_invocations_per_workgroup
+        workgroup_x: most.max_compute_workgroup_size_x, workgroup_y: most.max_compute_workgroup_size_y, workgroup_z: most.max_compute_workgroup_size_z
+        workgroups_per_dimension: most.max_compute_workgroups_per_dimension, immediate_size: most.max_immediate_size
+    }
+    SUCCESS
+}
+
+/// What bgpu has beyond C's numbers stays as WebGPU has it, or as WebGL has it where no storage is asked for.
+priv fn CLimits.raw(asked: CLimits) -> bgpu_types.Limits {
+    let limits = if asked.storage_buffers == 0 { bgpu_types.Limits.downlevel_webgl2_defaults() } else { bgpu_types.Limits.defaults() }
+    limits.max_texture_dimension_1d = asked.texture_1d
+    limits.max_texture_dimension_2d = asked.texture_2d
+    limits.max_texture_dimension_3d = asked.texture_3d
+    limits.max_texture_array_layers = asked.texture_layers
+    limits.max_bind_groups = asked.bind_groups
+    limits.max_bind_groups_plus_vertex_buffers = asked.bind_groups_and_vertex_buffers
+    limits.max_bindings_per_bind_group = asked.bindings_per_group
+    limits.max_dynamic_uniform_buffers_per_pipeline_layout = asked.dynamic_uniform_buffers
+    limits.max_dynamic_storage_buffers_per_pipeline_layout = asked.dynamic_storage_buffers
+    limits.max_sampled_textures_per_shader_stage = asked.sampled_textures
+    limits.max_samplers_per_shader_stage = asked.samplers
+    limits.max_storage_buffers_per_shader_stage = asked.storage_buffers
+    limits.max_storage_textures_per_shader_stage = asked.storage_textures
+    limits.max_uniform_buffers_per_shader_stage = asked.uniform_buffers
+    limits.max_uniform_buffer_binding_size = asked.uniform_binding_size
+    limits.max_storage_buffer_binding_size = asked.storage_binding_size
+    limits.min_uniform_buffer_offset_alignment = asked.uniform_offset_alignment
+    limits.min_storage_buffer_offset_alignment = asked.storage_offset_alignment
+    limits.max_vertex_buffers = asked.vertex_buffers
+    limits.max_buffer_size = asked.buffer_size
+    limits.max_vertex_attributes = asked.vertex_attributes
+    limits.max_vertex_buffer_array_stride = asked.vertex_stride
+    limits.max_inter_stage_shader_variables = asked.inter_stage_variables
+    limits.max_color_attachments = asked.color_attachments
+    limits.max_color_attachment_bytes_per_sample = asked.color_bytes_per_sample
+    limits.max_compute_workgroup_storage_size = asked.workgroup_storage
+    limits.max_compute_invocations_per_workgroup = asked.workgroup_invocations
+    limits.max_compute_workgroup_size_x = asked.workgroup_x
+    limits.max_compute_workgroup_size_y = asked.workgroup_y
+    limits.max_compute_workgroup_size_z = asked.workgroup_z
+    limits.max_compute_workgroups_per_dimension = asked.workgroups_per_dimension
+    limits.max_immediate_size = asked.immediate_size
+    limits
+}
+
+/// C's numbers of the features that somebody asks for.
+priv const FEATURES: [(u32, bgpu_types.Features); 9] = [
+    (0x04, bgpu_types.Features.TEXTURE_COMPRESSION_BC), (0x09, bgpu_types.Features.TIMESTAMP_QUERY), (0x0E, bgpu_types.Features.FLOAT32_FILTERABLE)
+    (0x11, bgpu_types.Features.DUAL_SOURCE_BLENDING), (0x0003_0002, bgpu_types.Features.TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES)
+    (0x0003_0012, bgpu_types.Features.ADDRESS_MODE_CLAMP_TO_BORDER), (0x0003_0024, bgpu_types.Features.TIMESTAMP_QUERY_INSIDE_ENCODERS)
+    (0x0003_002B, bgpu_types.Features.PIPELINE_CACHE), (0x0003_0036, bgpu_types.Features.PASSTHROUGH_SHADERS)
+]
+priv fn feature_of(number: u32) -> Option<bgpu_types.Features> {
+    for i in 0..FEATURES.len() { if FEATURES[i].0 == number { return .Some(FEATURES[i].1) } }
+    .None
+}
+
+priv fn adapter_has(adapter: u64, feature: u32) -> u32 needs { Library } {
+    let .Some(wanted) = feature_of(feature) else { return 0 }
+    let .Some(core) = adapter_at(adapter) else { return 0 }
+    defer bgpu_core.Adapter.close(move core)
+    if core.features().contains(wanted) { 1 } else { 0 }
+}
+
+/// The card's memory comes in blocks of 4 to 8 MiB, as in the Rust app.
+priv const BLOCKS: bgpu_types.MemoryHints = .Manual { suballocated_device_memory_block_size: bgpu_types.U64Range { start: 4u64 << 20, end: 8u64 << 20 } }
+
+priv struct Refused { why: str }
+
+priv fn opened_device(adapter: u64, ask: CDeviceDescriptor) -> bgpu_core.Device needs { Library } fails { Refused } {
+    let wanted = bgpu_types.Features.empty()
+    for number in list_at<u32>(ask.features, ask.feature_count) {
+        let .Some(feature) = feature_of(number) else { fail Refused { why: "Nothing is known of the feature $number" } }
+        wanted.insert(feature)
+    }
+    let limits = bgpu_types.Limits.defaults()
+    for asked in list_at<CLimits>(ask.limits, 1) { limits = asked.raw() }
+    let .Some(core) = adapter_at(adapter) else { fail Refused { why: "The adapter is gone" } }
+    defer bgpu_core.Adapter.close(move core)
+    let made = try { core.request_device(bgpu_types.DeviceDescriptor { required_features: wanted, required_limits: limits, memory_hints: BLOCKS })? } catch { e => fail Refused { why: e.text() } }
+    // Whoever calls asks for what went wrong.
+    made.keep_uncaptured_errors(true)
+    move made
+}
+
+/// The answer comes before this returns.
+priv fn request_device(adapter: u64, ask: CDeviceDescriptor, done: CCallbackInfo) -> u64 needs { Library } {
+    let (device, why): (u64, str) = (0, "")
+    match move try { opened_device(adapter, ask)? } {
+        .Ok(core) => {
+            let made = move Made { core: move core, faults: [], born: Native.broken() }
+            device = boxed<Made>(DEVICES, move made, |move m: Made| { close_made(move m) })
+        }
+        .Err(refused) => why = refused.why.clone()
+    }
+    let bytes: [u8] = why
+    if done.callback != 0 { Native.answer(done.callback, if device == 0 { 3 } else { 1 }, device, bytes, done.user1, done.user2) }
+    0
+}
+
+/// The queue's handle is its device's.
+priv fn queue_of(device: u64) -> u64 needs { Native } {
+    keep<Made>(device, DEVICES)
+    device
+}
+
+priv fn release_device(device: u64) needs { Library } {
+    match move let_go<Made>(device, DEVICES) {
+        .Some(last) => close_made(move last)
+        .None => ()
+    }
+}
+
+priv fn destroy_device(device: u64) needs { Library } {
+    let .Some(core) = device_at(device) else { return }
+    core.destroy()
+    bgpu_core.Device.close(move core)
+}
+
+priv fn submission_at(at: u64) -> Option<u64> needs { std.Unsafe } {
+    for number in list_at<u64>(at, 1) { return .Some(number) }
+    .None
+}
+
+/// Without a submission it is about all of them.
+priv fn poll(device: u64, waits: bool, submission: Option<u64>) -> u32 needs { Library } {
+    let .Some(core) = device_at(device) else { return 0 }
+    defer bgpu_core.Device.close(move core)
+    let how: bgpu_types.PollType<u64> = if waits { .Wait { submission_index: submission, timeout: .None } } else { .Poll }
+    let answer = try { core.poll(how)? }
+    if answer is .Err(e) {
+        let (why, (_, good)) = (e.text(), core.take_own_error())
+        // A device that is lost cannot be waited for, and says so itself.
+        if good { refuse(device, "Device::poll", why) }
+        return 0
+    }
+    1
+}
+
+priv fn has_finished(device: u64, submission: u64) -> u32 needs { Library } {
+    if poll(device, false, .None) == 0 { return 0 }
+    let .Some(core) = device_at(device) else { return 0 }
+    defer bgpu_core.Device.close(move core)
+    if core.is_done(submission) { 1 } else { 0 }
+}
+
+/// The first refusal of our own for this thread, all of which are gone then.
+priv fn Made.take_own(mut made: Made, thread: u64) -> (str, u32) {
+    if made.faults.is_empty() { return ("", made.born) }
+    let (first, others): (str, Vec<(u64, str)>) = ("", [])
+    for one in move std.mem.take(mut made.faults) {
+        if one.0 != thread { others.push(move one) } else if first.is_empty() { first = one.1.clone() }
+    }
+    made.faults = move others
+    (first, made.born)
+}
+
+/// What this thread's calls got wrong since it last asked, or that the device is gone.
+priv fn take_fault(device: u64, mut fault: CFault) needs { Library } {
+    fault = CFault { kind: NO_ERROR, lost: 0, message: CText { at: 0, length: 0 } }
+    let thread = std.perf.thread_id()
+    let asked = with<Made, (str, u32)>(device, DEVICES, |mut m: Made| -> (str, u32) { m.take_own(thread) })
+    let (own, born) = asked ?? ("", 0u32)
+    if Native.broken() != born {
+        let call = CText { at: 0, length: 0 }
+        Native.broken_in(mut call)
+        fault = CFault { kind: ERROR, lost: 1, message: told("The graphics card is lost: the graphics library failed inside ${call.read()}") }
+        Native.free(call.at)
+        return
+    }
+    let .Some(core) = device_at(device) else { return }
+    defer bgpu_core.Device.close(move core)
+    let (error, good) = core.take_own_error()
+    if !good {
+        let why = "The graphics card is lost"
+        if core.lost() is .Some(loss) && !loss.message.is_empty() { why = "$why: ${loss.message}" }
+        fault = CFault { kind: ERROR, lost: 1, message: told(why) }
+        return
+    }
+    let why = if error is .Some(e) { e.text() } else { own }
+    if !why.is_empty() { fault = CFault { kind: ERROR, lost: 0, message: told(why) } }
+}
+/// `WGPUErrorType_Validation`.
+priv const ERROR: u32 = 2
+
+/// Why this thread's last window could not be made.
+priv fn take_instance_fault(instance: u64, mut fault: CFault) needs { Library } {
+    let why = with<Opened, str>(instance, INSTANCES, |mut o: Opened| -> str { std.mem.take(mut o.fault) }) ?? ""
+    fault = CFault { kind: if why.is_empty() { NO_ERROR } else { ERROR }, lost: 0, message: told(why) }
+}
+fn fail_instance(instance: u64, why: str) needs { Native } { let _ = with<Opened, ()>(instance, INSTANCES, |mut o: Opened| { o.fault = why.clone() }) }
+
+priv fn held() -> str needs { Native } {
+    let kinds: Vec<str> = []
+    for i in 0..KINDS.len() {
+        let count = Native.held(KINDS[i].0.number())
+        if count > 0 { kinds.push("$count ${KINDS[i].1}") }
+    }
+    std.text.join(kinds, ", ")
+}
+
+priv fn format_flags(device: u64, adapter: u64, format: u32) -> u64 needs { Library } {
+    let known = true
+    let raw = format_of(format, mut known)
+    let .Some(core) = device_at(device) else { return 0 }
+    defer bgpu_core.Device.close(move core)
+    if !known { return 0 }
+    if !core.features().contains(bgpu_types.Features.TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES) { return raw.guaranteed_format_features(core.features()).flags.to_u64() }
+    let .Some(card) = adapter_at(adapter) else { return 0 }
+    defer bgpu_core.Adapter.close(move card)
+    card.get_texture_format_features(raw).flags.to_u64()
+}
+
+/// Each piece is a text of two numbers, its place and its size.
+priv fn memory(device: u64, mut report: CAllocatorReport) -> u32 needs { Library } {
+    let .Some(core) = device_at(device) else { return 0 }
+    defer bgpu_core.Device.close(move core)
+    let .Some(all) = core.generate_allocator_report() else { return 0 }
+    let numbers: Vec<u64> = []
+    for piece in all.allocations {
+        let name = told(piece.name)
+        for number in [name.at, name.length, piece.offset, piece.size] { numbers.push(number) }
+    }
+    report = CAllocatorReport { allocated: all.total_allocated_bytes, reserved: all.total_reserved_bytes, count: all.allocations.len(), allocations: Native.longs(numbers) }
+    1
+}
+priv fn free_memory(report: CAllocatorReport) needs { Library } {
+    let numbers = list_at<u64>(report.allocations, report.count * 4)
+    for i in 0..report.count { Native.free(numbers[i * 4]) }
+    Native.free(report.allocations)
+}
+
+priv fn tick(device: u64) -> f32 needs { Library } {
+    let .Some(core) = device_at(device) else { return 0.0 }
+    defer bgpu_core.Device.close(move core)
+    core.get_timestamp_period()
+}
+
+/// wgpu 31, and behind it the release of bgpu that our copy began with, 0.1.1.
+@export("wgpuGetVersion") pub fn c_version() -> u32 { 0x1F00_0011 }
+@export("wgpuCreateInstance") pub fn c_create_instance(ask: CInstanceDescriptor) -> u64 { provide { Native, std.Unsafe } { provide { Driver } { during<u64>(c"wgpuCreateInstance", || create_instance(ask)) } } }
+@export("wgpuInstanceAddRef") pub fn c_keep_instance(instance: u64) { provide { Native } { keep<Opened>(instance, INSTANCES) } }
+@export("wgpuInstanceRelease") pub fn c_release_instance(instance: u64) { provide { Native, std.Unsafe } { provide { Driver } { during<()>(c"wgpuInstanceRelease", || release_instance(instance)) } } }
+@export("wgpuInstanceTakeFault") pub fn c_take_instance_fault(instance: u64, mut fault: CFault) { provide { Native, std.Unsafe } { provide { Driver } { during<()>(c"wgpuInstanceTakeFault", || take_instance_fault(instance, mut fault)) } } }
+@export("wgpuInstanceTakeAdapters") pub fn c_take_adapters(instance: u64, mut list: CAdapterList) { provide { Native, std.Unsafe } { provide { Driver } { during<()>(c"wgpuInstanceTakeAdapters", || take_adapters(instance, mut list)) } } }
+@export("wgpuAdapterListFreeMembers") pub fn c_free_adapters(move list: CAdapterList) { provide { Native } { Native.free(list.adapters) } }
+@export("wgpuAdapterAddRef") pub fn c_keep_adapter(adapter: u64) { provide { Native } { keep<bgpu_core.Adapter>(adapter, ADAPTERS) } }
+@export("wgpuAdapterRelease") pub fn c_release_adapter(adapter: u64) { provide { Native, std.Unsafe } { provide { Driver } { during<()>(c"wgpuAdapterRelease", || release_adapter(adapter)) } } }
+@export("wgpuAdapterGetInfo") pub fn c_adapter_info(adapter: u64, mut info: CAdapterInfo) -> u32 { provide { Native, std.Unsafe } { provide { Driver } { during<u32>(c"wgpuAdapterGetInfo", || adapter_info(adapter, mut info)) } } }
+@export("wgpuAdapterInfoFreeMembers") pub fn c_free_adapter_info(move info: CAdapterInfo) { provide { Native } { for text in [info.vendor, info.architecture, info.device, info.description] { Native.free(text.at) } } }
+@export("wgpuAdapterGetLimits") pub fn c_adapter_limits(adapter: u64, mut limits: CLimits) -> u32 { provide { Native, std.Unsafe } { provide { Driver } { during<u32>(c"wgpuAdapterGetLimits", || adapter_limits(adapter, mut limits)) } } }
+@export("wgpuAdapterHasFeature") pub fn c_adapter_has(adapter: u64, feature: u32) -> u32 { provide { Native, std.Unsafe } { provide { Driver } { during<u32>(c"wgpuAdapterHasFeature", || adapter_has(adapter, feature)) } } }
+@export("wgpuAdapterRequestDevice") pub fn c_request_device(adapter: u64, ask: CDeviceDescriptor, move done: CCallbackInfo) -> u64 { provide { Native, std.Unsafe } { provide { Driver } { during<u64>(c"wgpuAdapterRequestDevice", || request_device(adapter, ask, done)) } } }
+@export("wgpuDeviceAddRef") pub fn c_keep_device(device: u64) { provide { Native } { keep<Made>(device, DEVICES) } }
+@export("wgpuDeviceRelease") pub fn c_release_device(device: u64) { provide { Native, std.Unsafe } { provide { Driver } { during<()>(c"wgpuDeviceRelease", || release_device(device)) } } }
+@export("wgpuDeviceGetQueue") pub fn c_queue(device: u64) -> u64 { provide { Native } { queue_of(device) } }
+@export("wgpuQueueRelease") pub fn c_release_queue(queue: u64) { provide { Native, std.Unsafe } { provide { Driver } { during<()>(c"wgpuQueueRelease", || release_device(queue)) } } }
+@export("wgpuDeviceDestroy") pub fn c_destroy_device(device: u64) { provide { Native, std.Unsafe } { provide { Driver } { during<()>(c"wgpuDeviceDestroy", || destroy_device(device)) } } }
+@export("wgpuDevicePoll") pub fn c_poll(device: u64, waits: u32, submission: u64) -> u32 { provide { Native, std.Unsafe } { provide { Driver } { during<u32>(c"wgpuDevicePoll", || poll(device, waits != 0, submission_at(submission))) } } }
+@export("wgpuDeviceHasFinished") pub fn c_has_finished(device: u64, submission: u64) -> u32 { provide { Native, std.Unsafe } { provide { Driver } { during<u32>(c"wgpuDeviceHasFinished", || has_finished(device, submission)) } } }
+@export("wgpuDeviceTakeFault") pub fn c_take_fault(device: u64, mut fault: CFault) { provide { Native, std.Unsafe } { provide { Driver } { during<()>(c"wgpuDeviceTakeFault", || take_fault(device, mut fault)) } } }
+@export("wgpuFaultFreeMembers") pub fn c_free_fault(move fault: CFault) { provide { Native } { Native.free(fault.message.at) } }
+@export("wgpuGetHeldObjects") pub fn c_held(mut names: CText) { provide { Native } { names = told(held()) } }
+@export("wgpuStringFree") pub fn c_free_text(move text: CText) { provide { Native } { Native.free(text.at) } }
+@export("wgpuGetLastErrors") pub fn c_last_errors(mut errors: CText) { provide { Native } { Native.said(mut errors) } }
+@export("wgpuDeviceGetTextureFormatFlags") pub fn c_format_flags(device: u64, adapter: u64, format: u32) -> u64 { provide { Native, std.Unsafe } { provide { Driver } { during<u64>(c"wgpuDeviceGetTextureFormatFlags", || format_flags(device, adapter, format)) } } }
+@export("wgpuDeviceGetAllocatorReport") pub fn c_memory(device: u64, mut report: CAllocatorReport) -> u32 { provide { Native, std.Unsafe } { provide { Driver } { during<u32>(c"wgpuDeviceGetAllocatorReport", || memory(device, mut report)) } } }
+@export("wgpuAllocatorReportFreeMembers") pub fn c_free_memory(move report: CAllocatorReport) { provide { Native, std.Unsafe } { provide { Driver } { free_memory(report) } } }
+@export("wgpuQueueGetTimestampPeriod") pub fn c_tick(queue: u64) -> f32 { provide { Native, std.Unsafe } { provide { Driver } { during<f32>(c"wgpuQueueGetTimestampPeriod", || tick(queue)) } } }

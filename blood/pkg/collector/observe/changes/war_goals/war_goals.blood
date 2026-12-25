@@ -1,0 +1,79 @@
+/// Who may claim what in a war, and who works on such a claim (Rust: `wargoal_changes.rs`). A row is a country's number.
+namespace collector.observe.changes.war_goals
+
+/// The war goals that a country has.
+pub const WAR_GOALS: collector.timing.Watch = collector.timing.Watch.of(.WarGoals)
+/// The justifications that it works on.
+pub const JUSTIFICATIONS: collector.timing.Watch = collector.timing.Watch.of(.Justifications)
+
+pub fn country_reset(number: Option<u32>) needs { collector.timing.Marking } {
+    collector.observe.changes.touch_row(WAR_GOALS, number)
+    collector.observe.changes.touch_row(JUSTIFICATIONS, number)
+}
+pub fn diplomacy_reset(diplomacy: u64) needs { collector.observe.changes.Naming } { country_reset(country_of(.DiplomacyStatus, diplomacy)) }
+/// Once a day the game drops the goals of a country whose time is over. One without goals has none to lose.
+pub fn goals_expire(diplomacy: u64) needs { collector.observe.changes.Naming } {
+    let count = engine.memory.read<u32>(diplomacy.wrapping_add(engine.parts.DiplomacyStatus.OWNED_WARGOALS.offset + engine.memory.List.COUNT.offset))
+    if count != .Some(0) { collector.observe.changes.touch_row(WAR_GOALS, country_of(.DiplomacyStatus, diplomacy)) }
+}
+
+priv fn country_of(receiver: engine.events.CountryInputMutationsReceiver, first: u64) -> Option<u32> needs { collector.observe.changes.Naming } {
+    let found = engine.events.CountriesReached.new()
+    if collector.observe.changes.countries.named(receiver, first, 0, mut found) && found.len() != 0 { .Some(found.at(found.len() - 1)) } else { .None }
+}
+/// The country whose number an object holds.
+priv fn linked(address: u64, offset: u64) -> Option<u32> needs { collector.observe.changes.Naming } {
+    let raw = engine.memory.read<u32>(address.wrapping_add(offset))?
+    collector.core.LOCATED.look { game =>
+        provide { exe.sites.Sites.Installed(game.sites, game.words), engine.memory.Known.Nothing } { engine.events.CountryInputMutations.of_link(raw) }
+    } ?? .None
+}
+fn goal_changed(receiver: engine.country.WarRelationGoalsMutationsReceiver, call: collector.core.Call) needs { collector.observe.changes.Naming } {
+    let actor = engine.country.WarRelationGoals.ACTOR.offset
+    let country = match receiver {
+        .Diplomacy => country_of(.DiplomacyStatus, call.arguments[0])
+        .ConsumedGoal => linked(call.arguments[2], actor)
+        _ => linked(call.arguments[0], actor)
+    }
+    collector.observe.changes.touch_row(WAR_GOALS, country)
+}
+
+/// A country's diplomatic activities are of many kinds, and only the justifications matter here. One whose kind can't be read counts as one.
+priv fn is_justification(activity: u64) -> bool needs { collector.observe.changes.Naming } {
+    let .Some(table) = engine.memory.read<u64>(activity) else { return true }
+    let expected = collector.core.LOCATED.look { game =>
+        provide { exe.sites.Sites.Installed(game.sites, game.words) } { exe.sites.at(engine.country.WarRelationGoalsInventory.JUSTIFICATION_VTABLE_RVA) }
+    } ?? .None
+    if expected is .Some(at) { at == table } else { true }
+}
+/// `is_any`: the save gives the activity its kind only now.
+fn activity_changed(receiver: engine.country.WarRelationGoalsMutationsReceiver, call: collector.core.Call, is_any: bool) needs { collector.observe.changes.Naming } {
+    let first = call.arguments[0]
+    let is_meant = match receiver {
+        .Activity => is_any || is_justification(first)
+        .ActivityInsert => is_justification(call.arguments[1])
+        // Runs for every country at every hour, and most have no activity.
+        .ActivityPrune => engine.memory.read<u32>(first.wrapping_add(engine.country.WarRelationGoalsInventory.ACTIVITIES.offset + engine.memory.List.COUNT.offset)) != .Some(0)
+        _ => true
+    }
+    if !is_meant { return }
+    let country = if receiver is .Activity { linked(first, engine.country.WarRelationGoalsInventory.ACTIVITY_SOURCE.offset) } else { country_of(.PoliticalStatus, first) }
+    collector.observe.changes.touch_row(JUSTIFICATIONS, country)
+}
+
+pub fn grant_war_goal_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Naming } { goal_changed(.Diplomacy, call); true }
+pub fn remove_country_war_goals_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Naming } { goal_changed(.Diplomacy, call); true }
+pub fn invalidate_war_goals_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Naming } { goal_changed(.Diplomacy, call); true }
+pub fn remove_war_goals_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Naming } { goal_changed(.Diplomacy, call); true }
+pub fn consume_war_goal_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Naming } { goal_changed(.ConsumedGoal, call); true }
+pub fn destroy_war_goal_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Naming } { goal_changed(.Goal, call); true }
+pub fn read_war_goal_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Naming } { goal_changed(.Goal, call); true }
+pub fn insert_activity_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Naming } { activity_changed(.ActivityInsert, call, false); true }
+pub fn cancel_activity_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Naming } { activity_changed(.Politics, call, false); true }
+pub fn advance_activity_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Naming } { activity_changed(.Activity, call, false); true }
+pub fn read_activity_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Naming } { activity_changed(.Activity, call, true); true }
+pub fn read_justification_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Naming } { activity_changed(.Activity, call, false); true }
+pub fn destroy_justification_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Naming } { activity_changed(.Activity, call, false); true }
+pub fn delete_justification_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Naming } { activity_changed(.Activity, call, false); true }
+pub fn delete_war_goal_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Naming } { goal_changed(.Goal, call); true }
+pub fn prune_activities_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Naming } { activity_changed(.ActivityPrune, call, false); true }

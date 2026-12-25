@@ -1,0 +1,423 @@
+/// The templates of divisions: `DivisionTemplates`, `DivisionTemplateIcons` and `CountryTemplateState`. Rust: `extended/division_templates.rs` and `template_changes.rs` of `collector-division-templates`.
+///
+/// **Who vouches for what isn't read again.** `TEMPLATES` for a template and for what its country has chosen, and `subunits.LOCAL_SUBUNITS` for the battalions in it. That a country has the same templates
+/// in the same order no hook says, so that is looked at in every hour.
+///
+/// **What it costs.** It takes no part in a frame of the app. Behind the gate, in an hour in which nobody touched a template, it reads 32 bytes for each country and 24 for each template, which say that the same ones
+/// are there, and keeps none of them. A template that was touched costs its own bytes and its lists. The first hour, and one with `at.is_forced`, read all of them, shared among the readers' crew.
+/// After the gate a row is made only of what was read anew, and of its 21 columns only those that differ.
+namespace collector.designs.templates
+
+// ---- For readers of other units ----
+
+/// A template by its address; and by the country's number, or the address of its deployment or its occupation, what that country has chosen or may do with all its templates. Rust: `template_changes::sequence`.
+/// Ask by the kind you hold, numbers of countries and addresses never meet:
+///
+///     let is_as_it_was = TEMPLATES.is_same(template, since) && TEMPLATES.is_same(owner.to_u64(), since)
+///
+/// K5 (the speeds of divisions) asks for the template alone, and `subunits.LOCAL_SUBUNITS.is_quiet(since)` beside it.
+pub const TEMPLATES: collector.timing.Watch = collector.timing.Watch.of(.Templates)
+/// A headquarters that is being raised or refitted: by the address of its army, and by that of the holder that keeps its equipment meanwhile (`engine.land.TemplateHqContext.HOLDER`). Rust: `hq_sequence`. The game
+/// works the needs of each one out anew at every hour, and that touches it only if something came out differently.
+pub const HEADQUARTERS: collector.timing.Watch = collector.timing.Watch.of(.Headquarters)
+
+// ---- For the capture (K17) ----
+
+pub struct Tables {
+    pub templates: collector.projection.Told<record.tables.base.DivisionTemplateRow>
+    pub icons: collector.projection.Told<record.tables.domains.presentation.DivisionTemplateIconRow>
+    pub countries: collector.projection.Told<record.tables.domains.land.CountryTemplateStateRow>
+}
+
+/// What an hour has read and not told yet.
+priv enum Work {
+    Nothing
+    /// Nobody was touched, and the game's lists are what they were.
+    Same
+    /// Single templates and countries, where the lists are what they were.
+    Few(Found)
+    /// All lists, in the order of the countries' slots.
+    All(Vec<Found>)
+    Refused(str)
+}
+
+/// What is known of all templates. Each is held once, and its two rows are told from that.
+pub struct Templates {
+    /// The tables that this build of the game withholds something from.
+    pub withheld: collector.memory.Withheld
+    /// The templates, wherever there was room. `order` has their places as the game lists them, and `free` those that nobody has.
+    priv shelf: Vec<Template>
+    priv order: Vec<u32>
+    priv free: Vec<u32>
+    /// The countries by their slots.
+    priv nations: Vec<Nation>
+    /// One number for the game's lists as they stand here.
+    priv digest: Option<engine.equipment.RosterDigest>
+    /// The look of the last frame that was staged, from which on touches count. 0 before the first.
+    priv since: u32
+    priv look: u32
+    priv work: Work
+    priv is_read: bool
+    /// Who has another row in `DivisionTemplates` than was told: the handle, and its place if it is still there. And which countries have.
+    priv changed: Vec<(u64, Option<u32>)>
+    priv changed_nations: Vec<u32>
+    priv daily: collector.projection.Keys
+    priv icons: collector.projection.Held<IconNote>
+    priv states: collector.projection.Keys
+    /// Why `DivisionTemplates` can't be told, and why `CountryTemplateState` can't.
+    priv refusals: [Option<str>; 2]
+    /// Whether `DivisionTemplateIcons` has to be looked through, and whether `DivisionTemplates` stood beside it the last time.
+    priv has_new: bool
+    priv had_daily: bool
+}
+pub fn Templates.new() -> Templates {
+    Templates {
+        withheld: collector.memory.Withheld.nothing(), shelf: [], order: [], free: [], nations: [], digest: .None, since: 0, look: 0, work: .Nothing, is_read: false, changed: [], changed_nations: []
+        daily: collector.projection.Keys.new(), icons: collector.projection.Held.new(), states: collector.projection.Keys.new(), refusals: [.None, .None], has_new: true, had_daily: false
+    }
+}
+/// Another world: nothing that is held stands, and all is read and told whole.
+pub fn Templates.forget(mut templates: Templates) {
+    let withheld = std.mem.replace(mut templates.withheld, collector.memory.Withheld.nothing())
+    templates = Templates.new()
+    templates.withheld = move withheld
+}
+
+/// Behind the closed gate. False when a thread that helped has trapped: the recording is over then, and the capture is given up. It asks the readers' crew for a round of its own, so it may itself be a job of a round.
+pub fn Templates.walk(mut templates: Templates, at: collector.projection.At, mut times: collector.timing.TableTimes) -> bool needs { collector.core.Reading, collector.workers.Crews } {
+    templates.look = at.look
+    templates.is_read = false
+    templates.work = .Nothing
+    times.timed(.DivisionTemplateIcons) { mut _more => templates.read(at) }
+}
+priv fn Templates.read(mut templates: Templates, at: collector.projection.At) -> bool needs { collector.core.Reading, collector.workers.Crews } {
+    let touched: Vec<u64> = []
+    let resets: Vec<u64> = []
+    let is_vouched = !at.is_forced && templates.since != 0 && TEMPLATES.touched(templates.since, mut touched) && collector.designs.subunits.LOCAL_SUBUNITS.touched(templates.since, mut resets)
+    touched.sort()
+    resets.sort()
+    if is_vouched && templates.has_same_lists(at.game) {
+        let wanted = templates.wanted(touched, resets)
+        let nations: Vec<(u64, engine.memory.Country)> = []
+        for i in 0..templates.nations.len() { if !templates.nations[i].stands(touched, resets) { nations.push((i, templates.nations[i].country)) } }
+        if wanted.is_empty() && nations.is_empty() {
+            templates.work = .Same
+            return true
+        }
+        // A template by itself takes some sixteen times as long to find as one of a walk over all.
+        if wanted.len() * 16 <= templates.order.len() {
+            let found = read_some(at.game, wanted, nations)
+            templates.withheld.add(found.withheld)
+            templates.work = if found.refused is .Some(why) { .Refused(why.clone()) } else { .Few(move found) }
+            return true
+        }
+    }
+    templates.read_all(at.game, touched, resets, is_vouched)
+}
+/// Whether the game's lists of countries and templates are what they were.
+priv fn Templates.has_same_lists(mut templates: Templates, game: u64) -> bool needs { collector.core.Reading } {
+    let .Some(known) = templates.digest else { return false }
+    let withheld = collector.memory.Withheld.nothing()
+    let now = try withheld.reading(.DivisionTemplateIcons, { => engine.equipment.ReferencedDivisionTemplate.clean_roster_digest(game)? })
+    templates.withheld.add(withheld)
+    now == .Ok(known)
+}
+/// Whether what a country has chosen is what it was.
+priv fn Nation.stands(nation: Nation, touched: Vec<u64>, resets: Vec<u64>) -> bool {
+    nation.refusal.is_none() && !is_among(touched, nation.country.id.to_u64()) && !is_among(touched, nation.manager) && !is_among(resets, nation.manager) && !is_among(touched, nation.occupation)
+}
+/// The templates that somebody touched, or that couldn't be read whole.
+priv fn Templates.wanted(templates: Templates, touched: Vec<u64>, resets: Vec<u64>) -> Vec<Wanted> {
+    let wanted: Vec<Wanted> = []
+    for nation in templates.nations {
+        let may_keep = nation.manager != 0 && !is_among(touched, nation.country.id.to_u64()) && !is_among(resets, nation.manager)
+        for i in 0..nation.count {
+            let place = templates.order[nation.first + i]
+            let known: view Template = templates.shelf[place.to_u64()]
+            if !may_keep || !known.is_whole || is_among(touched, known.pointer) { wanted.push(Wanted { place, slot: nation.country.canonical_slot, ordinal: i.to_u32() }) }
+        }
+    }
+    wanted
+}
+
+/// A job for the countries in the slots from `first` to before `end`, with what is known of them.
+priv fn Templates.errand(templates: Templates, game: u64, first: u32, end: u32, touched: Vec<u64>, resets: Vec<u64>, is_vouched: bool) -> Errand {
+    let picking = Picking.new(touched, resets, is_vouched)
+    let standing: Vec<Standing> = []
+    for i in 0..templates.nations.len() {
+        let nation: view Nation = templates.nations[i]
+        if nation.country.canonical_slot < first || nation.country.canonical_slot >= end { continue }
+        if is_vouched && nation.stands(touched, resets) { standing.push(Standing { country: nation.country, manager: nation.manager, occupation: nation.occupation, place: i }) }
+        picking.groups.push(Group { owner: nation.country.id, manager: nation.manager, first: picking.known.len(), count: nation.count })
+        for k in nation.first..nation.first + nation.count {
+            let place = templates.order[k]
+            let known: view Template = templates.shelf[place.to_u64()]
+            picking.known.push(Known { template: known.handle(), pointer: known.pointer, place, is_whole: known.is_whole })
+        }
+    }
+    Errand { game, first, end, picking: move picking, standing: move standing }
+}
+/// So many templates are worth a thread's while (Rust: `PART_ROWS`).
+priv const PART_TEMPLATES: u64 = 64
+/// To read one takes about so many times as long as to see that it can be kept.
+priv const READ_WEIGHT: u64 = 8
+/// How the slots are shared out: from which to before which. One stretch when the work isn't worth more, or when nobody helps.
+priv fn Templates.stretches(templates: Templates, game: u64, touched: Vec<u64>, resets: Vec<u64>, is_vouched: bool) -> Vec<(u32, u32)> needs { collector.core.Reading, collector.workers.Crews } {
+    let lanes = collector.workers.Crew.Readers.report().threads + 1
+    if lanes < 2 { return [(1, std.u32.MAX)] }
+    let weights: Vec<(u32, u64)> = []
+    let to_read: u64 = 0
+    let read = try engine.equipment.ReferencedDivisionTemplate.roster_lengths(game) { slot, count =>
+        if count is .Some(length) {
+            let at = std.slice.partition_point(templates.nations) { one => one.country.canonical_slot < slot }
+            let is_kept = is_vouched && at < templates.nations.len() && templates.nations[at].country.canonical_slot == slot && !is_among(touched, templates.nations[at].country.id.to_u64()) && !is_among(resets, templates.nations[at].manager)
+            if !is_kept { to_read += length.to_u64() }
+            weights.push((slot, 1 + length.to_u64() * (if is_kept { 1u64 } else { READ_WEIGHT })))
+        }
+    }
+    if read.is_err() || to_read < 2 * PART_TEMPLATES { return [(1, std.u32.MAX)] }
+    shares(weights, std.num.min(lanes, to_read / PART_TEMPLATES))
+}
+/// Cuts the slots into so many stretches of about the same weight.
+fn shares(weights: [(u32, u64)], count: u64) -> Vec<(u32, u32)> {
+    let total: u64 = 0
+    for (_, weight) in weights { total += weight }
+    let stretches: Vec<(u32, u32)> = []
+    let start: u32 = 1
+    let sum: u64 = 0
+    for (slot, weight) in weights {
+        sum += weight
+        let done = stretches.len()
+        if done + 1 < count && sum * count >= total * (done + 1) {
+            stretches.push((start, slot + 1))
+            start = slot + 1
+        }
+    }
+    stretches.push((start, std.u32.MAX))
+    stretches
+}
+priv fn Templates.read_all(mut templates: Templates, game: u64, touched: Vec<u64>, resets: Vec<u64>, is_vouched: bool) -> bool needs { collector.core.Reading, collector.workers.Crews } {
+    let errands: Vec<Errand> = []
+    for (first, end) in templates.stretches(game, touched, resets, is_vouched) { errands.push(templates.errand(game, first, end, touched, resets, is_vouched)) }
+    let read = collector.designs.shared<Errand, Found>(collector.workers.Crews.templates_part(), move errands, { move errand => read_part(move errand) })
+    let .Some(all) = move read else { return false }
+    let refused: Option<str> = .None
+    let has_country = false
+    for found in all {
+        templates.withheld.add(found.withheld)
+        if refused.is_none() && found.refused is .Some(why) { refused = .Some(why.clone()) }
+        if !found.nations.is_empty() { has_country = true }
+    }
+    if refused.is_none() && !has_country { refused = .Some("template census contains no countries") }
+    templates.work = if refused is .Some(why) { .Refused(why.clone()) } else { .All(move all) }
+    true
+}
+
+// ---- When the gate is open again ----
+
+/// Puts a template on the shelf: where it stood, or where there is room.
+priv fn Templates.put(mut templates: Templates, place: Option<u32>, move made: Template) -> u32 {
+    let handle = made.handle()
+    if place is .Some(at) {
+        let is_same = templates.shelf[at.to_u64()].daily == made.daily && templates.shelf[at.to_u64()].refusal == made.refusal
+        templates.shelf[at.to_u64()] = move made
+        if !is_same { templates.changed.push((handle, .Some(at))) }
+        return at
+    }
+    let room: u32 = templates.shelf.len().to_u32()
+    if templates.free.is_empty() { templates.shelf.push(move made) } else {
+        room = templates.free[templates.free.len() - 1]
+        templates.free.truncate(templates.free.len() - 1)
+        templates.shelf[room.to_u64()] = move made
+    }
+    templates.changed.push((handle, .Some(room)))
+    room
+}
+/// The lists are what they were, and these were read anew.
+priv fn Templates.mend(mut templates: Templates, move found: Found) {
+    let Found { picks, rows, lists, beside, nations, .. } = move found
+    for i in 0..picks.len() { let _ = templates.put(picks[i].place, Template.of(rows[i], lists, beside[i])) }
+    for one in move nations {
+        let NationFound { place, nation, .. } = move one
+        if place is .Some(at) && move nation is .Some(new) {
+            let next = move new
+            next.first = templates.nations[at].first
+            next.count = templates.nations[at].count
+            if next.row != templates.nations[at].row { templates.changed_nations.push(next.country.id) }
+            templates.nations[at] = move next
+        }
+    }
+}
+/// Lays the order anew. Whoever isn't in it any more is gone, and leaves room.
+priv fn Templates.lay(mut templates: Templates, move parts: Vec<Found>) {
+    let old_order = std.mem.replace(mut templates.order, [])
+    let is_used: Vec<bool> = Vec.filled(templates.shelf.len(), false)
+    let old_nations = std.mem.replace(mut templates.nations, [])
+    let old: Vec<Option<Nation>> = Vec.with_capacity(old_nations.len())
+    for nation in move old_nations { old.push(.Some(move nation)) }
+    let numbers: Vec<u32> = []
+    for part in move parts {
+        let Found { picks, starts, rows, lists, beside, nations, .. } = move part
+        let read: u64 = 0
+        let at_hand: u64 = 0
+        for one in move nations {
+            let first = templates.order.len()
+            let end = if at_hand + 1 < starts.len() { starts[at_hand + 1] } else { picks.len() }
+            for i in starts[at_hand]..end {
+                let place = picks[i].place
+                if place is .Some(at) && !picks[i].is_kept && is_used[at.to_u64()] { place = .None }
+                let put = if picks[i].is_kept { place ?? 0 } else { templates.put(place, Template.of(rows[i], lists, beside[read])) }
+                if picks[i].is_kept { templates.shelf[put.to_u64()].stands_at((i - starts[at_hand]).to_u32()) } else { read += 1 }
+                while is_used.len() <= put.to_u64() { is_used.push(false) }
+                is_used[put.to_u64()] = true
+                templates.order.push(put)
+            }
+            at_hand += 1
+            numbers.push(one.country.id)
+            let count = templates.order.len() - first
+            let NationFound { place, nation, .. } = move one
+            let next: Option<Nation> = move nation
+            if place is .Some(at) && next.is_none() { next = std.mem.replace(mut old[at], .None) }
+            if move next is .Some(known) {
+                let own = move known
+                own.first = first
+                own.count = count
+                if place.is_none() && !has_row(old, own.row) { templates.changed_nations.push(own.country.id) }
+                templates.nations.push(move own)
+            }
+        }
+    }
+    for at in old_order {
+        if is_used[at.to_u64()] { continue }
+        templates.changed.push((templates.shelf[at.to_u64()].handle(), .None))
+        templates.free.push(at)
+    }
+    numbers.sort()
+    for one in old { if one is .Some(gone) { if (try numbers.binary_search(gone.country.id)).is_err() { templates.changed_nations.push(gone.country.id) } } }
+    templates.digest = .Some(templates.digest_now())
+}
+/// Whether one of these countries was told with this very row.
+priv fn has_row(nations: Vec<Option<Nation>>, row: record.tables.domains.land.CountryTemplateStateRow) -> bool {
+    for one in nations { if one is .Some(nation) { if nation.row.country == row.country { return nation.refusal.is_none() && nation.row == row } } }
+    false
+}
+/// What `clean_roster_digest` answers for the lists that were just laid.
+priv fn Templates.digest_now(templates: Templates) -> engine.equipment.RosterDigest {
+    let digest = engine.equipment.RosterDigest { roster: engine.equipment.ReferencedDivisionTemplate.FNV_OFFSET, countries: engine.equipment.ReferencedDivisionTemplate.FNV_OFFSET, icon_count: templates.order.len(), country_count: templates.nations.len() }
+    for nation in templates.nations {
+        digest.countries = engine.equipment.ReferencedDivisionTemplate.hash_country(digest.countries, nation.country.id, nation.country.pointer, nation.manager, .Some(nation.occupation))
+        for i in 0..nation.count {
+            let known: view Template = templates.shelf[templates.order[nation.first + i].to_u64()]
+            digest.roster = engine.equipment.ReferencedDivisionTemplate.hash_template(digest.roster, known.handle(), known.pointer, nation.country.id, i.to_u32())
+        }
+    }
+    digest
+}
+
+/// The gate is open again. An hour in which nothing changed answers `.Same` three times and makes no row. The names in `icons` say "as in `templates`" where they can, so both tables go into the same frame.
+pub fn Templates.tell(mut templates: Templates, at: collector.projection.At, stretch: collector.projection.Stretch, mut times: collector.timing.TableTimes) -> Tables needs { std.sys.Clock } {
+    let work = std.mem.replace(mut templates.work, Work.Nothing)
+    if work is .Nothing { return Tables { templates: .NotRead, icons: .NotRead, countries: .NotRead } }
+    if work is .Refused(why) {
+        let reason = why.clone()
+        return templates.missed(at, stretch, reason)
+    }
+    let is_new = !(work is .Same)
+    match move work {
+        .Few(read) => {
+            let found = move read
+            times.timed(.DivisionTemplateIcons) { mut _more => templates.mend(std.mem.replace(mut found, Found.nothing())) }
+        }
+        .All(read) => {
+            let parts = move read
+            times.timed(.DivisionTemplateIcons) { mut _more => templates.lay(std.mem.replace(mut parts, [])) }
+        }
+        _ => {}
+    }
+    if is_new { templates.look_over() }
+    templates.is_read = true
+    let daily = times.timed(.DivisionTemplates) { mut _more => templates.tell_daily(at, stretch) }
+    let has_daily = !(daily is .Unavailable(_))
+    let icons = times.timed(.DivisionTemplateIcons) { mut _more => templates.tell_icons(has_daily, stretch.at(.DivisionTemplateIcons, at.hour)) }
+    let countries = times.timed(.CountryTemplateState) { mut _more => templates.tell_countries(at, stretch) }
+    Tables { templates: move daily, icons: move icons, countries: move countries }
+}
+/// Something was read anew: whether both tables of rows can be told at all.
+priv fn Templates.look_over(mut templates: Templates) {
+    templates.has_new = true
+    templates.refusals = [.None, .None]
+    for place in templates.order {
+        if templates.shelf[place.to_u64()].refusal is .Some(why) {
+            templates.refusals[0] = .Some(why.clone())
+            break
+        }
+    }
+    for nation in templates.nations {
+        if nation.refusal is .Some(why) {
+            templates.refusals[1] = .Some(why.clone())
+            break
+        }
+    }
+}
+priv fn Templates.tell_daily(mut templates: Templates, at: collector.projection.At, stretch: collector.projection.Stretch) -> collector.projection.Told<record.tables.base.DivisionTemplateRow> {
+    let moment = stretch.at(.DivisionTemplates, at.hour)
+    let changed = std.mem.replace(mut templates.changed, [])
+    let refusal = templates.refusals[0].clone()
+    if refusal is .Some(why) { return templates.daily.missed(.DivisionTemplates, moment, at.is_forced, why) }
+    let rows: Vec<record.tables.base.DivisionTemplateRow> = []
+    if !templates.daily.stands(moment) {
+        rows.reserve(templates.order.len())
+        for place in templates.order { rows.push(templates.shelf[place.to_u64()].daily.clone()) }
+        return templates.daily.tell_whole(moment, .Rows(rows.len()), move rows)
+    }
+    let covers: Vec<collector.projection.Range> = Vec.with_capacity(changed.len())
+    for (handle, place) in changed {
+        covers.push(collector.projection.Range.one(uint.U128.from_u64(handle)))
+        if place is .Some(at_place) { rows.push(templates.shelf[at_place.to_u64()].daily.clone()) }
+    }
+    templates.daily.tell(moment, covers, move rows)
+}
+priv fn Templates.tell_icons(mut templates: Templates, has_daily: bool, moment: collector.projection.Moment) -> collector.projection.Told<record.tables.domains.presentation.DivisionTemplateIconRow> {
+    let icons = std.mem.replace(mut templates.icons, collector.projection.Held.new())
+    if !templates.has_new && templates.had_daily == has_daily {
+        if icons.carried(moment, [1]) is .Some(on) {
+            templates.icons = move icons
+            return .Same { on }
+        }
+    }
+    let told: collector.projection.Told<record.tables.domains.presentation.DivisionTemplateIconRow> = icons.tell_masked(moment, .Rows(templates.order.len()), templates.order,
+        { place, mut record => templates.shelf[place.to_u64()].noted(has_daily, mut record) },
+        { before, now, is_same => now.kept(before, is_same) },
+        { place, kept => templates.shelf[place.to_u64()].told(has_daily, kept) })
+    icons.vouch([1])
+    templates.icons = move icons
+    templates.has_new = false
+    templates.had_daily = has_daily
+    told
+}
+priv fn Templates.tell_countries(mut templates: Templates, at: collector.projection.At, stretch: collector.projection.Stretch) -> collector.projection.Told<record.tables.domains.land.CountryTemplateStateRow> {
+    let moment = stretch.at(.CountryTemplateState, at.hour)
+    let changed = std.mem.replace(mut templates.changed_nations, [])
+    let refusal = templates.refusals[1].clone()
+    if refusal is .Some(why) { return templates.states.missed(.CountryTemplateState, moment, at.is_forced, why) }
+    let stands = templates.states.stands(moment)
+    changed.sort()
+    let rows: Vec<record.tables.domains.land.CountryTemplateStateRow> = []
+    for nation in templates.nations { if !stands || (try changed.binary_search(nation.country.id)).is_ok() { rows.push(nation.row.clone()) } }
+    if !stands { return templates.states.tell_whole(moment, .Rows(rows.len()), move rows) }
+    let covers: Vec<collector.projection.Range> = Vec.from_fn(changed.len()) { i => collector.projection.Range.one(uint.U128.from_u64(changed[i].to_u64())) }
+    templates.states.tell(moment, covers, move rows)
+}
+pub fn Templates.missed(mut templates: Templates, at: collector.projection.At, stretch: collector.projection.Stretch, why: str) -> Tables {
+    templates.work = .Nothing
+    templates.is_read = false
+    Tables {
+        templates: templates.daily.missed(.DivisionTemplates, stretch.at(.DivisionTemplates, at.hour), at.is_forced, why)
+        icons: templates.icons.missed(.DivisionTemplateIcons, stretch.at(.DivisionTemplateIcons, at.hour), at.is_forced, why)
+        countries: templates.states.missed(.CountryTemplateState, stretch.at(.CountryTemplateState, at.hour), at.is_forced, why)
+    }
+}
+pub fn Templates.settled(mut templates: Templates) {
+    if templates.is_read { templates.since = templates.look }
+    templates.is_read = false
+}

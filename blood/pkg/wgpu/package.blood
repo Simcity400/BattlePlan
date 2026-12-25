@@ -1,4 +1,5 @@
 /// The graphics card through wgpu-native: opening it, its objects, uploads, recording and sending. The only package that sees raw addresses.
+/// Our own library can lie in its place and answers the same functions: `WGPU=bgpu python tools/blood.py libs` (tools/blood/bgpu.py).
 ///
 /// blood/libs/wgpu-native.toml builds the library from the released v29.0.1.1 with our patches, in this order:
 /// - errors-are-values: no failure of a driver, a device or a window ends the program. The device keeps the first one of each

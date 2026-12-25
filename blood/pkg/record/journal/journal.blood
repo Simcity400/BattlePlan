@@ -1,0 +1,135 @@
+/// The collector's journal: what the hours of a session change in the tables, written while the game runs. It lies beside the spool
+/// in the session's folder and is gone once the recording holds it.
+///
+/// A capture is one try of the collector and is written in segments, files named `columnar.CAPTURE.SEGMENT.h4j`. A segment begins
+/// with eight letters. A record is its kind, its length in four bytes, its bytes, and a checksum of all of that. A record counts
+/// once it is whole, so a session that was cut off anywhere keeps every hour before the cut.
+namespace record.journal
+
+const MAGIC: [u8; 8] = b"H4JRNL01"
+
+const BEGIN: u8 = 1
+const RUN: u8 = 2
+const HOUR: u8 = 3
+const CONTROLS: u8 = 4
+const NEXT: u8 = 5
+const FINISH: u8 = 6
+
+/// What stands before a record's bytes, and with the checksum behind them.
+const HEAD: u64 = 5
+const FRAMING: u64 = 9
+const MOST_RECORD_BYTES: u64 = 1_073_741_824
+
+/// Why a capture is not read or written on.
+pub enum Failed {
+    /// It holds something that it can't hold, or was asked for something that can't be.
+    Wrong { why: str }
+    File(std.sys.IoError)
+}
+
+pub fn Failed.text(failed: Failed) -> str {
+    match failed {
+        .Wrong { why } => why.clone()
+        .File(error) => std.text.show(error)
+    }
+}
+
+fn wrong(why: str) -> Failed { .Wrong { why: why.clone() } }
+
+/// When the game's thread told of an hour.
+@derive(Copy, Eq)
+pub struct Witness {
+    /// The computer's clock.
+    pub qpc: u64
+    /// The game's own mark of the load that the hour follows.
+    pub load_signal: Option<i64>
+}
+
+fn Witness.put(witness: Option<Witness>, mut out: std.bytes.Bytes) {
+    let .Some(witness) = witness else { return out.push_byte(0) }
+    out.push_byte(if witness.load_signal.is_some() { 3 } else { 1 })
+    out.push_u64_le(witness.qpc)
+    if witness.load_signal is .Some(signal) { out.push_u64_le(signal.to_u64()) }
+}
+
+fn Witness.take(bytes: [u8], mut at: u64) -> Option<Witness> fails { record.Invalid } {
+    let flags = record.columnar.leaf.take_byte(bytes, mut at)?
+    if flags > 3 || flags == 2 { fail record.Invalid { why: "A journal hour's witness flags are malformed" } }
+    if flags == 0 { return .None }
+    let qpc = take_u64(bytes, mut at)?
+    .Some(Witness { qpc, load_signal: if flags == 3 { .Some(take_u64(bytes, mut at)?.to_i64()) } else { .None } })
+}
+
+fn take_u64(bytes: [u8], mut at: u64) -> u64 fails { record.Invalid } {
+    let eight = record.columnar.leaf.take(bytes, mut at, 8)?
+    std.bytes.load_u64_le(eight, 0)
+}
+
+/// Some bytes behind their count.
+fn put_field(mut out: std.bytes.Bytes, bytes: [u8]) {
+    record.codec.push_varint_u64(mut out, bytes.len())
+    out.push_bytes(bytes)
+}
+
+fn take_field(bytes: [u8], mut at: u64) -> [u8] from { bytes } fails { record.Invalid } {
+    let count = record.columnar.leaf.take_varint(bytes, mut at)?
+    record.columnar.leaf.take(bytes, mut at, count)?
+}
+
+/// Many of them behind how many there are. Each takes a byte at least, so the count can't ask for more than there is.
+fn take_fields(bytes: [u8], mut at: u64, why: str) -> Vec<Vec<u8>> fails { record.Invalid } {
+    let count = record.columnar.leaf.take_varint(bytes, mut at)?
+    if count > bytes.len() { fail record.Invalid { why: why.clone() } }
+    let fields: Vec<Vec<u8>> = []
+    for _ in 0..count { fields.push(take_field(bytes, mut at)?.to_vec()) }
+    fields
+}
+
+/// One file of a capture.
+@derive(Copy, Eq)
+pub struct SegmentName { pub capture: u32, pub segment: u32 }
+
+pub fn SegmentName.text(name: SegmentName) -> str { "columnar.${name.capture}.${name.segment}.h4j" }
+
+/// The segment that a file name names. Nothing for any other file, and none for a number with a zero before it.
+pub fn SegmentName.of(name: str) -> Option<SegmentName> {
+    if !name.starts_with("columnar.") || !name.ends_with(".h4j") || name.len() < 13 { return .None }
+    let numbers: str = name[9..name.len() - 4]
+    let .Some(dot) = (try numbers.find(".")).ok() else { return .None }
+    let (.Some(capture), .Some(segment)) = (counted(numbers[..dot]), counted(numbers[dot + 1..])) else { return .None }
+    .Some(SegmentName { capture, segment })
+}
+
+priv fn counted(number: str) -> Option<u32> {
+    let digits = std.bytes.of_str(number)
+    if digits.is_empty() || (digits[0] == 48 && digits.len() > 1) { return .None }
+    for digit in digits { if !is_digit(digit) { return .None } }
+    (try std.num.parse_u32(number)).ok()
+}
+
+/// The segments in a folder, by capture and number. A folder that isn't there has none.
+pub fn segments(folder: str) -> Vec<SegmentName> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let listed = try std.sys.Fs.list(folder)
+    if listed is .Err(error) && error.kind == .NotFound { return [] }
+    let found: Vec<SegmentName> = []
+    for entry in listed? { if SegmentName.of(entry.name) is .Some(name) { found.push(name) } }
+    found.sort_by_key({ name => (name.capture, name.segment) })
+    found
+}
+
+/// The captures in a folder.
+pub fn captures(folder: str) -> Vec<u32> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let found: Vec<u32> = [name.capture for name in segments(folder)?]
+    found.dedup()
+    found
+}
+
+/// Refuses a segment of another kind of journal, by its version if it is one.
+fn check_magic(bytes: [u8]) fails { record.Invalid } {
+    if bytes.starts_with(MAGIC) { return }
+    let is_other = bytes.len() >= 8 && bytes.starts_with(MAGIC[..6]) && is_digit(bytes[6]) && is_digit(bytes[7])
+    if !is_other { fail record.Invalid { why: "Not a columnar journal segment" } }
+    fail record.Invalid { why: "A columnar journal of version ${bytes[6] - 48}${bytes[7] - 48}; this build reads version ${MAGIC[6] - 48}${MAGIC[7] - 48} only and has no upgrader for it" }
+}
+
+priv fn is_digit(letter: u8) -> bool { letter >= 48 && letter <= 57 }

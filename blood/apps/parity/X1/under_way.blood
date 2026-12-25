@@ -49,6 +49,15 @@ priv fn small_buffer(card: wgpu.Card) needs { wgpu.Gpu } fails { wgpu.CardFault 
     card.new_buffer(wgpu.BufferAsk { size: 64, usage: wgpu.BufferUsage.COPY_DST })?.release()
 }
 
+/// What a call answered, for a check that failed.
+priv fn answered(answer: Result<bool, wgpu.CardFault>) -> str {
+    match answer {
+        .Ok(true) => "done"
+        .Ok(false) => "no picture this time"
+        .Err(fault) => "${if fault.lost { "lost" } else { "refused" }}: ${fault.why}"
+    }
+}
+
 priv fn is_lost<T>(answer: Result<T, wgpu.CardFault>) -> bool { if answer is .Err(fault) { fault.lost } else { false } }
 
 /// A new card in the same window each time, and the last one stays. The surface closes before its card, as `defer` has it.
@@ -67,7 +76,7 @@ pub fn losses(mut marks: Marks, ask: wgpu.CardAsk, place: wgpu.Window) needs { w
         } else {
             (if loss == .AfterPresenting { drawn is .Ok(true) } else { loss == .AfterSending || is_lost(drawn) }) && is_lost(next) && is_lost(again)
         }
-        marks.mark(before == 3 && right, "a new card shows $before of 3 pictures in the same window${if loss == .None { " and goes on" } else { ", goes ${loss.word()}, and every call says so" }}")?
+        marks.mark(before == 3 && right, "a new card shows $before of 3 pictures in the same window${if loss == .None { " and goes on" } else { ", goes ${loss.word()}, and every call says so" }}${if before == 3 && right { "" } else { " (this frame: ${answered(drawn)}; the next: ${answered(next)}; setting the window up: ${if again is .Err(fault) { fault.why } else { "done" }})" }}")?
     }
 }
 
@@ -175,7 +184,9 @@ priv fn given_back(mut marks: Marks, mut card: wgpu.Card, mut surface: wgpu.Surf
     }
     let told = std.text.join(answers, ", ")
     let after = show(mut card, mut surface, plain)?
-    marks.mark(told == "success, outdated, success, outdated, success, outdated, success, outdated" && after == 3, "a size that is refused behind a failed frame leaves the window to be set up again: $told, then $after of 3 pictures")?
+    // bgpu looks at the size before it gives the kept picture to the driver, so the window still has it.
+    let (wanted, rule) = if wgpu.version().contains("bgpu") { ("success", "leaves the window as it was") } else { ("outdated", "leaves the window to be set up again") }
+    marks.mark(told == std.text.join(["success, $wanted" for _ in 0..4], ", ") && after == 3, "a size that is refused behind a failed frame $rule: $told, then $after of 3 pictures")?
 }
 
 /// With Direct3D 12 the program waits before it draws until the window has a turn for it, and not only when it shows what it drew: else

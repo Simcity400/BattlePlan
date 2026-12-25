@@ -1,0 +1,404 @@
+/// How much the dockyards of every country repair, and on ships of which designs. A country's bases share its dockyards; which
+/// ships a base works on follows from its queue.
+namespace derived.naval
+
+priv const USED: u64 = derived.kit.columns(.NavalRepairCountries, "num_used_dockyards")
+priv const USED_COLUMN: u64 = derived.kit.column(.NavalRepairCountries, "num_used_dockyards")
+priv const MODIFIERS: u64 = derived.kit.columns(.CountryProductionModifiers, "power_raw factory_speed trees")
+
+/// Every table that repairs look at.
+priv const REPAIR_TABLES: [(record.tables.Table, u64); 13] = [
+    (.NavalRepairCountries, USED), (.CountryProductionModifiers, MODIFIERS), (.NavalBases, REPAIR_BASE), (.NavalRepairBases, ALLOCATION), (.NavalRepairQueue, QUEUED), (.Ships, REPAIR_SHIP), (.ShipModels, REPAIR_MODEL)
+    (.TaskForces, REPAIR_FORCE), (.Provinces, CONTROLLER), (.FactionMembers, FACTION), (.WarRelations, 0u64), (.Subjects, 0u64), (.RelationLinks, ACCESS),
+]
+
+/// What a base works on. `is_readable` is whether everything that says so was read.
+@derive(Eq)
+priv struct BaseWork {
+    is_readable: bool
+    dockyards: i64
+    ships: i64
+    /// How many of the ships are of each design, rising by design.
+    designs: Vec<(u64, i64)>
+}
+
+priv fn BaseWork.none(is_readable: bool) -> BaseWork { BaseWork { is_readable, dockyards: 0, ships: 0, designs: [] } }
+
+priv fn add_ships(mut designs: Vec<(u64, i64)>, design: u64, count: i64) {
+    let at = designs.view_of().partition_point({ one => one.0 < design })
+    if at < designs.len() && designs[at].0 == design { designs[at] = (design, designs[at].1 + count) } else { let _ = try designs.insert(at, (design, count)) }
+}
+
+/// A base with the slot of its country, if that is known.
+priv struct RepairBase { slot: Option<u32>, work: BaseWork }
+
+/// A ship that waits for repairs: at which bases, and with which task force.
+priv struct WaitingShip { bases: Vec<u32>, force: Option<u64> }
+
+/// The rows that a slot has: under which country, and for which designs.
+priv struct ToldRates { country: u32, designs: Vec<u64> }
+
+pub struct DockyardRepairs {
+    rebuild: bool
+    countries: derived.kit.Countries
+    /// The links of numbers to slots, as the rules of repairs want them: without the number 0.
+    links: record.derive.Links
+    bases: Map<u32, RepairBase>
+    /// The bases of every slot that has some.
+    by_slot: Map<u32, Set<u32>>
+    queues: Map<u32, Vec<record.derive.naval.SelectedRepair>>
+    waiting: Map<u64, WaitingShip>
+    /// The waiting ships of every task force.
+    forces: Map<u64, Vec<u64>>
+    rules: Result<PortRules, record.Invalid>
+    told: Map<u32, ToldRates>
+}
+
+pub fn DockyardRepairs.new() -> DockyardRepairs {
+    DockyardRepairs {
+        rebuild: false, countries: derived.kit.Countries.default(), links: record.derive.Links.of([]), bases: Map.new(), by_slot: Map.new(), queues: Map.new(), waiting: Map.new(), forces: Map.new()
+        rules: .Err(record.Invalid { why: "txt_capacity: relations not read" }), told: Map.new()
+    }
+}
+
+/// What the hour makes necessary: bases whose work has to be looked at, and slots whose rows have to be told.
+priv struct RepairEdits { bases: Set<u32>, slots: Set<u32> }
+
+priv fn rate_key(country: u32, part: u8, design: u64) -> uint.U128 { uint.U128.from_halves(country.to_u64() << 8 | part.to_u64(), design) }
+
+/// The task force of a ship, if its row tells it.
+priv fn force_of(hour: derived.kit.Hour, ship: u64) -> Option<u64> { if (try read_queued_ship(hour, ship)) is .Ok(.Some(own)) { .Some(own.task_force) } else { .None } }
+
+priv fn drop_from<T: std.Eq>(mut held: Vec<T>, own: T) { if held.find_index({ one => one == own }) is .Some(at) { let _ = held.try_remove(at) } }
+
+priv fn DockyardRepairs.leave_force(mut writer: DockyardRepairs, ship: u64, force: u64) {
+    let .Some(at) = writer.forces.index_of_opt(force) else { return }
+    let is_empty = false
+    writer.forces.with_value_mut(at, { mut held =>
+        drop_from(mut held, ship)
+        is_empty = held.is_empty()
+    })
+    if is_empty { let _ = writer.forces.remove(force) }
+}
+
+priv fn DockyardRepairs.wait(mut writer: DockyardRepairs, hour: derived.kit.Hour, ship: u64, province: u32) {
+    if !writer.waiting.contains(ship) {
+        let force = force_of(hour, ship)
+        if force is .Some(own) { writer.forces.push_entry(own, ship) }
+        let _ = writer.waiting.put(ship, WaitingShip { bases: [], force })
+    }
+    let at = writer.waiting.index_of_opt(ship) ?? 0
+    writer.waiting.with_value_mut(at, { mut held => if !held.bases.contains(province) { held.bases.push(province) } })
+}
+
+priv fn DockyardRepairs.stop_waiting(mut writer: DockyardRepairs, ship: u64, province: u32) {
+    let .Some(at) = writer.waiting.index_of_opt(ship) else { return }
+    let is_done = false
+    writer.waiting.with_value_mut(at, { mut held =>
+        drop_from(mut held.bases, province)
+        is_done = held.bases.is_empty()
+    })
+    if !is_done { return }
+    if writer.waiting.remove(ship) is .Some(held) && held.force is .Some(force) { writer.leave_force(ship, force) }
+}
+
+/// Puts the queue of a base in the place of the one it had.
+priv fn DockyardRepairs.set_queue(mut writer: DockyardRepairs, hour: derived.kit.Hour, province: u32, move queue: Vec<record.derive.naval.SelectedRepair>) {
+    queue.sort_by_key { one => one.ordinal }
+    for one in writer.queues.take_or(province, []) { writer.stop_waiting(one.ship, province) }
+    for one in queue { writer.wait(hour, one.ship, province) }
+    if !queue.is_empty() { let _ = writer.queues.put(province, queue) }
+}
+
+/// Notes whose a base is. The outer nothing stands for no base, the inner for a country that isn't known.
+priv fn DockyardRepairs.set_slot(mut writer: DockyardRepairs, province: u32, slot: Option<Option<u32>>, mut slots: Set<u32>) {
+    let old: Option<Option<u32>> = if writer.bases.get_view(province) is .Some(held) { .Some(held.slot) } else { .None }
+    if old == slot { return }
+    if old is .Some(.Some(before)) {
+        let _ = slots.insert(before)
+        if writer.by_slot.index_of_opt(before) is .Some(at) {
+            let is_empty = false
+            writer.by_slot.with_value_mut(at, { mut held =>
+                let _ = held.remove(province)
+                is_empty = held.is_empty()
+            })
+            if is_empty { let _ = writer.by_slot.remove(before) }
+        }
+    }
+    let .Some(now) = slot else {
+        let _ = writer.bases.remove(province)
+        return
+    }
+    if now is .Some(own) {
+        let _ = slots.insert(own)
+        let at = writer.by_slot.ensure_default(own)
+        writer.by_slot.with_value_mut(at, { mut held => let _ = held.insert(province) })
+    }
+    let work = if writer.bases.remove(province) is .Some(held) { held.work } else { BaseWork.none(false) }
+    let _ = writer.bases.put(province, RepairBase { slot: now, work })
+}
+
+/// Reads who the numbers of countries mean, and who may use whose ports.
+priv fn DockyardRepairs.read_countries(mut writer: DockyardRepairs, hour: derived.kit.Hour) {
+    writer.countries = derived.kit.Countries.read(hour)
+    writer.links = writer.linked(false)
+}
+
+/// The links of numbers to slots, with the number 0 or without.
+priv fn DockyardRepairs.linked(writer: DockyardRepairs, has_zero: bool) -> record.derive.Links {
+    let pairs: Vec<(u32, u32)> = []
+    for raw in writer.countries.numbers() { if raw != 0 || has_zero { pairs.push((raw, writer.countries.linked(raw) ?? 0)) } }
+    record.derive.Links.of(pairs)
+}
+
+priv fn DockyardRepairs.read_rules(mut writer: DockyardRepairs, hour: derived.kit.Hour) { writer.rules = try PortRules.read(hour, writer.linked(true)) }
+
+/// The place of a base's queue that a key names.
+priv fn queue_place(key: uint.U128) -> (u32, u32) { ((key.low_u64() >> 32).to_u32(), key.low_u64().to_u32()) }
+
+priv fn DockyardRepairs.read_all(mut writer: DockyardRepairs, hour: derived.kit.Hour, mut out: derived.kit.Rows) {
+    writer = DockyardRepairs.new()
+    writer.read_countries(hour)
+    writer.read_rules(hour)
+    let rows = hour.table(.NavalRepairQueue)
+    let queues: Map<u32, Vec<record.derive.naval.SelectedRepair>> = Map.new()
+    for key in derived.kit.keys_of(rows) {
+        let (province, ordinal) = queue_place(key)
+        if ship_in_queue(rows, key) is .Some(ship) { queues.push_entry(province, record.derive.naval.SelectedRepair { ordinal, ship }) }
+    }
+    let filled = queues.entries()
+    for (province, queue) in move filled { writer.set_queue(hour, province, move queue) }
+    let bases = hour.table(.NavalBases)
+    let ignored: Set<u32> = Set.new()
+    for slot in derived.kit.slots_of(bases) { if base_country(bases, slot) is .Some(raw) { writer.set_slot(bases.key(slot).low_u64().to_u32(), .Some(writer.countries.slot(raw)), mut ignored) } }
+    let slots: Map<u32, u32> = Map.new()
+    for slot in writer.countries.held_slots() { if writer.countries.holder(slot) is .Some(country) { let _ = slots.put(country, slot) } }
+    for key in derived.kit.keys_of(out.table(.DockyardRepairRates)) {
+        let country = (key.high_u64() >> 8).to_u32()
+        let .Some(slot) = slots.lookup(country) else {
+            out.delete(.DockyardRepairRates, key)
+            continue
+        }
+        let at = writer.told.ensure(slot, ToldRates { country, designs: [] })
+        if (key.high_u64() & 0xff).to_u8() == record.tables.derived.DockyardRepairRateRow.DESIGN { writer.told.with_value_mut(at, { mut held => held.designs.push(key.low_u64()) }) }
+    }
+}
+
+/// Takes in the queues that the hour changed.
+priv fn DockyardRepairs.follow_queues(mut writer: DockyardRepairs, hour: derived.kit.Hour, mut edits: RepairEdits) {
+    let rows = hour.table(.NavalRepairQueue)
+    let changed: Map<u32, Vec<uint.U128>> = Map.new()
+    for gone in hour.changes(.NavalRepairQueue).deleted { changed.push_entry(queue_place(gone.key).0, gone.key) }
+    for slot in hour.written_rows(.NavalRepairQueue, QUEUED) { changed.push_entry(queue_place(rows.key(slot.to_u64())).0, rows.key(slot.to_u64())) }
+    for (province, keys) in changed.entries() {
+        let queue = writer.queues.lookup(province) ?? []
+        for key in keys {
+            let ordinal = queue_place(key).1
+            queue.retain { one => one.ordinal != ordinal }
+            if ship_in_queue(rows, key) is .Some(ship) { queue.push(record.derive.naval.SelectedRepair { ordinal, ship }) }
+        }
+        writer.set_queue(hour, province, move queue)
+        let _ = edits.bases.insert(province)
+    }
+}
+
+/// Takes in the ships that the hour changed: the bases where they wait look at their queues again.
+priv fn DockyardRepairs.follow_ships(mut writer: DockyardRepairs, hour: derived.kit.Hour, mut edits: RepairEdits) {
+    if writer.waiting.is_empty() { return }
+    let ships: Set<u64> = Set.new()
+    for (table, columns) in [(record.tables.Table.Ships, REPAIR_SHIP), (.ShipModels, REPAIR_MODEL)] { for key in hour.edited_keys(table, columns) { if writer.waiting.contains(key.low_u64()) { let _ = ships.insert(key.low_u64()) } } }
+    for key in hour.edited_keys(.TaskForces, REPAIR_FORCE) { if writer.forces.get_view(key.low_u64()) is .Some(held) { for ship in held.view_of() { let _ = ships.insert(ship) } } }
+    for ship in ships.items_view() {
+        let .Some(at) = writer.waiting.index_of_opt(ship) else { continue }
+        let force = force_of(hour, ship)
+        let before: Option<u64> = .None
+        writer.waiting.with_value_mut(at, { mut held =>
+            for province in held.bases { let _ = edits.bases.insert(province) }
+            before = held.force
+            held.force = force
+        })
+        if before == force { continue }
+        if before is .Some(old) { writer.leave_force(ship, old) }
+        if force is .Some(new) { writer.forces.push_entry(new, ship) }
+    }
+}
+
+/// Takes in what the hour changed. Gives whether every slot has to be told.
+priv fn DockyardRepairs.apply(mut writer: DockyardRepairs, hour: derived.kit.Hour, mut edits: RepairEdits) -> bool {
+    let all_bases = false
+    for table in [record.tables.Table.NavalBases, .NavalRepairBases, .NavalRepairQueue, .Ships, .ShipModels, .TaskForces, .Provinces] { if hour.changes(table).status_changed { all_bases = true } }
+    let all_slots = hour.changes(.NavalRepairCountries).status_changed || hour.changes(.CountryProductionModifiers).status_changed
+    let bases = hour.table(.NavalBases)
+    if derived.kit.countries_moved(hour) {
+        writer.read_countries(hour)
+        all_slots = true
+        for province in writer.bases.keys() {
+            let place = bases.find(uint.U128.from_u64(province.to_u64()))
+            let slot: Option<u32> = .None
+            if place != derived.kit.NONE && base_country(bases, place) is .Some(raw) { slot = writer.countries.slot(raw) }
+            writer.set_slot(province, .Some(slot), mut edits.slots)
+        }
+    }
+    if all_slots || port_rules_moved(hour) {
+        writer.read_rules(hour)
+        all_bases = true
+    }
+    writer.follow_queues(hour, mut edits)
+    for gone in hour.changes(.NavalBases).deleted { writer.set_slot(gone.key.low_u64().to_u32(), .None, mut edits.slots) }
+    for slot in hour.written_rows(.NavalBases, REPAIR_BASE) {
+        let .Some(raw) = base_country(bases, slot.to_u64()) else { continue }
+        let province = bases.key(slot.to_u64()).low_u64().to_u32()
+        writer.set_slot(province, .Some(writer.countries.slot(raw)), mut edits.slots)
+        let _ = edits.bases.insert(province)
+    }
+    for (table, columns) in [(record.tables.Table.NavalRepairBases, ALLOCATION), (.Provinces, CONTROLLER)] {
+        for key in hour.edited_keys(table, columns) { if writer.bases.contains(key.low_u64().to_u32()) { let _ = edits.bases.insert(key.low_u64().to_u32()) } }
+    }
+    writer.follow_ships(hour, mut edits)
+    for (table, columns) in [(record.tables.Table.NavalRepairCountries, USED), (.CountryProductionModifiers, MODIFIERS)] { for key in hour.edited_keys(table, columns) { if writer.countries.slot(key.low_u64().to_u32()) is .Some(slot) { let _ = edits.slots.insert(slot) } } }
+    if all_bases { for province in writer.bases.keys_view() { let _ = edits.bases.insert(province) } }
+    all_slots
+}
+
+/// What a base works on in this hour.
+priv fn DockyardRepairs.work_of(writer: DockyardRepairs, hour: derived.kit.Hour, province: u32) -> BaseWork fails { record.Invalid } {
+    let row = hour.row_of<record.tables.domains.presentation.NavalBaseRow>(hour.table(.NavalBases), uint.U128.from_u64(province.to_u64()), REPAIR_BASE)?
+    let .Some(base) = row else { return BaseWork.none(false) }
+    let tables = RepairTables { hour, queues: writer.queues, rules: writer.rules }
+    let .Ok(allocated) = try tables.allocated(province) else { return BaseWork.none(false) }
+    let count = allocated ?? 0
+    let work = BaseWork { dockyards: std.num.max(count, 0).to_i64(), ..BaseWork.none(hour.is_complete(.NavalBases) && hour.is_complete(.NavalRepairBases)) }
+    if count <= 0 { return work }
+    let .Ok(chosen) = try record.derive.naval.selected_repairs(tables, base, writer.links) else { return BaseWork.none(false) }
+    work.ships = chosen.len().to_i64()
+    for one in chosen { if (try tables.model_in(one.ship)) is .Ok(.Some(model)) && model.variant != 0 { add_ships(mut work.designs, model.variant, 1) } }
+    work
+}
+
+/// Looks at the bases again, and notes the slots of those that work on something else.
+priv fn DockyardRepairs.look_at_bases(mut writer: DockyardRepairs, hour: derived.kit.Hour, mut edits: RepairEdits) fails { record.Invalid } {
+    let provinces = edits.bases.items_view().to_vec()
+    for province in provinces {
+        let .Some(at) = writer.bases.index_of_opt(province) else { continue }
+        let work = writer.work_of(hour, province)?
+        if work == writer.bases.values_view()[at].work { continue }
+        if writer.bases.values_view()[at].slot is .Some(slot) { let _ = edits.slots.insert(slot) }
+        writer.bases.with_value_mut(at, { mut held => held.work = work.clone() })
+    }
+}
+
+/// The only number of a slot that has a row in the table, unless several have one.
+priv fn DockyardRepairs.only_with_row(writer: DockyardRepairs, slot: u32, rows: record.columnar.table.Table) -> Option<u32> {
+    let found: Option<u32> = .None
+    for raw in writer.countries.aliases(slot) {
+        if rows.find(uint.U128.from_u64(raw.to_u64())) == derived.kit.NONE { continue }
+        if found.is_some() { return .None }
+        found = .Some(raw)
+    }
+    found
+}
+
+/// How much one dockyard of a country repairs in a day, or nothing when that can't be told.
+priv fn DockyardRepairs.output_of(writer: DockyardRepairs, hour: derived.kit.Hour, slot: u32) -> Option<i64> fails { record.Invalid } {
+    let rows = hour.table(.CountryProductionModifiers)
+    if !hour.is_complete(.CountryProductionModifiers) { return .None }
+    let .Some(raw) = writer.only_with_row(slot, rows) else { return .None }
+    let row = hour.row_of<record.tables.domains.economy.CountryProductionModifiersRow>(rows, uint.U128.from_u64(raw.to_u64()), MODIFIERS)?
+    if row is .Some(held) { held.factory_output(true) } else { .None }
+}
+
+/// What all bases of a slot work on.
+priv fn DockyardRepairs.work_of_slot(writer: DockyardRepairs, hour: derived.kit.Hour, slot: u32) -> BaseWork {
+    let all = BaseWork.none(hour.is_complete(.NavalBases) && hour.is_complete(.NavalRepairBases))
+    let .Some(provinces) = writer.by_slot.get_view(slot) else { return all }
+    for province in provinces.items_view() {
+        let .Some(base) = writer.bases.get_view(province) else { continue }
+        all.is_readable = all.is_readable && base.work.is_readable
+        all.dockyards += base.work.dockyards
+        all.ships += base.work.ships
+        for (design, count) in base.work.designs { add_ships(mut all.designs, design, count) }
+    }
+    all
+}
+
+/// `count` dockyards at this output, or nothing when that can't be told or passes 64 bits.
+priv fn rate_of(count: i64, output: Option<i64>) -> Option<i64> { if output is .Some(own) { (try count.checked_mul(own)).ok() } else { .None } }
+
+priv fn part_cells(rate: Option<i64>) -> Vec<record.columnar.table.Value> from {} { [derived.kit.maybe(rate), .Unrecorded, .Unrecorded, .Unrecorded] }
+
+/// Tells the rates of a slot: in all, by design where the bases' work explains every dockyard, and the rest.
+priv fn DockyardRepairs.tell_slot(mut writer: DockyardRepairs, hour: derived.kit.Hour, slot: u32, mut out: derived.kit.Rows) fails { record.Invalid } {
+    let (total, rest, part) = (record.tables.derived.DockyardRepairRateRow.TOTAL, record.tables.derived.DockyardRepairRateRow.UNATTRIBUTED, record.tables.derived.DockyardRepairRateRow.DESIGN)
+    let used = hour.table(.NavalRepairCountries)
+    let raw = writer.only_with_row(slot, used)
+    let holder = writer.countries.holder(slot)
+    let old = writer.told.remove(slot)
+    if holder.is_none() || raw.is_none() {
+        if old is .Some(told) {
+            out.delete(.DockyardRepairRates, rate_key(told.country, total, 0))
+            out.delete(.DockyardRepairRates, rate_key(told.country, rest, 0))
+            for design in told.designs { out.delete(.DockyardRepairRates, rate_key(told.country, part, design)) }
+        }
+        return
+    }
+    let country = holder ?? 0
+    let count: Option<i64> = .None
+    if hour.is_complete(.NavalRepairCountries) && derived.kit.number(used, used.find(uint.U128.from_u64((raw ?? 0).to_u64())), USED_COLUMN) is .Some(held) && held >= 0 { count = .Some(held) }
+    let output = writer.output_of(hour, slot)?
+    let work = writer.work_of_slot(hour, slot)
+    let rate: Option<i64> = if count == .Some(0) { .Some(0) } else if count is .Some(own) { rate_of(own, output) } else { .None }
+    let is_explained = if count is .Some(own) { own == 0 || (work.is_readable && work.dockyards == own && work.ships <= own) } else { false }
+    let is_split = rate.is_some() && is_explained
+    out.set(.DockyardRepairRates, rate_key(country, total, 0), [derived.kit.maybe(rate), derived.kit.maybe(count), derived.kit.maybe(output), .Number(if is_split { 1 } else { 0 })])
+    let designs: Vec<u64> = []
+    let unexplained: Option<i64> = .None
+    if is_split && count == .Some(0) { unexplained = .Some(0) } else if is_split {
+        let explained: i64 = 0
+        for (design, ships) in work.designs {
+            explained += ships
+            designs.push(design)
+            out.set(.DockyardRepairRates, rate_key(country, part, design), part_cells(rate_of(ships, output)))
+        }
+        unexplained = rate_of((count ?? 0) - explained, output)
+    }
+    out.set(.DockyardRepairRates, rate_key(country, rest, 0), part_cells(unexplained))
+    if old is .Some(told) {
+        if told.country != country {
+            out.delete(.DockyardRepairRates, rate_key(told.country, total, 0))
+            out.delete(.DockyardRepairRates, rate_key(told.country, rest, 0))
+        }
+        for design in told.designs { if told.country != country || !designs.contains(design) { out.delete(.DockyardRepairRates, rate_key(told.country, part, design)) } }
+    }
+    let _ = writer.told.put(slot, ToldRates { country, designs })
+}
+
+impl derived.kit.Writer for DockyardRepairs {
+    fn plan(_writer: DockyardRepairs) -> derived.kit.Plan {
+        let reads: Vec<derived.kit.Read> = [derived.kit.Read { table: .Countries, columns: 1, watch: .Changed, required: true }, derived.kit.Read { table: .CountryLinks, columns: 1, watch: .Changed, required: true }]
+        for (table, columns) in REPAIR_TABLES { reads.push(derived.kit.Read { table, columns, watch: .Changed, required: false }) }
+        derived.kit.Plan { name: "DockyardRepairs", tables: [.State(.DockyardRepairRates)], reads }
+    }
+    fn start(mut writer: DockyardRepairs) { writer = DockyardRepairs.new() }
+    fn hour(mut writer: DockyardRepairs, hour: derived.kit.Hour, mut out: derived.kit.Rows) fails { record.Invalid } {
+        let edits = RepairEdits { bases: Set.new(), slots: Set.new() }
+        let all = hour.fresh || writer.rebuild
+        if all {
+            writer.read_all(hour, mut out)
+            for province in writer.bases.keys_view() { let _ = edits.bases.insert(province) }
+        } else { all = writer.apply(hour, mut edits) }
+        writer.look_at_bases(hour, mut edits)?
+        if all {
+            for slot in writer.countries.held_slots() { let _ = edits.slots.insert(slot) }
+            for slot in writer.told.keys_view() { let _ = edits.slots.insert(slot) }
+        }
+        let slots = edits.slots.items_view().to_vec()
+        slots.sort_unstable()
+        for slot in slots { writer.tell_slot(hour, slot, mut out)? }
+    }
+    fn save(_writer: DockyardRepairs, mut _out: std.bytes.Bytes) {}
+    fn load(mut writer: DockyardRepairs, bytes: [u8]) fails { record.Invalid } {
+        derived.kit.check_nothing_saved(bytes, "DockyardRepairs'")?
+        writer.rebuild = true
+    }
+    fn prime(mut _writer: DockyardRepairs, _hour: derived.kit.Hour) {}
+}

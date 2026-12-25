@@ -1,0 +1,129 @@
+/// What is worked out from the data of a matrix alone: keys, widths, which rows are another one. It is kept beside the layout,
+/// so that a pointer or a wheel works nothing of it out, and another hour only what is another in it.
+namespace widget.matrix
+
+/// The keys of a row: the row itself and the figure at its end for the pointer, its slot, whether it is still there, its part.
+@derive(Copy)
+priv struct RowKeys { place: draw.marks.Key, margin: draw.marks.Key, slot: draw.marks.Key, member: draw.marks.Key, part: draw.marks.Key }
+priv fn RowKeys.of(row: str) -> RowKeys { RowKeys { place: named_place(0, row), margin: named_place(2, row), slot: row_slot(row), member: row_member(row), part: draw.marks.Key.of(("heat-matrix", "row", row.clone())) } }
+@derive(Copy)
+priv struct ColumnKeys { place: draw.marks.Key, slot: draw.marks.Key, member: draw.marks.Key }
+priv fn ColumnKeys.of(column: str) -> ColumnKeys { ColumnKeys { place: named_place(3, column), slot: column_slot(column), member: column_member(column) } }
+
+/// `data`: whose this is. `look`: how words are measured. `grid`: all rows and columns as they were given. `made_of`: a stamp of
+/// each row, `heads_of` one of all columns. `then`: the next hour, or nothing.
+priv struct Work {
+    data: draw.marks.Stamp
+    look: draw.marks.Stamp
+    spec: Spec
+    grid: Grid
+    names: (Vec<str>, Vec<str>)
+    rows: Vec<RowKeys>
+    columns: Vec<ColumnKeys>
+    heads: Vec<HeadWidth>
+    made_of: Vec<draw.marks.Stamp>
+    heads_of: draw.marks.Stamp
+    census: Census
+    dealt: widget.core.Dealt<str>
+    then: Vec<NextCx>
+}
+/// The matrix of the next hour. `rows` and `columns`: where this hour's are in it. `made_of`: a stamp of each of those rows.
+priv struct NextCx { grid: Grid, span: widget.heat.Span, rows: Vec<Option<u64>>, columns: Vec<Option<u64>>, made_of: Vec<Option<draw.marks.Stamp>> }
+
+priv fn look_stamp(cx: widget.core.Cx) -> draw.marks.Stamp { draw.marks.Stamp.of((cx.look, cx.tokens.scale.factor(), cx.letters(.Body).size, cx.names)) }
+/// `last`: the work of the layout before. Of other data it is taken over what is the same.
+priv fn work_of(given: Given, move last: Option<Work>, cx: widget.core.Cx) -> Work needs { draw.text.Measure, value.missing.Met, sys.maths.C64 } {
+    let look = look_stamp(cx)
+    let before: Vec<Work> = []
+    if last is .Some(old) {
+        if old.data == given.stamp && old.look == look && old.heads.len() == given.now.rows.len() && old.columns.len() == given.now.columns.len() && old.then.len() == given.next.len() { return old }
+        if old.look == look && old.spec == given.now.spec { before.push(old) }
+    }
+    let own = given.now
+    let made_of = [row_digest(row) for row in own.rows]
+    let is_named = if before.is_empty() { false } else { is_same_names(before[0].names, own) }
+    let grid = if is_named { before[0].grid.clone() } else { grid_of(own) }
+    let names = if is_named { before[0].names.clone() } else { ([row.key.clone() for row in own.rows], [column.key.clone() for column in own.columns]) }
+    let rows = if is_named { before[0].rows.clone() } else { [RowKeys.of(row.key) for row in own.rows] }
+    let columns = if is_named { before[0].columns.clone() } else { [ColumnKeys.of(column.key) for column in own.columns] }
+    let heads: Vec<HeadWidth> = []
+    for i in 0..own.rows.len() {
+        let old: Option<u64> = if before.is_empty() { .None } else { place_near(before[0].names.0, own.rows[i].key, i) }
+        let is_same = if old is .Some(at) { before[0].made_of[at] == made_of[i] } else { false }
+        heads.push(if is_same { before[0].heads[old ?? 0].clone() } else { head_width(own, i, cx) })
+    }
+    let then: Vec<NextCx> = []
+    for next in given.next { then.push(next_of(own, next)) }
+    let dealt = if before.is_empty() { widget.heat.deal_categories(own.spec.categories, cx.tokens) } else { before[0].dealt.clone() }
+    let census = census_of(own, grid)
+    Work { data: given.stamp, look, spec: own.spec.clone(), grid, names, rows, columns, heads, made_of, heads_of: columns_digest(own.columns), census, dealt, then }
+}
+priv fn is_same_names(before: (Vec<str>, Vec<str>), own: Matrix) -> bool {
+    if before.0.len() != own.rows.len() || before.1.len() != own.columns.len() { return false }
+    for i in 0..own.rows.len() { if before.0[i] != own.rows[i].key { return false } }
+    for c in 0..own.columns.len() { if before.1[c] != own.columns[c].key { return false } }
+    true
+}
+/// Where a name was. Mostly at the same place.
+priv fn place_near(names: [str], name: str, at: u64) -> Option<u64> { if at < names.len() { if names[at] == name { return .Some(at) } }; index_in(names, name) }
+priv fn next_of(own: Matrix, next: Matrix) -> NextCx {
+    let grid = grid_of(next)
+    let span = census_of(next, grid).span
+    let (names, heads) = ([row.key.clone() for row in next.rows], [column.key.clone() for column in next.columns])
+    let rows = [place_near(names, own.rows[i].key, i) for i in 0..own.rows.len()]
+    let columns = [place_near(heads, own.columns[c].key, c) for c in 0..own.columns.len()]
+    let made_of: Vec<Option<draw.marks.Stamp>> = []
+    for at in rows { made_of.push(if at is .Some(j) { .Some(row_digest(next.rows[j])) } else { .None }) }
+    NextCx { grid, span, rows, columns, made_of }
+}
+
+priv fn feed_figure(figure: value.Value<value.number.Fixed>, mut d: draw.marks.Digest) {
+    match figure {
+        .Known(x) => { d.u8(0); feed_number(x, mut d) }
+        .Part { value: x, bound, .. } => { d.u8(if bound is .AtLeast { 1 } else { 2 }); feed_number(x, mut d) }
+        .Absent { gap, .. } => d.u8(match gap { .NotRecorded => 3, .NotApplicable => 4, .Pending => 5 })
+    }
+}
+priv fn feed_number(x: value.number.Fixed, mut d: draw.marks.Digest) {
+    let units = x.units()
+    let low = units.to_i64_wrapping()
+    d.u64(low.to_u64())
+    // Scales end far below 128.
+    if units == game.number.Wide.from_i64(low) { d.u8(x.scale()) } else { d.u8(x.scale() + 128); d.u64(units.shr(64).to_i64_wrapping().to_u64()) }
+}
+priv fn feed_entry(entry: Entry, mut d: draw.marks.Digest) { match entry { .Figure(figure) => feed_figure(figure, mut d), .Word(word) => { d.u8(6); d.text(word) }, .Category(key) => { d.u8(7); d.text(key) } } }
+priv fn feed_name(name: value.Value<value.Text>, mut d: draw.marks.Digest) {
+    match name {
+        .Known(text) => { d.u8(0); d.text(text.text()) }
+        .Part { value: text, bound, .. } => { d.u8(if bound is .AtLeast { 1 } else { 2 }); d.text(text.text()) }
+        .Absent { gap, .. } => d.u8(match gap { .NotRecorded => 3, .NotApplicable => 4, .Pending => 5 })
+    }
+}
+priv fn columns_digest(columns: [Column]) -> draw.marks.Stamp {
+    let d = draw.marks.Digest.new()
+    for column in columns {
+        d.text(column.key)
+        feed_name(column.name, mut d)
+        draw.marks.Keyed.feed(column.short.clone(), mut d)
+        if column.art is .Some(art) { d.text(art.handle); d.text(art.short) }
+    }
+    d.stamp()
+}
+/// All of a row that is drawn or spoken.
+priv fn row_digest(row: Row) -> draw.marks.Stamp {
+    let d = draw.marks.Digest.new()
+    d.text(row.key)
+    feed_name(row.name, mut d)
+    draw.marks.Keyed.feed(row.short.clone(), mut d)
+    if row.art is .Some(art) { d.text(art.handle); d.text(art.short) }
+    if row.trailing is .Some(words) { d.u8(1); feed_name(words, mut d) }
+    if row.margin is .Some(figure) { d.u8(2); feed_figure(figure, mut d) }
+    if row.cap is .Some(figure) { d.u8(3); feed_figure(figure, mut d) }
+    feed_entry(row.rest, mut d)
+    for cell in row.cells {
+        d.u64(cell.at)
+        if cell.entry is .Some(entry) { feed_entry(entry, mut d) } else { d.u8(8) }
+        d.u8(if cell.parts.is_empty() { 0 } else { 1 })
+    }
+    d.stamp()
+}

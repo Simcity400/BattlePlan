@@ -1,0 +1,674 @@
+/// Lays lanes out: names, tracks with their tiles, a reading at the end of each, and the axis of dates below them.
+namespace widget.lanes
+
+/// Where everything is. `start` and `end`: the hours at both ends of the plot. `values`: the column of readings, and
+/// `now_band` the place of the word above it, if that is not on the axis. `is_stacked`: names stand above their tracks. `gap`:
+/// between two lanes.
+@derive(Eq)
+priv struct Geo {
+    body: draw.marks.Rect
+    legend: Option<(draw.marks.Rect, widget.core.LegendAt)>
+    rows_top: f32
+    viewport: f32
+    axis: draw.marks.Rect
+    name_x1: f32
+    plot: draw.marks.Rect
+    values: Option<(f32, f32)>
+    label_height: f32
+    row_height: f32
+    gap: f32
+    section_height: f32
+    extent: f32
+    start: i32
+    end: i32
+    has_flags: bool
+    names: widget.core.FlagSet
+    is_stacked: bool
+    now_band: Option<draw.marks.Rect>
+    natural: widget.core.Natural
+}
+priv fn geo_x(g: Geo, hour: i32) -> f32 {
+    let span = g.end.to_f64() + 1.0 - g.start.to_f64()
+    let f = if span > 0.0 { (hour.to_f64() - g.start.to_f64()) / span } else { 0.0 }
+    (g.plot.x0.to_f64() + f.clamp(0.0, 1.0) * g.plot.width().to_f64()).to_f32()
+}
+priv fn geo_hour(g: Geo, x: f32) -> i32 {
+    let width = g.plot.width().to_f64()
+    if width <= 0.0 { return g.start }
+    let f = ((x - g.plot.x0).to_f64() / width).clamp(0.0, 1.0)
+    (g.start.to_f64() + f * (g.end.to_f64() + 1.0 - g.start.to_f64())).floor().min(g.end.to_f64()).to_i32()
+}
+priv fn size_of(v: f32) -> f32 { if v.is_finite() { v.max(0.0) } else { 0.0 } }
+priv fn is_flag(lane: Lane) -> bool { if lane.art is .Some(art) { art.is_flag() } else { false } }
+
+/// How a tile is filled. `Empty`: nothing is drawn, but it can be pointed at.
+@derive(Copy)
+priv enum TileLook { Ramp(f32), Gap, Missing, Fill(draw.marks.Rgba), Empty }
+/// `is_hole`: no run is there. `start` names it, together with the lane; `part` counts the stretches of a run. `place`: its key
+/// for the pointer.
+@derive(Copy)
+priv struct PlacedTile { place: draw.marks.Key, start: i32, is_hole: bool, part: u64, rect: draw.marks.Tween<draw.marks.Rect>, look: TileLook, shown: widget.family.Shown }
+priv struct NamePlaced { x: f32, band: f32, line: draw.text.Line, ink: draw.marks.Rgba }
+priv struct ReadoutPlaced { rect: draw.marks.Rect, line: draw.text.Line, ink: draw.marks.Rgba, whole: Option<str>, shown: widget.family.Shown }
+/// A lane that is seen. `done`: tiles that do not change any more, `live` the others.
+priv struct PlacedLane {
+    at: u64
+    keys: LaneKeys
+    top: f32
+    height: f32
+    is_section: bool
+    art: Option<(draw.marks.Rect, value.Art)> = .None
+    name: NamePlaced
+    name_shown: widget.family.Shown
+    name_band: draw.marks.Rect = draw.marks.Rect {}
+    cue: Option<(f32, draw.text.Line)> = .None
+    remove: draw.marks.Rect = draw.marks.Rect {}
+    track: draw.marks.Rect = draw.marks.Rect {}
+    done: Vec<PlacedTile> = []
+    live: Vec<PlacedTile> = []
+    readout: Option<ReadoutPlaced> = .None
+    spoken: (str, str, str)
+    is_lifted: bool = false
+    /// Stamps of what its two parts are drawn from. `made_of`: the lane and all of it that is over, and `reach` how far that would
+    /// go if the playhead did not cut it off.
+    done_of: draw.marks.Stamp = draw.marks.Stamp { bits: 0u64 }
+    live_of: draw.marks.Stamp = draw.marks.Stamp { bits: 0u64 }
+    made_of: draw.marks.Stamp = draw.marks.Stamp { bits: 0u64 }
+    reach: f32 = 0.0f32
+}
+priv struct AxisWord { x: f32, line: draw.text.Line }
+
+/// How lanes come and go when one is opened and left again. `entering`: they come back, `arrived`: they are new. `grow`: the
+/// opened lane, out of which what is below it grows.
+priv struct LevelMotion { entering: Vec<str>, arrived: Vec<str>, grow: Option<draw.marks.Rect>, shift: f32, clip: draw.marks.Rect }
+
+/// What was laid out, for drawing, inputs and hover cards, and for the next layout. `rooms`: what the dates on chips need.
+/// `frame`: a stamp of all but the list and the pointer, and `whole_legend` the legend before what is seen came first in it.
+/// `rules`: how far a click may go, in the look of this layout.
+pub struct Layout {
+    priv work: Work
+    priv frame: draw.marks.Stamp
+    priv rules: draw.style.FrameStyle
+    priv whole_legend: widget.heat.Legend
+    priv geo: Geo
+    priv scroll: f32
+    priv window: f32
+    priv tops: Vec<(f32, f32)>
+    priv starts: Vec<f32>
+    priv order: Vec<u64>
+    priv legend: widget.heat.Legend
+    priv keys: widget.heat.LegendPlaced
+    priv ticks: Vec<AxisWord>
+    priv grid: Vec<f32>
+    priv chip: Option<widget.core.DateChip>
+    priv now: Option<AxisWord>
+    priv hover: Option<(i32, f32)>
+    priv hover_chip: Option<widget.core.DateChip>
+    priv bridges: Vec<draw.marks.Rect>
+    priv visible: Vec<PlacedLane>
+    priv detail: Option<ScoreDetail>
+    priv level: LevelMotion
+    priv playhead: draw.marks.Tween<f32>
+    priv rooms: value.date.SlotWidths
+    priv is_opened: bool
+    priv is_empty: bool
+    /// What is pointed at and walked to.
+    priv list: widget.core.ListState
+}
+/// Where a lane is on the sheet.
+priv fn lane_box(l: Layout, at: u64) -> draw.marks.Rect {
+    let own = l.tops[at]
+    let y = l.geo.rows_top + own.0 - l.scroll
+    l.geo.body.with_y(y, y + own.1)
+}
+priv fn track_of(l: Layout) -> widget.core.Track from { l } { widget.core.Track.of(l.starts, l.geo.extent, l.geo.viewport) }
+
+priv fn legend_of(own: Lanes, census: Census, dealt: widget.core.Dealt<str>, cx: widget.core.Cx) -> widget.heat.Legend needs { value.missing.Met, sys.maths.C64 } {
+    let spec = own.spec
+    let legend = widget.heat.Legend { states: widget.heat.states_of(census.met), states_last: true }
+    for i in 0..spec.categories.len() {
+        let c = spec.categories[i]
+        let look: widget.heat.Sample = if widget.heat.category_colour(c, dealt, cx) is .Some(colour) { .Fill(colour) } else { .Outline(cx.ink(cx.styles.heat_lanes.track_ground)) }
+        legend.entries.push(widget.heat.LegendItem { label: c.label.clone(), look, art: c.art.clone(), id: .Some(c.key.clone()), hidden: !is_shown(own, i) })
+    }
+    if census.has_levels { legend.ramp = .Some(widget.heat.RampKey.of(census.span, spec.scale.format, spec.ends)) }
+    if spec.ends is .None { legend.unit = spec.scale.unit.clone() }
+    legend
+}
+/// The names of all lanes, or only of those with a flag.
+priv fn names_of(own: Lanes, is_flagged: bool) -> Vec<str> needs { value.missing.Met } {
+    let names: Vec<str> = []
+    for lane in own.lanes { if !lane.is_section && (!is_flagged || is_flag(lane)) { let text = widget.family.name_text(lane.name); names.push(text.drawn.clone()) } }
+    names
+}
+priv fn wanted_name(names: [str], has_flags: bool, cx: widget.core.Cx) -> f32 needs { draw.text.Measure } {
+    let st = cx.styles.heat_lanes
+    let flag: f32 = if has_flags { st.flag_w + st.flag_gap } else { 0.0 }
+    flag + widget.core.sample_widest(names, cx.styles.frame.label_sample_count.to_u64(), .Body, cx) + st.flag_gap + st.remove_size + st.pad
+}
+/// The heights of all rows together, without the gap behind the last.
+priv fn rows_extent(lanes: u64, sections: u64, row: f32, section: f32, gap: f32) -> f32 { size_of(lanes.to_f32() * (row + gap) + sections.to_f32() * section - gap) }
+priv fn geometry(own: Lanes, body: draw.marks.Rect, legend: widget.heat.Legend, readings: [Reading], cx: widget.core.Cx) -> Geo needs { draw.text.Measure, value.missing.Met } {
+    let st = cx.styles.heat_lanes
+    let f = cx.styles.frame
+    let row = cx.styles.legend.row_height
+    let size = widget.core.Size.at(widget.core.padded_width(body, cx), st.wide_min, st.medium_min, st.compressed_min)
+    let is_wide = size is .Wide && widget.core.plot_beside_legend(body, cx)
+    let at: widget.core.LegendAt = if own.spec.legend is .Side && !is_wide { .Top } else { own.spec.legend }
+    let is_stacked = size is .Tiny | .Compressed
+    let is_tiny = size is .Tiny
+    // The column of readings and the word above it.
+    let most = body.width() * cx.styles.bars.readout_max_ratio
+    let now_width = if is_stacked { 0.0 } else { cx.width(NOW, .Label) }
+    let value_width: f32 = 0.0
+    if !is_tiny {
+        value_width = now_width
+        for reading in readings { value_width = value_width.max(cx.fit_joined(reading.text, .Data, most).width) }
+        value_width = value_width.min(most).ceil()
+    }
+    let head = if is_stacked || !(at is .Top) { 0.0 } else { now_width + st.pad }
+    let plot_area = body
+    let placed: Option<(draw.marks.Rect, widget.core.LegendAt)> = .None
+    let now_band: Option<draw.marks.Rect> = .None
+    let is_on_top = false
+    if !legend.is_empty() {
+        let lines = legend.row_count(size_of(body.width() - head), widget.core.legend_lines(.Top, body.height(), cx), st.legend_step_width, cx)
+        let split = widget.core.LegendSplit.of(body, at, is_wide, row * lines.to_f32(), cx.styles.legend.side_width, if at is .Side { st.pad } else { st.plot_top_pad })
+        plot_area = split.plot
+        is_on_top = split.at is .Top
+        placed = .Some((if is_on_top { split.legend.with_x(split.legend.x0, (split.legend.x1 - head).max(split.legend.x0)) } else { split.legend }, split.at))
+        if is_on_top && head > 0.0 { now_band = .Some(draw.marks.Rect.of(body.x1 - now_width, split.legend.y0, body.x1, split.legend.y0 + row)) }
+    }
+    let rows_top = plot_area.y0 + (if is_on_top { 0.0 } else { st.plot_top_pad })
+    let axis_top = (plot_area.y1 - st.axis_height).max(rows_top)
+    let has_flags = own.lanes.any({ lane => lane.art is .Some(_) })
+    let names = names_of(own, false)
+    let count = names.len()
+    let name_width: f32 = 0.0
+    if !is_stacked {
+        let room = plot_area.width() - value_width - st.pad - st.pad
+        let is_all_flags = has_flags && count > 0 && !own.lanes.any({ lane => !lane.is_section && !is_flag(lane) })
+        let can_open = if own.spec.drill is .Some(drill) { !drill.parts.is_empty() } else { false }
+        let wanted = wanted_name(names, has_flags, cx) + (if can_open { cx.drill_cue_width() } else { 0.0 })
+        let is_named = !is_all_flags || cx.names && wanted.ceil() <= room - f.named_time_plot_least
+        name_width = widget.core.label_beside(room, if is_named { wanted } else { st.flag_w + st.flag_gap + st.remove_size + st.pad }, f.time_plot_least)
+    }
+    let (name_x1, plot_x0, plot_x1) = (plot_area.x1, plot_area.x0, plot_area.x1)
+    let values: Option<(f32, f32)> = .None
+    if is_stacked {
+        if !is_tiny { values = .Some((plot_area.x1 - value_width, plot_area.x1)) }
+    } else {
+        name_x1 = (plot_area.x0 + name_width).min(plot_area.x1)
+        let value_x0 = (plot_area.x1 - value_width).max(name_x1)
+        plot_x1 = (value_x0 - st.pad).max(name_x1 + st.pad)
+        plot_x0 = (name_x1 + st.pad).min(plot_x1)
+        values = .Some((value_x0, plot_area.x1))
+    }
+    let label_height = if is_stacked { st.label_height } else { 0.0 }
+    let viewport = size_of(axis_top - rows_top)
+    let sections = own.lanes.len() - count
+    let track_row = if is_stacked { st.row_min } else { st.row_height }
+    let gap = st.row_gap.round()
+    let full = (label_height + track_row).round()
+    let section = st.section_height.round()
+    let starts: Vec<f32> = []
+    let y: f32 = 0.0
+    for lane in own.lanes { starts.push(y); y += if lane.is_section { section } else { full + gap } }
+    let trim = widget.core.Track.of(starts, rows_extent(count, sections, full, section, gap), viewport).tighten(0.0, f.row_tighten)
+    let (row_height, section_height) = (full - trim, section - trim)
+    let extent = rows_extent(count, sections, row_height, section_height, gap)
+    let is_opened = own.is_opened()
+    let natural = widget.core.Natural {}
+    if !is_opened { natural.height = .Some(rows_top - body.y0 + size_of(count.to_f32() * (label_height + track_row + st.row_gap) + sections.to_f32() * st.section_height - st.row_gap) + st.axis_height + body.y1 - plot_area.y1) }
+    if extent < viewport && !is_opened { axis_top = (rows_top + extent).ceil(); viewport = extent }
+    let flagged = names_of(own, true)
+    let name_end = name_x1 - st.pad
+    if is_stacked { if values is .Some(ends) { name_end = ends.0 - st.pad } }
+    let rooms: Vec<f32> = Vec.filled(flagged.len(), size_of(name_end - body.x0 - st.flag_w - st.flag_gap - st.remove_size))
+    Geo {
+        body, legend: placed, rows_top, viewport, axis: draw.marks.Rect.of(plot_x0, axis_top, plot_x1, (axis_top + st.axis_height).min(plot_area.y1)), name_x1, plot: draw.marks.Rect.of(plot_x0, rows_top, plot_x1, axis_top), values
+        label_height, row_height, gap, section_height, extent, start: own.spec.start, end: own.spec.end, has_flags, names: cx.flag_set(flagged, rooms, .Body), is_stacked, now_band, natural
+    }
+}
+/// The first hour of the day of an hour.
+priv fn day_begun(hour: i32) -> i32 { if game.time.game_date(hour) is .Some(date) { hour - date.hour.to_i32() + 1 } else { hour } }
+
+/// The lanes in the order they are shown, without the one that is held in the hand.
+priv fn shown_order(own: Lanes, state: State) -> Vec<u64> {
+    let order = [i for i in 0..own.lanes.len()]
+    let .Some(keys) = state.order else { return order }
+    let placed: Vec<u64> = []
+    for key in keys { if own.position(key) is .Some(i) { placed.push(i) } }
+    if placed.len() == order.len() { placed } else { order }
+}
+/// Puts the lane that is held where it is over the others. Answers which one that is.
+priv fn put_held(mut order: Vec<u64>, own: Lanes, state: State, g: Geo, scroll: f32) -> Option<u64> {
+    let .Some(drag) = state.drag else { return .None }
+    if !drag.is_moved { return .None }
+    let .Some(held) = own.position(drag.lane) else { return .None }
+    let left = [i for i in order if i != held]
+    let to = std.num.min(((drag.at.y - drag.grab - g.rows_top + scroll) / (g.row_height + g.gap).max(1.0)).round().max(0.0).to_u64(), left.len())
+    let out: Vec<u64> = []
+    for n in 0..left.len() { if n == to { out.push(held) }; out.push(left[n]) }
+    if to == left.len() { out.push(held) }
+    order = out
+    .Some(held)
+}
+priv fn tops_of(own: Lanes, order: [u64], g: Geo) -> Vec<(f32, f32)> {
+    let tops: Vec<(f32, f32)> = Vec.filled(own.lanes.len(), (0.0, 0.0))
+    let y: f32 = 0.0
+    for i in order {
+        let is_section = own.lanes[i].is_section
+        let height = if is_section { g.section_height } else { g.row_height }
+        tops[i] = (y, height)
+        y += height + (if is_section { 0.0 } else { g.gap })
+    }
+    tops
+}
+/// Where lanes in this order are scrolled to. A lane that is held is put among them by the place they have without it.
+priv fn scrolled_to(own: Lanes, base: [u64], g: Geo, at: f32) -> f32 {
+    let tops = tops_of(own, base, g)
+    let starts = [tops[i].0 for i in base]
+    (widget.core.Track.of(starts, g.extent, g.viewport)).held(at)
+}
+/// The hour under the pointer, if it is over the plot and has passed, and where it is.
+priv fn hour_under(own: Lanes, g: Geo, state: State) -> Option<(i32, f32)> {
+    let .Some(at) = state.at else { return .None }
+    if state.drag is .Some(drag) { if drag.is_moved { return .None } }
+    if at.x < g.plot.x0 || at.x > g.plot.x1 || at.y < g.rows_top || at.y > g.axis.y0 { return .None }
+    let hour = geo_hour(g, at.x)
+    if hour > own.hour || hour < own.spec.start { return .None }
+    .Some((hour, geo_x(g, hour).clamp(g.plot.x0, g.plot.x1)))
+}
+priv fn chip_at(hour: i32, x: f32, g: Geo, rooms: value.date.SlotWidths, cx: widget.core.Cx) -> Option<widget.core.DateChip> needs { draw.text.Measure } {
+    let st = cx.styles.date_chip
+    if !(g.plot.width() > 0.0 && g.axis.height() >= st.height) { return .None }
+    let date = cx.lay_date(hour, value.date.Behind { year: true, time: false }, st.font, rooms)
+    .Some(widget.core.DateChip.place(date, x, g.axis, cx))
+}
+
+/// What a tile looks like, and how much of it is known.
+priv fn look_of(own: Lanes, tile: Tile, census: Census, dealt: widget.core.Dealt<str>, cx: widget.core.Cx) -> (TileLook, widget.family.Shown) needs { sys.maths.C64 } {
+    if is_tile_hidden(own, tile) { return (.Empty, .Exact) }
+    match tile {
+        .Level(figure) => {
+            if is_idle(figure) { return (.Empty, .Exact) }
+            if figure.figure() is .Some(x) { if census.span.place(x) is .Some(t) { return (.Ramp(t), .Exact) } }
+        }
+        .Category(key) => {
+            if named(own, key) is .Some(i) { if widget.heat.category_colour(own.spec.categories[i], dealt, cx) is .Some(colour) { return (.Fill(colour), .Exact) } }
+            return (.Empty, .Exact)
+        }
+        .Parts(parts) => if is_whole(parts) { if lead_look(own, parts, dealt, cx) is .Some(colour) { return (.Fill(colour), .Exact) } }
+    }
+    (.Missing, .Missing)
+}
+/// The colour of the largest share, the fuller the more it is ahead.
+priv fn lead_look(own: Lanes, parts: [(str, value.Value<value.number.Fixed>)], dealt: widget.core.Dealt<str>, cx: widget.core.Cx) -> Option<draw.marks.Rgba> needs { sys.maths.C64 } {
+    let .Some(lead) = lead_of(own, parts) else { return .None }
+    let .Some(i) = named(own, parts[lead.0].0) else { return .None }
+    let st = cx.styles.heat_lanes
+    let colour = widget.heat.category_colour(own.spec.categories[i], dealt, cx) ?? cx.ink(st.track_ground)
+    .Some(colour.with_alpha(st.lead_floor_opacity + (1.0 - st.lead_floor_opacity) * lead.1))
+}
+/// The box of the hours from the first to the last. It ends at the playhead.
+priv fn hours_box(g: Geo, track: draw.marks.Rect, hours: (i32, i32), playhead: f32, cx: widget.core.Cx) -> draw.marks.Rect {
+    let x0 = geo_x(g, hours.0)
+    let x1 = geo_x(g, hours.1 + 1).max(x0 + cx.hairline()).min(playhead)
+    draw.marks.Rect.of(x0.min(x1 - cx.hairline()), track.y0, x1, track.y1)
+}
+/// The same for a stretch of a run: where a gap follows it does not reach over its edge.
+priv fn tile_box(own: Lanes, g: Geo, track: draw.marks.Rect, hours: (i32, i32), playhead: f32, cx: widget.core.Cx) -> draw.marks.Rect {
+    if gap_index(own, hours.1 + 1) is .None { return hours_box(g, track, hours, playhead, cx) }
+    let x0 = geo_x(g, hours.0)
+    let edge = geo_x(g, hours.1 + 1)
+    let x1 = edge.max(x0 + cx.hairline()).min(edge).min(playhead)
+    draw.marks.Rect.of(x0.min(x1 - cx.hairline()), track.y0, x1, track.y1)
+}
+priv fn hours_reach(g: Geo, hours: (i32, i32), cx: widget.core.Cx) -> f32 { geo_x(g, hours.1 + 1).max(geo_x(g, hours.0) + cx.hairline()) }
+priv fn tile_reach(own: Lanes, g: Geo, hours: (i32, i32), cx: widget.core.Cx) -> f32 {
+    let far = hours_reach(g, hours, cx)
+    if gap_index(own, hours.1 + 1) is .None { far } else { far.min(geo_x(g, hours.1 + 1)) }
+}
+/// The stretches of the same run at the next hour, if it is still cut the same way.
+priv fn pieces_then(given: Given, i: u64, run: Run, count: u64) -> Option<Vec<(i32, i32)>> {
+    if given.next.is_empty() { return .None }
+    let next = given.next[0]
+    let lane = given.now.lanes[i]
+    let is_there = if i < next.lanes.len() { next.lanes[i].key == lane.key } else { false }
+    let at = i
+    if !is_there { if next.position(lane.key.text) is .Some(other) { at = other } else { return .None } }
+    let .Some(n) = run_from(next.lanes[at], run.start) else { return .None }
+    let then = next.lanes[at].runs[n]
+    if then.start != run.start || then.tile != run.tile { return .None }
+    let pieces = pieces_of(next, then)
+    if pieces.len() == count { .Some(pieces) } else { .None }
+}
+/// `is_live`: only what is not over yet; the rest is there already.
+priv fn place_tiles(given: Given, i: u64, mut p: PlacedLane, is_live: bool, g: Geo, census: Census, dealt: widget.core.Dealt<str>, cx: widget.core.Cx) needs { sys.maths.C64 } {
+    let own = given.now
+    let lane = own.lanes[i]
+    let playhead = geo_x(g, own.hour + 1)
+    let settled: Option<i32> = .None
+    let run_place = widget.family.place_digest(2)
+    run_place.text(lane.key.text)
+    for run in lane.runs {
+        if run.end is .Some(last) { settled = .Some(if settled is .Some(before) { std.num.max(before, last) } else { last }); if is_live { continue } }
+        let place = run_place
+        place.u32(run.start.to_u32())
+        let at = widget.family.finish_place(place)
+        let look = look_of(own, run.tile, census, dealt, cx)
+        let pieces = pieces_of(own, run)
+        if run.end is .Some(_) {
+            for n in 0..pieces.len() {
+                p.reach = p.reach.max(tile_reach(own, g, pieces[n], cx))
+                p.done.push(PlacedTile { place: at, start: run.start, is_hole: false, part: n, rect: draw.marks.still(tile_box(own, g, p.track, pieces[n], playhead, cx)), look: look.0, shown: look.1 })
+            }
+            continue
+        }
+        let then = pieces_then(given, i, run, pieces.len())
+        for n in 0..pieces.len() {
+            let rect = tile_box(own, g, p.track, pieces[n], playhead, cx)
+            let to = rect
+            if then is .Some(ahead) { to = tile_box(given.next[0], g, p.track, ahead[n], geo_x(g, given.next[0].hour + 1), cx) }
+            p.live.push(PlacedTile { place: at, start: run.start, is_hole: false, part: n, rect: draw.marks.Tween { from: rect, to }, look: look.0, shown: look.1 })
+        }
+    }
+    let hole_place = widget.family.place_digest(3)
+    hole_place.text(lane.key.text)
+    for hole in holes_of(own, lane) {
+        let is_done = if settled is .Some(last) { hole.last < last } else { false }
+        if is_done && is_live { continue }
+        let place = hole_place
+        place.u32(hole.first.to_u32())
+        let tile = PlacedTile { place: widget.family.finish_place(place), start: hole.first, is_hole: true, part: 0, rect: draw.marks.still(hours_box(g, p.track, (hole.first, hole.last), playhead, cx)), look: if hole.is_gap { .Gap } else { .Empty }, shown: if hole.is_gap { .Missing } else { .Exact } }
+        if is_done { p.reach = p.reach.max(hours_reach(g, (hole.first, hole.last), cx)); p.done.push(tile) } else { p.live.push(tile) }
+    }
+}
+/// The same lane as it goes on: what is over stays, and what it says and does now is laid out.
+priv fn renew_lane(given: Given, i: u64, top: f32, move old: PlacedLane, reading: Reading, g: Geo, census: Census, dealt: widget.core.Dealt<str>, cx: widget.core.Cx) -> PlacedLane needs { draw.text.Measure, sys.maths.C64 } {
+    let p = old
+    p.at = i
+    p.top = top
+    if p.is_section { return p }
+    p.spoken = (p.spoken.0.clone(), reading.text.clone(), reading.spoken.clone())
+    p.live = []
+    place_tiles(given, i, mut p, true, g, census, dealt, cx)
+    p.readout = place_readout(g, reading, if g.is_stacked { g.label_height } else { p.height }, cx)
+    p
+}
+priv fn place_readout(g: Geo, reading: Reading, band: f32, cx: widget.core.Cx) -> Option<ReadoutPlaced> needs { draw.text.Measure } {
+    let .Some(ends) = g.values else { return .None }
+    let st = cx.styles.heat_lanes
+    let rect = draw.marks.Rect.of(ends.0, 0.0, ends.1, band)
+    let words = cx.fit_joined(reading.text, .Data, size_of(rect.width()))
+    let whole: Option<str> = if !words.truncated && !words.glyphs.is_empty() { .Some(reading.text.clone()) } else { .None }
+    .Some(ReadoutPlaced { rect, line: words, ink: cx.ink(if reading.is_quiet { st.muted_ink } else { st.name_ink }), whole, shown: reading.shown })
+}
+priv fn place_lane(given: Given, i: u64, keys: LaneKeys, span: (f32, f32), reading: Reading, g: Geo, census: Census, dealt: widget.core.Dealt<str>, cx: widget.core.Cx) -> PlacedLane needs { draw.text.Measure, value.missing.Met, sys.maths.C64 } {
+    let st = cx.styles.heat_lanes
+    let own = given.now
+    let lane = own.lanes[i]
+    let text = widget.family.name_text(lane.name)
+    let (top, height) = span
+    if lane.is_section {
+        let words = cx.fit_whole(text.drawn, .Label, size_of(g.body.width()))
+        return PlacedLane { at: i, keys, top, height, is_section: true, name: NamePlaced { x: g.body.x0, band: height, line: words, ink: cx.ink(st.muted_ink) }, name_shown: .Exact, spoken: (text.spoken.clone(), "", "") }
+    }
+    let band = if g.is_stacked { g.label_height } else { height }
+    let name_band = draw.marks.Rect.of(g.body.x0, 0.0, if g.is_stacked { g.body.x1 } else { g.name_x1 }, band)
+    let x = g.body.x0
+    let art: Option<(draw.marks.Rect, value.Art)> = .None
+    if lane.art is .Some(picture) {
+        art = .Some((draw.marks.Rect.from_size(x, draw.marks.midpoint(band, -st.flag_h).round(), st.flag_w, st.flag_h), picture.clone()))
+        x += st.flag_w + st.flag_gap
+    }
+    let name_end = name_band.x1 - st.pad
+    if g.is_stacked { if g.values is .Some(ends) { name_end = ends.0 - st.pad } }
+    let line = widget.family.name_line(text.drawn, .Body, size_of(name_end - x - st.remove_size), is_flag(lane), g.names, cx)
+    let width = line.width
+    let p = PlacedLane { at: i, keys, top, height, is_section: false, art, name_band, name_shown: widget.family.Shown.of(text.look), spoken: (text.spoken.clone(), reading.text.clone(), reading.spoken.clone()), name: NamePlaced { x, band, line, ink: cx.ink(if text.look.is_missing() { st.muted_ink } else { st.name_ink }) } }
+    let can_open = if own.spec.drill is .Some(drill) { drill.part(lane.key.text) is .Some(_) } else { false }
+    if can_open && name_end - x - st.remove_size - width >= cx.drill_cue_width() {
+        let cue = cx.shape(widget.core.DRILL_CUE, .Label, .None)
+        let left = (name_end - cue.width).round()
+        p.cue = .Some((left, cue))
+    }
+    if !own.is_opened() { p.remove = draw.marks.Rect.from_size((x + width + st.flag_gap).round(), draw.marks.midpoint(band, -st.remove_size).round(), st.remove_size, st.remove_size) }
+    p.track = draw.marks.Rect.of(g.plot.x0, if g.is_stacked { g.label_height } else { st.track_inset }, g.plot.x1, height - st.track_inset)
+    place_tiles(given, i, mut p, false, g, census, dealt, cx)
+    p.readout = place_readout(g, reading, band, cx)
+    p
+}
+
+/// The hatch over all lanes where the recording holds nothing, if there is more than one.
+priv fn bridges_of(own: Lanes, g: Geo, cx: widget.core.Cx) -> Vec<draw.marks.Rect> {
+    let count: u64 = 0
+    for lane in own.lanes { if !lane.is_section { count += 1 } }
+    let out: Vec<draw.marks.Rect> = []
+    if count < 2 { return out }
+    let track = draw.marks.Rect.of(0.0, g.rows_top, 0.0, g.rows_top + g.viewport)
+    for gap in own.spec.gaps { if gap.first <= own.hour { out.push(hours_box(g, track, (gap.first, std.num.min(gap.last, own.hour)), geo_x(g, own.hour + 1), cx)) } }
+    out
+}
+/// The legend with what stands in the lanes that are seen before the rest; nothing if that is its order.
+priv fn seen_first(own: Lanes, lanes: [u64], legend: widget.heat.Legend, from: i32) -> Option<widget.heat.Legend> {
+    let seen: Vec<str> = []
+    for i in lanes { for run in own.lanes[i].runs {
+        if last_of(run.end, own.hour) < from { continue }
+        match run.tile {
+            .Category(key) => if !seen.contains(key) { seen.push(key.clone()) }
+            .Parts(parts) => for part in parts { if !seen.contains(part.0) { seen.push(part.0.clone()) } }
+            .Level(_) => {}
+        }
+    } }
+    let (first, last): (Vec<widget.heat.LegendItem>, Vec<widget.heat.LegendItem>) = ([], [])
+    for entry in legend.entries {
+        let is_seen = if entry.id is .Some(id) { seen.contains(id) } else { false }
+        if is_seen { first.push(entry.clone()) } else { last.push(entry.clone()) }
+    }
+    for entry in last { first.push(entry.clone()) }
+    if first == legend.entries { return .None }
+    let out = legend.clone()
+    out.entries = first
+    .Some(out)
+}
+priv fn place_axis(g: Geo, held: [(f32, f32)], mut ticks: Vec<AxisWord>, mut grid: Vec<f32>, cx: widget.core.Cx) needs { draw.text.Measure } {
+    for tick in widget.family.date_ticks_clear(widget.core.DateAxis { from: g.start, to: g.end, width: g.plot.width(), finest: .Day, short: g.is_stacked }, held, cx) {
+        let x = geo_x(g, tick.hour).round()
+        if x > g.plot.x0 && x < g.plot.x1 { grid.push(x) }
+        if tick.label is .Some(words) { ticks.push(AxisWord { x, line: cx.shape(words, .Label, .None) }) }
+    }
+}
+/// The motion of a level goes on until another one is opened or other lanes are there.
+priv fn motion_of(old: Old, visible: [PlacedLane], lanes: [str], is_opened: bool, clip: draw.marks.Rect) -> LevelMotion {
+    let level = LevelMotion { entering: [], arrived: [], grow: .None, shift: clip.height(), clip }
+    if !old.is_there { return level }
+    if old.is_opened == is_opened && old.names.view_of() == lanes {
+        level.entering = old.entering.clone()
+        level.arrived = old.arrived.clone()
+        return level
+    }
+    if old.is_opened && !is_opened { level.entering = [lanes[p.at].clone() for p in visible] }
+    if old.names.is_empty() || is_opened || !level.entering.is_empty() { return level }
+    let fresh = [lanes[p.at].clone() for p in visible if !p.is_section && !old.names.contains(lanes[p.at])]
+    if !fresh.is_empty() { level.arrived = fresh }
+    level
+}
+
+/// What the last layout leaves to this one. `playhead`: where it was. `is_known`: everything stands on the same axis, so what is
+/// made of the same is the same.
+priv struct Old {
+    is_there: bool = false
+    is_known: bool = false
+    is_opened: bool = false
+    work: Option<Work> = .None
+    names: Vec<str> = []
+    spec: Option<Spec> = .None
+    census: Option<Census> = .None
+    geo: Option<Geo> = .None
+    rooms: Option<value.date.SlotWidths> = .None
+    entering: Vec<str> = []
+    arrived: Vec<str> = []
+    playhead: f32 = 0.0f32
+    visible: Vec<PlacedLane> = []
+}
+priv fn Old.of(move last: Layout) -> Old {
+    let (names, spec, census) = (last.work.names.clone(), last.work.spec.clone(), last.work.census.clone())
+    let (entering, arrived) = (last.level.entering.clone(), last.level.arrived.clone())
+    let playhead = last.playhead.from
+    let Layout { work, geo, rooms, visible, is_opened, .. } = move last
+    Old { is_there: true, is_opened, work: .Some(work), names, spec: .Some(spec), census: .Some(census), geo: .Some(geo), rooms: .Some(rooms), entering, arrived, playhead, visible }
+}
+
+/// Lays the body out. `earlier`: the last layout, as long as it counts.
+pub fn lay_lanes(given: Given, state: State, room: widget.core.BodyGiven, move earlier: Option<Layout>, cx: widget.core.Cx) -> (widget.core.BodyLaid, Layout) needs { draw.text.Measure, draw.icons.Atlas, value.missing.Met, sys.maths.C64 } {
+    let frame = frame_stamp(given, state, room.rect, cx)
+    let before = earlier
+    // Only the list or the pointer went on: nothing but which lanes are seen and which hour is lit can be another one.
+    let is_same = if before is .Some(last) { last.frame == frame && !is_held(state) } else { false }
+    if is_same { if std.mem.replace(mut before, .None) is .Some(last) {
+        let l = lay_again(given, state, last, room, cx)
+        return (body_of(given, l, room), l)
+    } }
+    let l = lay_rows(given, state, room, before, frame, cx)
+    (body_of(given, l, room), l)
+}
+/// What the core is told of a layout.
+priv fn body_of(given: Given, l: Layout, room: widget.core.BodyGiven) -> widget.core.BodyLaid {
+    let laid = widget.core.BodyLaid { natural: .None, list: .Some(room.list.settled(Rows { given, laid: l })), stops: l.keys.stops() }
+    if !l.is_empty { laid.natural = .Some(l.geo.natural) } else if given.now.spec.empty is .Some(empty) { if empty.pick is .Some(pick) { laid.actions = [value.body.Action.Pick(pick.clone())] } }
+    laid
+}
+/// A lane that is held has its place in none of it, but that one is held: what follows is laid out without it again.
+priv fn frame_stamp(given: Given, state: State, rect: draw.marks.Rect, cx: widget.core.Cx) -> draw.marks.Stamp {
+    let d = draw.marks.Digest.new()
+    draw.marks.Keyed.feed((given.stamp.bits, look_stamp(cx).bits, given.now.lanes.len(), given.next.len()), mut d)
+    draw.marks.Keyed.feed((rect, state.is_legend_open, is_held(state)), mut d)
+    if state.order is .Some(keys) { d.u64(keys.len()); for key in keys { d.text(key) } }
+    d.stamp()
+}
+priv fn lay_rows(given: Given, state: State, room: widget.core.BodyGiven, move earlier: Option<Layout>, frame: draw.marks.Stamp, cx: widget.core.Cx) -> Layout needs { draw.text.Measure, draw.icons.Atlas, value.missing.Met, sys.maths.C64 } {
+    let own = given.now
+    let old = Old {}
+    let last = earlier
+    if std.mem.replace(mut last, .None) is .Some(before) { old = Old.of(before) }
+    let work = work_of(given, std.mem.replace(mut old.work, .None), cx)
+    let legend = legend_of(own, work.census, work.dealt, cx)
+    legend.is_open = state.is_legend_open
+    let is_opened = own.is_opened()
+    let g = geometry(own, room.rect, legend, work.readings, cx)
+    // The axis begins with the quarter in which something is said for the first time, and has whole days.
+    if work.census.first is .Some(first) { if value.date.quarter_of(first) is .Some(quarter) { if quarter > own.spec.start && quarter <= own.hour { g.start = quarter } } }
+    g.start = day_begun(g.start)
+    g.end = day_begun(std.num.max(g.end, g.start)).saturating_add(game.time.HOURS_PER_DAY - 1)
+    if is_opened { g.viewport = g.viewport.min(g.extent) }
+
+    let base = shown_order(own, state)
+    let tops = tops_of(own, base, g)
+    let starts = [tops[i].0 for i in base]
+    let scroll = (widget.core.Track.of(starts, g.extent, g.viewport)).held(room.list.scroll.at())
+    let window = (widget.core.Track.of(starts, g.extent, g.viewport)).window(scroll)
+    let order = base.clone()
+    let held = put_held(mut order, own, state, g, scroll)
+    if held is .Some(_) { tops = tops_of(own, order, g); starts = [tops[i].0 for i in order] }
+
+    let rooms = std.mem.replace(mut old.rooms, .None) ?? cx.date_rooms(cx.styles.date_chip.font)
+    let playhead = geo_x(g, own.hour + 1)
+    let ahead = if given.next.is_empty() { playhead } else { geo_x(g, given.next[0].hour + 1) }
+    let now: Option<AxisWord> = .None
+    if !g.is_stacked { if g.values is .Some(ends) { let line = cx.shape(NOW, .Label, .None); let x = (ends.1 - line.width).round(); now = .Some(AxisWord { x, line }) } }
+    let level = LevelMotion { entering: [], arrived: [], grow: .None, shift: 0.0, clip: draw.marks.Rect {} }
+    let bridges = bridges_of(own, g, cx)
+    old.is_known = old.is_there && old.geo == .Some(g.clone()) && old.census == .Some(work.census.clone()) && is_same_said(old.spec, own.spec)
+    let l = Layout {
+        work, frame, rules: cx.styles.frame.clone(), whole_legend: legend.clone(), scroll, window, tops, starts, order, legend, keys: widget.heat.LegendPlaced.new(), ticks: [], grid: [], chip: .None, now, hover: .None, hover_chip: .None, bridges, is_empty: false, visible: [], detail: .None, level
+        playhead: draw.marks.Tween { from: playhead, to: ahead }, rooms, is_opened, geo: g, list: room.list.clone()
+    }
+    lay_hour(own, state, mut l, cx)
+    l.visible = std.mem.replace(mut old.visible, [])
+    lay_seen(given, mut l, held, old.is_known, old.playhead, true, cx)
+    l.is_empty = l.visible.is_empty() && own.spec.gaps.is_empty() && own.lanes.is_empty()
+    l.level = motion_of(old, l.visible, l.work.names, is_opened, draw.marks.Rect.of(l.geo.body.x0, l.geo.rows_top, l.geo.body.x1, l.geo.axis.y0))
+    if is_opened { l.detail = place_scores(given, l.geo, draw.marks.Rect.of(l.geo.body.x0, l.geo.rows_top + l.geo.extent + l.geo.gap, l.geo.body.x1, l.geo.axis.y0), cx) }
+    grow_opened(mut l)
+    l
+}
+/// Whether everything is said of the lanes that was said before. The last hour of the axis may be another one: where that moves
+/// anything, the places are others too.
+priv fn is_same_said(before: Option<Spec>, now: Spec) -> bool { if before is .Some(old) { Spec { end: now.end, ..old.clone() } == now } else { false } }
+/// The same lanes with others in sight, or another hour under the pointer.
+priv fn lay_again(given: Given, state: State, move last: Layout, room: widget.core.BodyGiven, cx: widget.core.Cx) -> Layout needs { draw.text.Measure, draw.icons.Atlas, value.missing.Met, sys.maths.C64 } {
+    let l = last
+    l.list = room.list.clone()
+    let track = widget.core.Track.of(l.starts, l.geo.extent, l.geo.viewport)
+    let scroll = track.held(room.list.scroll.at())
+    let window = track.window(scroll)
+    let is_moved = scroll != l.scroll || window != l.window
+    l.scroll = scroll
+    l.window = window
+    if hour_under(given.now, l.geo, state) != l.hover { lay_hour(given.now, state, mut l, cx) }
+    lay_seen(given, mut l, .None, true, l.playhead.from, is_moved, cx)
+    grow_opened(mut l)
+    l
+}
+/// The lane that is opened, out of which what is below it grows.
+priv fn grow_opened(mut l: Layout) {
+    l.level.grow = .None
+    if !l.is_opened { return }
+    for p in l.visible { if p.at == 0 { let y = l.geo.rows_top + p.top - l.scroll; l.level.grow = .Some(l.geo.body.with_y(y, y + p.height)) } }
+}
+/// The hour under the pointer, the dates on both chips, and the words of the axis beside them.
+priv fn lay_hour(own: Lanes, state: State, mut l: Layout, cx: widget.core.Cx) needs { draw.text.Measure } {
+    let g = l.geo.clone()
+    l.hover = hour_under(own, g, state)
+    l.hover_chip = if l.hover is .Some(under) { chip_at(under.0, under.1, g, l.rooms, cx) } else { .None }
+    let chip: Option<widget.core.DateChip> = if own.hour >= g.start && own.hour <= g.end { chip_at(own.hour, l.playhead.from, g, l.rooms, cx) } else { .None }
+    let held_spans: Vec<(f32, f32)> = []
+    let is_clear = false
+    if chip is .Some(date) { if date.is_clear_of(l.hover_chip, cx) { is_clear = true; let span = date.clearance(cx); held_spans.push((span.0 - g.plot.x0, span.1 - g.plot.x0)) } }
+    if !is_clear { chip = .None }
+    l.chip = chip
+    if l.hover_chip is .Some(date) { let span = date.clearance(cx); held_spans.push((span.0 - g.plot.x0, span.1 - g.plot.x0)) }
+    l.ticks = []
+    l.grid = []
+    place_axis(g, held_spans, mut l.ticks, mut l.grid, cx)
+}
+/// Lays out the lanes that are seen, and the legend with what stands in them first. `l.visible` holds those of the last layout;
+/// `is_known`: they stand on the same axis, `playhead`: where it was. `is_moved`: others can be seen.
+priv fn lay_seen(given: Given, mut l: Layout, held: Option<u64>, is_known: bool, playhead: f32, is_moved: bool, cx: widget.core.Cx) needs { draw.text.Measure, draw.icons.Atlas, value.missing.Met, sys.maths.C64 } {
+    let own = given.now
+    let st = cx.styles.heat_lanes
+    let g = l.geo.clone()
+    let now = l.playhead.from
+    if !is_moved { return }
+    let shown = [i for i in l.order if l.tops[i].0 + l.tops[i].1 > l.scroll && l.tops[i].0 < l.scroll + l.window]
+    if g.legend is .Some(place) {
+        let lines = widget.core.legend_lines(.Top, g.body.height(), cx)
+        l.legend = l.whole_legend.clone()
+        if place.1 is .Side { l.keys = l.legend.place_beside(place.0, st.legend_step_width, st.legend_ramp_radius, cx) } else {
+            l.keys = l.legend.place(place.0, lines, st.legend_step_width, st.legend_ramp_radius, cx)
+            let seen = [i for i in shown if !own.lanes[i].is_section]
+            if l.keys.has_more() { if seen_first(own, seen, l.legend, g.start) is .Some(other) { l.legend = other; l.keys = l.legend.place(place.0, lines, st.legend_step_width, st.legend_ramp_radius, cx) } }
+        }
+    }
+    if held is .Some(i) { if !shown.contains(i) { shown.push(i) } }
+    let kept = std.mem.replace(mut l.visible, [])
+    if !is_known { kept = [] }
+    let visible: Vec<PlacedLane> = []
+    for i in shown {
+        let at = kept.find_index({ p => p.keys.place == l.work.keys[i].place })
+        let is_same = if at is .Some(n) { kept[n].made_of == l.work.made_of[i] && kept[n].height == l.tops[i].1 && !(kept[n].reach > playhead) && !(kept[n].reach > now) } else { false }
+        let before: Option<PlacedLane> = if at is .Some(n) && is_same { (try kept.swap_remove(n)).ok() } else { .None }
+        let p = if std.mem.replace(mut before, .None) is .Some(own_lane) { renew_lane(given, i, l.tops[i].0, own_lane, l.work.readings[i], g, l.work.census, l.work.dealt, cx) } else {
+            let made = place_lane(given, i, l.work.keys[i], l.tops[i], l.work.readings[i], g, l.work.census, l.work.dealt, cx)
+            made.done_of = done_stamp(made)
+            made
+        }
+        p.is_lifted = held == .Some(i)
+        p.made_of = l.work.made_of[i]
+        p.live_of = live_stamp(p)
+        visible.push(p)
+    }
+    l.visible = visible
+}

@@ -16,6 +16,9 @@
     python tools/blood.py NAME ...                tools/blood/NAME.py, with the compiler on its PATH; it takes its own
                                                   tickets (`import blood`, then `with blood.ticket(...)`)
 
+The graphics library is wgpu-native. `WGPU=bgpu python tools/blood.py libs` puts ours in its place, which is built once for
+everybody (tools/blood/bgpu.py), and the same without the word puts it back. No program is built anew for either.
+
 The files that are joined from each unit's pieces (tools/blood/join.py) are brought up to date before every command that
 runs the compiler, so what is checked, tested and built always holds every piece.
 
@@ -134,14 +137,14 @@ def environment(folder, **more):
             "PATH": os.pathsep.join([str(folder), os.environ.get("PATH", "")]), **more}
 
 
-def located(arguments):
+def located(arguments, tree=None):
     """The arguments as the compiler reads them from blood/: a path into it, given from where the caller stands, is
     written from there."""
-    found = []
+    found, tree = [], tree or TREE
     for word in arguments:
         path = Path(os.path.abspath(word))
-        rewrite = not word.startswith("-") and not (TREE / word).exists() and path.exists() and TREE in path.parents
-        found.append(path.relative_to(TREE).as_posix() if rewrite else word)
+        rewrite = not word.startswith("-") and not (tree / word).exists() and path.exists() and tree in path.parents
+        found.append(path.relative_to(tree).as_posix() if rewrite else word)
     return found
 
 
@@ -153,21 +156,25 @@ def kind(command, arguments):
     return "heavy" if cold or release or command in ("check", "lint", "test") and not named else "light"
 
 
-def compiler(command, arguments, needs=None, **more):
+def compiler(command, arguments, needs=None, tree=None, **more):
+    """Runs the compiler in blood/, or in `tree`: the folder of a library that is a workspace of its own."""
+    where = tree or TREE
     if command in ELSEWHERE and os.environ.pop("BLOOD_RT_GUARD", None) and command == "test":
         arguments = [*arguments, "--guard"]
     if command in ELSEWHERE and needs is None and not os.environ.get("HERE") and (script := setting("boat")):
-        join.join(TREE / "pkg")
-        code = subprocess.call([sys.executable, script, command, *located(arguments)], cwd=TREE, env={**os.environ, **more})
+        if tree is None:
+            join.join(TREE / "pkg")
+        code = subprocess.call([sys.executable, script, command, *located(arguments, tree)], cwd=where, env={**os.environ, **more})
         if code != 75:
             return code
     folder, store = toolchain(), []
     with ticket([needs or kind(command, arguments)], " ".join([command, *arguments])):
-        join.join(TREE / "pkg")
+        if tree is None:
+            join.join(TREE / "pkg")
         if more.get("FRESH"):
-            shutil.rmtree(TREE / FRESH_STORE, ignore_errors=True)
+            shutil.rmtree(where / FRESH_STORE, ignore_errors=True)
             store = ["--db", FRESH_STORE]
-        return tickets.run([str(folder / PARTS[0]), *store, command, *located(arguments)], environment(folder, **more), cwd=TREE)
+        return tickets.run([str(folder / PARTS[0]), *store, command, *located(arguments, tree)], environment(folder, **more), cwd=where)
 
 
 def llvm(name):
@@ -262,12 +269,12 @@ def wide_instructions(program):
 
 def build(arguments):
     name = arguments[0] if arguments else ""
+    if "--final" in arguments and "--dev" in arguments:
+        raise Refused("a build is --dev or --final, not both")
     final = "--final" in arguments or name in PROGRAMS and "--dev" not in arguments
     arguments = [word for word in arguments if word != "--final"]
     settings, more = (FINAL, {"FRESH": "1"}) if final else ((), {})
     if name not in PROGRAMS:
-        if final and "--dev" in arguments:
-            raise Refused("a build is --dev or --final, not both")
         return compiler("build", [*arguments, *settings], BLOOD_CPU="generic", **more)
     if arguments[1:] not in ([], ["--dev"]):
         raise Refused(f"build {name} takes only --dev")
@@ -355,10 +362,8 @@ def uncommitted():
     return 1 if left else 0
 
 
-# Scripts that write Blood sources, each with the way it only compares, and what it reads besides blood/. A merge without a conflict can leave such
-# a source without half of a list.
 WRITERS = ((("blood/parity/S1/rows.py", "--check"), None), (("blood/apps/parity/M1/parts.py", ".", "--check"), None),
-           (("blood/parity/R1/rows.py", "--check"), "crates/replay-data"), (("blood/parity/M3/reads.py", "--check"), "crates/viewer-layers"))
+           (("blood/parity/R1/rows.py", "--check"), "crates/replay-data"), (("blood/parity/M3/reads.py", "--check"), "crates/viewer-layer-core"))
 
 
 def written():
@@ -403,6 +408,7 @@ def ci(arguments):
              *((f"lint {folder}", lambda folder=folder: compiler("lint", [folder])) for folder in packages()),
              *((f"test {folder}", lambda folder=folder: compiler("test", [folder], BLOOD_CPU="generic")) for folder in packages(tests=True)),
              *((f"build {name}", lambda name=name: build([name])) for name in PROGRAMS if (TREE / "apps" / name / "package.blood").is_file()),
+             *([("bgpu", lambda: hook("bgpu", ["proven"]))] if (ROOT / "tools" / "blood" / "bgpu.py").is_file() else []),
              *((name, lambda name=name: hook(name, [])) for name in ("refused", "faults", "e2e") if (ROOT / "tools" / "blood" / f"{name}.py").is_file()),
              *([] if accepted().is_file() else [("accept", lambda: hook("accept", []))])]
     for at, (name, step) in enumerate(steps):

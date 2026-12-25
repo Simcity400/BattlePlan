@@ -56,7 +56,6 @@ fn broken(which: u8) -> bool {{ SWITCH.byte(std.u64.black_box({len(MARK)})).blac
     print(f"{len(WRONG)} wrong values are in")
 
 
-# The places where a value stands, so that an `if` can choose between the right one and the wrong one.
 PLACES = {
     "a": ("own[3] + shift[1]", "own[3] + shift[0]"), "b": ("- relative[1].to_f32()", "+ relative[1].to_f32()"), "c": ("origin[0] + truncated", "origin[0] - truncated"),
     "d": ("std.num.min(first[axis], first[axis] + low[axis])", "std.num.min(first[axis], low[axis])"), "e": ("!(last || found is .None)", "last"), "f": ("{ 3 }", "{ 1 }"),

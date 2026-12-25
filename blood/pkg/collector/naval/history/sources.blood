@@ -1,0 +1,125 @@
+/// From which battle each result of the hour comes (Rust: `collector-naval-results`). The game makes a result while a battle ends and says nowhere from which one, so hooks see it: the call that fills a new result, the one that adds a
+/// battle to an old result, and the constructor of a battle. A strike on a port is over in the moment in which it begins, and its battle never gets a reference that lasts; only the constructor's caller can tell that apart from a mistake.
+///
+/// **An hour is told whole or not at all,** as in `collector.observe.changes`.
+namespace collector.naval.history
+
+/// The first number of an event has in its lowest byte what it is.
+priv const BORN: u64 = 1
+priv const MADE: u64 = 2
+/// Bits of the first number. For a battle that was born: it is over at once.
+priv const IS_TRANSIENT: u64 = 1 << 8
+/// For a result: it was there before; its battle has a reference; what kind of strike the battle was.
+priv const IS_MERGED: u64 = 1 << 8
+priv const IS_REGISTERED: u64 = 1 << 9
+priv const IS_PORT_STRIKE: u64 = 1 << 10
+priv const IS_NAVAL_STRIKE: u64 = 1 << 11
+priv fn bit(is_set: bool, bit: u64) -> u64 { if is_set { bit } else { 0 } }
+
+/// The game has made a battle at `pointer` and goes on at `caller`. One out of a save tells nothing.
+fn battle_born(pointer: u64, caller: u64) -> bool needs { collector.observe.changes.Seeing } {
+    let kind = engine.naval.NavalResultSources.constructor_caller(caller)
+    if kind == .Loaded { return true }
+    if kind == .Unknown { return collector.observe.changes.tell_refusal("naval result sources unknown constructor caller") }
+    match (try engine.naval.NavalResultSources.creation_hour()) {
+        .Ok(hour) => {
+            collector.observe.events.notes.Telling.tell([BORN | bit(kind == .Transient, IS_TRANSIENT) | hour.to_u32().to_u64() << 32, pointer, 0, 0, 0, 0])
+            true
+        }
+        .Err(refusal) => collector.observe.changes.tell_refusal(refusal.why)
+    }
+}
+/// The game has filled a result with what came out of a battle.
+fn result_made(result: u64, combat: u64, is_merged: bool) -> bool needs { collector.observe.changes.Seeing } {
+    match (try engine.naval.NavalResultSources.read_inputs(result, combat)) {
+        .Ok(found) => {
+            let says = bit(is_merged, IS_MERGED) | bit(found.registered, IS_REGISTERED) | bit(found.port_strike, IS_PORT_STRIKE) | bit(found.naval_strike, IS_NAVAL_STRIKE)
+            collector.observe.events.notes.Telling.tell([MADE | says | found.game_hour.to_u32().to_u64() << 32, found.result, found.combat, combat, 0, 0])
+            true
+        }
+        .Err(refusal) => collector.observe.changes.tell_refusal(refusal.why)
+    }
+}
+
+@derive(Copy, Eq)
+priv enum Spot { Constructor, New, Merge }
+priv fn hear(spot: Spot, call: collector.core.Call) -> bool needs { collector.observe.changes.Seeing } { if spot == .Constructor { battle_born(call.arguments[0], call.caller) } else { result_made(call.arguments[0], call.arguments[1], spot == .Merge) } }
+priv fn look_after(spot: Spot, call: collector.core.Call) -> bool needs { collector.core.Hooked } {
+    collector.observe.changes.went_on(provide { engine.memory.Known.Nothing, collector.observe.events.notes.Telling.Game(call.hook) } {
+        collector.core.LOCATED.look { game => provide { exe.sites.Sites.Installed(game.sites, game.words) } { hear(spot, call) } }
+    })
+}
+pub fn naval_combat_constructor_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { look_after(.Constructor, call) }
+pub fn naval_result_new_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { look_after(.New, call) }
+pub fn naval_result_merge_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { look_after(.Merge, call) }
+
+/// What goes on from hour to hour.
+struct Sources {
+    /// The number of the last row, and of the last event that was played. The events of a frame that was lost come again.
+    last: u64
+    played: Option<u64>
+    /// The reasons that the events of the last `play` hold, until their frame is staged.
+    texts: Vec<u64>
+}
+fn Sources.new(last: Option<u64>) -> Sources fails { engine.memory.Refused } {
+    if last == .Some(std.u64.MAX) { fail engine.memory.Refused { why: "naval result source event sequence exhausted" } }
+    Sources { last: last ?? 0, played: .None, texts: [] }
+}
+
+/// The rows of the hour, or why it can't be told. Events that were played before give none.
+fn Sources.play(mut sources: Sources, events: [collector.core.Event], hour: collector.observe.changes.HourOfEvents) -> Result<Vec<record.tables.domains.weather.NavalResultSourceRow>, engine.memory.Refused> needs { collector.memory.Keeping, exe.sites.Sites } {
+    let rows: Vec<record.tables.domains.weather.NavalResultSourceRow> = []
+    // By the address of the battle: the hour in which it was born, and whether it was over at once.
+    let births: Map<u64, (i32, bool)> = Map.new()
+    let why: Option<str> = .None
+    sources.texts.clear()
+    for event in events {
+        if !event.is_of(HEARS) { continue }
+        let is_refused = event.fields[0] & 0xff == collector.observe.changes.REFUSED
+        if is_refused { sources.texts.push(event.fields[1]) }
+        if sources.played is .Some(played) && event.number <= played { continue }
+        sources.played = .Some(event.number)
+        if why.is_some() { continue }
+        if is_refused {
+            why = .Some(words_of(event.fields[1]))
+            continue
+        }
+        let says = event.fields[0]
+        let game_hour = (says >> 32).to_u32().to_i32()
+        if says & 0xff == BORN {
+            let _ = births.insert(event.fields[1], (game_hour, says & IS_TRANSIENT != 0))
+            continue
+        }
+        let born = births.lookup(event.fields[3])
+        births.remove(event.fields[3])
+        let transient = says & IS_REGISTERED == 0
+        if contradiction(born, game_hour, transient, says & (IS_PORT_STRIKE | IS_NAVAL_STRIKE) != 0) is .Some(reason) {
+            why = .Some(reason)
+            continue
+        }
+        if sources.last == std.u64.MAX {
+            why = .Some("naval result sources event id overflow")
+            continue
+        }
+        sources.last += 1
+        if event.world != hour.world { continue }
+        let combat_created_hour: Option<i32> = if born is .Some(birth) { .Some(birth.0) } else { .None }
+        rows.push(record.tables.domains.weather.NavalResultSourceRow { id: sources.last, game_hour, result: event.fields[1], combat: event.fields[2], merged: says & IS_MERGED != 0, transient, combat_created_hour })
+    }
+    let has_callers = !engine.naval.NavalResultSources.CONSTRUCTOR_CALLERS.any({ place => exe.sites.at(place).is_none() })
+    if !hour.is_hooked || !has_callers { return refused("naval result sources hooks unavailable (see status unhooked)") }
+    if why is .Some(reason) { return refused(reason) }
+    if !hour.is_unbroken { return refused("naval result sources first/branch interval is partial") }
+    .Ok(move rows)
+}
+/// Why a result doesn't fit the birth of its battle in this hour. A battle that began in an earlier hour has none.
+priv fn contradiction(born: Option<(i32, bool)>, game_hour: i32, transient: bool, is_strike: bool) -> Option<str> {
+    if transient { return if born == .Some((game_hour, true)) && is_strike { .None } else { .Some("naval result sources unregistered source without transient witness") } }
+    if born is .Some(birth) && birth.1 { .Some("naval result sources registered source has conflicting birth witness") } else { .None }
+}
+priv fn refused<T>(why: str) -> Result<T, engine.memory.Refused> { .Err(engine.memory.Refused { why: why.clone() }) }
+priv fn words_of(text: u64) -> str needs { collector.memory.Keeping } {
+    let bytes: Vec<u8> = []
+    collector.memory.push_kept(text, mut bytes)
+    std.text.from_utf8_lossy(bytes)
+}

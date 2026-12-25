@@ -1,0 +1,369 @@
+/// What the hooks see of production, on the game's threads (Rust: `line_output.rs`, `rocket_observer.rs`, `construction_ic.rs`). They look and tell, take no memory and never wait. What can't be read costs
+/// what it says and nothing else: one number of a tick, or, where nobody could say whose tick it was, the sums of the branch.
+///
+/// **A production line** delivers first and is credited afterwards, on the same thread. Only if both say the same, the number of pieces is certain. A rocket line delivers while it works, so what it
+/// builds stands ready for the delivery. **A construction** pays when its speed is asked for, gets on, and may then be done; the levels of its building are compared before and after.
+namespace collector.combat.output
+
+bundle Watching = { engine.memory.Game, collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, collector.observe.events.notes.Telling }
+
+/// The kinds of events, in the lowest byte of the first number. Both families have the first two: the second number is a text that says why.
+const REASON: u64 = 1
+const LOST: u64 = 2
+const TICK: u64 = 3
+const SPENT: u64 = 4
+const DELIVERED: u64 = 5
+const UNKNOWN_DELIVERY: u64 = 6
+const PAID: u64 = 7
+const COMPLETED: u64 = 8
+const COUNT_RESET: u64 = 9
+const LEVELS: u64 = 10
+
+/// The bits above it. How many things of the event couldn't be read stands in two bits.
+const REFUSALS: u64 = 8
+const IS_KNOWN: u64 = 1 << 10
+const IS_EXACT: u64 = 1 << 11
+const IS_CONVERTING: u64 = 1 << 12
+const PURPOSE: u64 = 13
+const SOURCE: u64 = 15
+const IS_RAILWAY: u64 = 1 << 17
+const IS_REPAIR: u64 = 1 << 18
+const IS_INSTANT: u64 = 1 << 19
+const IS_CARRY: u64 = 1 << 20
+const HAS_PARTNER: u64 = 1 << 21
+const IS_CANCELLED: u64 = 1 << 22
+const HAS_FIRST: u64 = 1 << 23
+const HAS_LAST: u64 = 1 << 24
+
+@inline
+fn bit(is_set: bool, value: u64) -> u64 { if is_set { value } else { 0 } }
+
+priv const LONGEST_REASON: u64 = 160
+/// Keeps words of ours without asking for memory. 0: there was no room.
+priv fn keep_words(why: str) -> u64 needs { collector.memory.Keeping } {
+    let room: [u8; 160] = [0; 160]
+    let length = std.num.min(why.len(), LONGEST_REASON)
+    for i in 0..length { room[i] = why.byte(i) }
+    collector.memory.keep(room[..length]) ?? 0
+}
+/// Says for the status why something couldn't be read, the first time.
+fn note_reason(why: str) needs { collector.slots.Native, collector.memory.Keeping, collector.observe.events.notes.Telling } {
+    if collector.slots.Slot.LineOutputReason.swap(1) == 0 { collector.observe.events.notes.Telling.tell([REASON, keep_words(why), 0, 0, 0, 0]) }
+}
+
+/// Which of the places behind its calls a function goes back to.
+priv fn caller_of(caller: u64, places: [exe.Rva]) -> Option<u64> needs { exe.sites.Sites } {
+    for at in 0..places.len() { if exe.sites.at(places[at]) == .Some(caller) { return .Some(at) } }
+    .None
+}
+/// Whole pieces that fit the game's number of them.
+priv fn pieces(amount: i64) -> Option<i32> {
+    if amount % engine.production.LineOutputSites.UNIT_SCALE != 0 { return .None }
+    let count = amount / engine.production.LineOutputSites.UNIT_SCALE
+    if count < std.i32.MIN.to_i64() || count > std.i32.MAX.to_i64() { .None } else { .Some(count.to_i32()) }
+}
+priv const NO_PRODUCER: str = "production output producer unsupported"
+
+/// The game credits a line with `count` pieces after a pass at `speed`. Answers the event.
+fn credited(line: u64, speed: i64, count: i32, caller: u64) -> [u64; 6] needs { Watching } {
+    let delivery = collector.slots.Local.LineDelivery.load()
+    collector.slots.Local.LineDelivery.store(0)
+    match (try tick_of(line, speed, count, caller, delivery)) {
+        .Ok(tick) => tick
+        .Err(refused) => {
+            note_reason(refused.why)
+            [LOST | 1 << REFUSALS, 0, 0, 0, 0, 0]
+        }
+    }
+}
+priv fn number_at(address: u64) -> u64 needs { engine.memory.Memory } fails { engine.memory.Refused } {
+    engine.memory.read<u64>(address) ?? { fail engine.memory.Refused { why: "production line unreadable" } }
+}
+priv fn tick_of(line: u64, speed: i64, count: i32, caller: u64, delivery: u64) -> [u64; 6] needs { Watching } fails { engine.memory.Refused } {
+    let own: engine.memory.Object<engine.production.LineOutputSites> = engine.memory.Object { address: line }
+    let design = own.expect(engine.production.LineOutputSites.LINE_VARIANT, "production line unreadable")?
+    let producer = caller_of(caller, engine.production.LineOutputSites.credit().callers)
+    // Without a delivery the line made nothing, or a ship, whose delivery comes later.
+    let units: i32 = 0
+    let is_exact = producer.is_some()
+    if delivery != 0 {
+        let amount = collector.slots.Local.LineDeliveryAmount.load().to_i64()
+        let made = if amount >= 0 { pieces(amount) } else { Option<i32>.None }
+        // The place of the kind counts from 1, and a second delivery adds 8.
+        is_exact = made == .Some(count) && producer == .Some(delivery.wrapping_sub(1)) && collector.slots.Local.LineDeliveryDesign.load() == design
+        if is_exact { units = count }
+    }
+    let country = engine.production.LineOutputSites.producing_country(line)?
+    let refusals: u64 = 0
+    let spent: Option<i64> = .None
+    let spending = try applied(country, producer, speed)
+    match spending {
+        .Ok(amount) => spent = .Some(amount)
+        .Err(refused) => {
+            note_reason(refused.why)
+            refusals += 1
+        }
+    }
+    let purpose: record.tables.base.OutputPurpose = .Unknown
+    match (try purpose_of(line, producer)) {
+        .Ok(known) => purpose = known
+        .Err(refused) => {
+            note_reason(refused.why)
+            refusals += 1
+        }
+    }
+    let state: record.tables.base.ConversionSource = .NoStock
+    let source: u64 = 0
+    if purpose == .Converted {
+        let found = converted_from(line)
+        state = found.0
+        source = found.1
+        if state == .Unverified || state == .Unreadable { refusals += 1 }
+    }
+    let flags = refusals << REFUSALS | bit(spent.is_some(), IS_KNOWN) | bit(is_exact, IS_EXACT) | bit(purpose == .Converted, IS_CONVERTING) | purpose.raw().to_u64() << PURPOSE | state.raw().to_u64() << SOURCE
+    [
+        TICK | flags | country.to_u64() << 32
+        number_at(own.address_of(engine.production.LineOutputSites.LINE_HANDLE))?
+        if design == 0 { 0 } else { number_at(design.wrapping_add(engine.production.LineOutputSites.VARIANT_HANDLE.offset))? }
+        number_at(own.address_of(engine.production.LineOutputSites.LINE_ORGANISATION))?
+        (spent ?? 0).to_u64()
+        // Every design's handle has the same lower half, and `conversion_source` has made sure of it.
+        units.to_u32().to_u64() | source >> 32 << 32
+    ]
+}
+priv fn applied(country: u32, producer: Option<u64>, speed: i64) -> i64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let .Some(kind) = producer else { fail engine.memory.Refused { why: NO_PRODUCER } }
+    let (spent, _instant) = engine.production.LineOutputSites.applied_spending(country, kind, speed)?
+    spent
+}
+/// Only a military line converts. The next two make ships and railway guns, the last one refits.
+priv fn purpose_of(line: u64, producer: Option<u64>) -> record.tables.base.OutputPurpose needs { engine.memory.Game } fails { engine.memory.Refused } {
+    match producer {
+        .Some(0) => if engine.production.LineOutputSites.converting(line)? { .Converted } else { .New }
+        .Some(1) | .Some(2) => .New
+        .Some(3) => .Refit
+        _ => fail engine.memory.Refused { why: NO_PRODUCER }
+    }
+}
+priv fn converted_from(line: u64) -> (record.tables.base.ConversionSource, u64) needs { Watching } {
+    for site in engine.production.LineOutputSites.CONVERSION_SOURCE_LAYOUT {
+        if (try exe.sites.Sites.resolve(site)).is_err() {
+            note_reason(record.tables.base.CONVERSION_UNVERIFIED)
+            return (.Unverified, 0)
+        }
+    }
+    match (try engine.production.LineOutputSites.conversion_source(line)) {
+        .Ok(.Some(design)) => (.Design, design)
+        .Ok(.None) => (.NoStock, 0)
+        .Err(refused) => {
+            note_reason(refused.why)
+            (.Unreadable, 0)
+        }
+    }
+}
+
+/// Equipment is delivered. That of a production line waits for the line's credit; that of a rocket line is an event of its own, and so is one of which nobody knows where it comes from.
+fn delivered(design: u64, amount: i64, caller: u64) -> Option<[u64; 6]> needs { Watching } {
+    if exe.sites.at(engine.production.LineOutputSites.ROCKET_DELIVERY_RETURN) == .Some(caller) { return .Some(rockets_delivered(design, amount)) }
+    let .Some(kind) = caller_of(caller, engine.production.LineOutputSites.delivery().callers) else {
+        note_reason("production delivery caller unsupported")
+        return .Some([UNKNOWN_DELIVERY | 1 << REFUSALS, 0, 0, 0, 0, 0])
+    }
+    let is_second = collector.slots.Local.LineDelivery.load() != 0
+    collector.slots.Local.LineDelivery.store(kind + 1 + bit(is_second, 8))
+    collector.slots.Local.LineDeliveryDesign.store(design)
+    collector.slots.Local.LineDeliveryAmount.store(amount.to_u64())
+    .None
+}
+/// What stands in `RocketLine` beside the country.
+priv const IS_WORKING: u64 = 1
+priv const HAS_ROCKET: u64 = 2
+priv fn rockets_delivered(design: u64, amount: i64) -> [u64; 6] needs { Watching } {
+    let working = collector.slots.Local.RocketLine.load()
+    let has_line = working & HAS_ROCKET != 0
+    let builds = if has_line { collector.slots.Local.RocketLineDesign.load() } else { 0 }
+    let country = if has_line { working >> 32 } else { 0 }
+    let variant = (try engine.equipment.EquipmentVariantIdentity.identity(design)).ok() ?? 0
+    let units = pieces(amount)
+    let is_coherent = country != 0 && variant != 0 && (builds == 0 || builds == variant)
+    if !is_coherent { note_reason("rocket delivery producer or design unreadable or mismatched") }
+    else if units.is_none() { note_reason("rocket delivery amount is not signed whole i32 units") }
+    let is_exact = is_coherent && units.is_some()
+    [DELIVERED | bit(!is_exact, 1 << REFUSALS) | bit(units.is_some(), IS_KNOWN) | bit(is_exact, IS_EXACT) | country << 32, variant, (units ?? 0).to_u32().to_u64(), 0, 0, 0]
+}
+
+/// A rocket line begins its pass. The event is told once the pass is over, behind those of its deliveries.
+fn rocket_begins(line: u64) -> Option<[u64; 6]> needs { Watching } {
+    if collector.slots.Local.RocketLine.load() != 0 {
+        note_reason("a rocket line works within another one")
+        return .Some([LOST | 1 << REFUSALS, 0, 0, 0, 0, 0])
+    }
+    let quiet = collector.production.designs.Quiet.now()
+    let tick = engine.production.LineOutputSites.read_rocket_spending(line, quiet)
+    // With the cheat a piece costs what its design says, and that may just be written.
+    if tick is .Some(seen) && seen.instant_raw != 0 && !quiet.holds() { tick = .Some(engine.production.RocketTick { instant_raw: 0, failure: .Instant, ..seen }) }
+    rocket_tick(tick)
+}
+fn rocket_tick(tick: Option<engine.production.RocketTick>) -> Option<[u64; 6]> needs { collector.slots.Native, collector.memory.Keeping, collector.observe.events.notes.Telling } {
+    let .Some(seen) = tick else {
+        collector.slots.Local.RocketLine.store(IS_WORKING)
+        return .None
+    }
+    collector.slots.Local.RocketLine.store(IS_WORKING | HAS_ROCKET | seen.country.to_u64() << 32)
+    collector.slots.Local.RocketLineDesign.store(seen.variant)
+    let why = seen.failure.reason()
+    if why is .Some(reason) { note_reason(reason) }
+    let is_known = why.is_none()
+    .Some([SPENT | bit(!is_known, 1 << REFUSALS) | bit(is_known, IS_KNOWN) | seen.country.to_u64() << 32, seen.variant, if is_known { seen.spent_raw.to_u64() } else { 0 }, if is_known { seen.instant_raw.to_u64() } else { 0 }, 0, 0])
+}
+fn rocket_ends() needs { collector.slots.Native } { collector.slots.Local.RocketLine.store(0) }
+
+/// Something of a construction couldn't be read. That ends the sums of the branch.
+priv fn construction_lost(why: str) needs { Watching } {
+    let text = if collector.slots.Slot.ConstructionReason.swap(1) == 0 { keep_words(why) } else { 0 }
+    collector.observe.events.notes.Telling.tell([LOST | 1 << REFUSALS, text, 0, 0, 0, 0])
+}
+/// Tells an event with what it is about, in four words of a kept text.
+priv fn tell_about(first: u64, line: u64, identity: Option<engine.production.ConstructionIcSitesIdentity>, amount: u64, bank: u64, partner: u64) needs { Watching } fails { engine.memory.Refused } {
+    let (flags, text): (u64, u64) = (0, 0)
+    if identity is .Some(own) {
+        let words: [u8; 32] = [0; 32]
+        for (at, value) in [(0u64, own.country), (4, own.building_type), (8, own.target_flags), (12, own.target_location), (16, own.target_state), (20, own.target_country), (24, own.route_first ?? 0), (28, own.route_last ?? 0)] {
+            std.bytes.store_u32_le_slice(mut words, at, value)
+        }
+        text = collector.memory.keep(words) ?? { fail engine.memory.Refused { why: "no memory for what a construction is about" } }
+        flags = bit(own.route_first.is_some(), HAS_FIRST) | bit(own.route_last.is_some(), HAS_LAST)
+    }
+    collector.observe.events.notes.Telling.tell([first | flags, line, text, amount, bank, partner])
+}
+
+/// The game pays for a line: for a building what its speed says, for a railway the `segment` that it was asked for.
+priv fn pay(line: u64, segment: i64, is_railway: bool, is_carry: bool) -> engine.production.ConstructionIcSitesOperands needs { Watching } fails { engine.memory.Refused } {
+    let own = engine.production.ConstructionIcSites.operands(line, is_railway)?
+    let amount = if is_railway { segment } else { own.speed }
+    let has_cheat = if !is_railway { own.instant }
+        else if own.identity is .Some(known) { engine.production.ConstructionIcSites.railway_instant_owned(known.country)? }
+        else { engine.production.ConstructionIcSites.railway_instant(line)? }
+    if is_railway && has_cheat && amount != engine.production.ConstructionIcSites.RAILWAY_INSTANT_AMOUNT { fail engine.memory.Refused { why: "construction output railway instant amount unsupported" } }
+    // The cheat repairs nothing at once. It only leaves the bank alone.
+    let is_unwithdrawn = has_cheat && !is_railway && own.repair
+    let is_instant = has_cheat && !is_unwithdrawn
+    if (is_railway && amount < 0) || own.bank < 0 || (!is_carry && !is_instant && amount >= 0 && own.bank > amount) { fail engine.memory.Refused { why: "construction output amount or CIC bank draw unsupported" } }
+    let paid = if is_instant && !is_railway { std.num.max(amount, own.cost) } else if is_unwithdrawn { amount.wrapping_sub(own.bank) } else { amount }
+    let bank = if is_carry || is_instant || is_unwithdrawn { 0i64 } else { own.bank }
+    let flags = bit(is_railway, IS_RAILWAY) | bit(own.repair, IS_REPAIR) | bit(is_instant, IS_INSTANT) | bit(is_carry, IS_CARRY) | bit(own.partner.is_some(), HAS_PARTNER)
+    tell_about(PAID | flags, own.line, own.identity, paid.to_u64(), bank.to_u64(), own.partner ?? 0)?
+    own
+}
+
+/// Somebody has asked for the speed of a building line. Only the line's own pass pays for it, not the production screen.
+fn speed_asked(line: u64, caller: u64) needs { Watching } {
+    if exe.sites.at(engine.production.ConstructionIcSites.BUILDING_SPEND_RETURN) != .Some(caller) { return }
+    collector.slots.Local.AdvanceLine.store(0)
+    match (try pay(line, 0, false, false)) {
+        .Ok(own) => note_levels(line, own)
+        .Err(refused) => construction_lost(refused.why)
+    }
+}
+/// What stands in `AdvanceLevels` beside the two levels, and in `AdvancePartnerAmount` beside the count.
+priv const IS_READ: u64 = 1
+priv const IS_REPAIRING: u64 = 2
+priv const IS_THERE: u64 = 1
+priv const IS_COUNTED: u64 = 2
+priv fn note_levels(line: u64, own: engine.production.ConstructionIcSitesOperands) needs { Watching } {
+    let levels: u64 = 0
+    if (try engine.production.ConstructionIcSites.advance_levels(line)) is .Ok(now) {
+        if now.line == own.line { levels = IS_READ | bit(now.repair_levels > 0, IS_REPAIRING) | now.level.to_u16().to_u64() << 16 | now.healthy_level.to_u16().to_u64() << 32 }
+    }
+    let count: u64 = 0
+    if own.partner is .Some(partner) {
+        count = IS_THERE
+        if (try engine.production.ConstructionIcSites.linked_partner_amount(line, partner)) is .Ok(amount) {
+            if amount is .Some(left) { count = IS_THERE | IS_COUNTED | left.to_u32().to_u64() << 32 }
+        }
+        collector.slots.Local.AdvancePartner.store(partner)
+    }
+    collector.slots.Local.AdvanceLine.store(line)
+    collector.slots.Local.AdvanceHandle.store(own.line)
+    collector.slots.Local.AdvanceLevels.store(levels)
+    collector.slots.Local.AdvancePartnerAmount.store(count)
+}
+
+/// The levels that a pass has built and repaired. `.None`: nobody knows.
+priv fn gained(before: u64, handle: u64, after: engine.production.AdvanceLevels) -> Option<(u32, u32)> {
+    let built = after.level.to_i32() - (before >> 16).to_u16().to_i16().to_i32()
+    let repaired = after.healthy_level.to_i32() - (before >> 32).to_u16().to_i16().to_i32()
+    if before & IS_READ == 0 || after.line != handle || built < 0 { return .None }
+    if before & IS_REPAIRING == 0 { return .Some((built.to_u32(), 0)) }
+    if built == 0 && repaired >= 0 { .Some((0, repaired.to_u32())) } else { .None }
+}
+priv fn tell_levels(line: u64, levels: Option<(u32, u32)>) needs { collector.observe.events.notes.Telling } {
+    if levels == .Some((0, 0)) { return }
+    let (built, repaired) = levels ?? (0, 0)
+    collector.observe.events.notes.Telling.tell([LEVELS | bit(levels.is_none(), 1 << REFUSALS) | bit(levels.is_some(), IS_KNOWN), line, 0, built.to_u64() | repaired.to_u64() << 32, 0, 0])
+}
+/// The game has looked whether a building line is done, which it does after each pass. `answer`: it is.
+fn building_passed(line: u64, answer: u8, caller: u64) needs { Watching } {
+    if exe.sites.at(engine.production.ConstructionIcSites.COMPLETE_RETURN) != .Some(caller) { return }
+    let paid = collector.slots.Local.AdvanceLine.load()
+    collector.slots.Local.AdvanceLine.store(0)
+    if paid == line && line != 0 {
+        let levels: Option<(u32, u32)> = .None
+        if (try engine.production.ConstructionIcSites.advance_levels(line)) is .Ok(after) { levels = gained(collector.slots.Local.AdvanceLevels.load(), collector.slots.Local.AdvanceHandle.load(), after) }
+        tell_levels(collector.slots.Local.AdvanceHandle.load(), levels)
+        let count = collector.slots.Local.AdvancePartnerAmount.load()
+        if count & IS_THERE != 0 && levels != .Some((0, 0)) {
+            // The partner gets on as far as the line does, but no further than it still had to go.
+            let left = std.num.max((count >> 32).to_u32().to_i32(), 0).to_u32()
+            let shared: Option<(u32, u32)> = if count & IS_COUNTED != 0 && levels is .Some((built, _repaired)) { .Some((std.num.min(built, left), 0)) } else { .None }
+            tell_levels(collector.slots.Local.AdvancePartner.load(), shared)
+        }
+    }
+    if answer != 0 { is_done(line, false) }
+}
+fn railway_passed(line: u64, answer: u8, caller: u64) needs { Watching } {
+    if answer != 0 && exe.sites.at(engine.production.ConstructionIcSites.COMPLETE_RETURN) == .Some(caller) { is_done(line, true) }
+}
+priv fn is_done(line: u64, is_railway: bool) needs { Watching } { if (try tell_own(line, is_railway)) is .Err(refused) { construction_lost(refused.why) } }
+priv fn tell_own(line: u64, is_railway: bool) needs { Watching } fails { engine.memory.Refused } {
+    let done = engine.production.ConstructionIcSites.completion(line, is_railway)?
+    tell_done(done, is_railway, false)?
+}
+priv fn tell_linked(status: u64, line: u64) needs { Watching } fails { engine.memory.Refused } {
+    let done = engine.production.ConstructionIcSites.linked_completion(status, line)?
+    tell_done(done, false, true)?
+}
+priv fn tell_done(done: engine.production.ConstructionIcSitesCompletion, is_railway: bool, is_linked: bool) needs { Watching } fails { engine.memory.Refused } {
+    tell_about(COMPLETED | bit(is_railway, IS_RAILWAY) | bit(done.cancelled, IS_CANCELLED) | bit(is_linked, HAS_PARTNER), done.line, done.identity, done.hour.to_i64().to_u64(), 0, 0)?
+}
+/// A line that was built together with its partner leaves the queue of `status`.
+fn linked_done(status: u64, line: u64, caller: u64) needs { Watching } {
+    if exe.sites.at(engine.production.ConstructionIcSites.LINKED_COMPLETE_RETURN) != .Some(caller) { return }
+    if (try tell_linked(status, line)) is .Err(refused) { construction_lost(refused.why) }
+}
+/// The game is about to clear how often a line is to build.
+fn count_cleared(line: u64) needs { Watching } { if (try tell_cleared(line)) is .Err(refused) { construction_lost(refused.why) } }
+priv fn tell_cleared(line: u64) needs { Watching } fails { engine.memory.Refused } {
+    let (handle, count, identity) = engine.production.ConstructionIcSites.count_reset(line)?
+    tell_about(COUNT_RESET, handle, identity, count.to_i64().to_u64(), 0, 0)?
+}
+
+/// A railway begins its pass. Answers what stood there before, for the end of it.
+fn railway_begins(line: u64) -> [u64; 2] needs { collector.slots.Native } {
+    let outer: [u64; 2] = [collector.slots.Local.RailwayLine.load(), collector.slots.Local.RailwaySegments.load()]
+    collector.slots.Local.RailwayLine.store(line)
+    collector.slots.Local.RailwaySegments.store(0)
+    outer
+}
+fn railway_ends(outer: [u64; 2]) needs { collector.slots.Native } {
+    collector.slots.Local.RailwayLine.store(outer[0])
+    collector.slots.Local.RailwaySegments.store(outer[1])
+}
+/// Factory output went into a segment. Only the first of a pass is new output; what it leaves over is carried into the next ones.
+fn segment_paid(amount: i64) needs { Watching } {
+    let line = collector.slots.Local.RailwayLine.load()
+    if line == 0 { return }
+    let is_carry = collector.slots.Local.RailwaySegments.load() != 0
+    collector.slots.Local.RailwaySegments.store(1)
+    if (try pay(line, amount, true, is_carry)) is .Err(refused) { construction_lost(refused.why) }
+}

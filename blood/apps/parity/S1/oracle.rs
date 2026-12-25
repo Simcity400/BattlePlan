@@ -370,7 +370,6 @@ fn ended(value: &Eval, words: &mut String) -> char {
     }
 }
 
-/// The scope as one of an event: FROM is another country, PREV a state, and one target is saved.
 fn event(scope: Scope) -> Option<EventScopes> {
     let this = match scope {
         Scope::Country(slot) => EventObject::Country(slot),

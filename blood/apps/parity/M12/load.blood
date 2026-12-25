@@ -119,7 +119,7 @@ priv fn opened(sprites: map.gui.sprites.Sprites, basis: map.world.Basis, mut out
     for line in sprites.fonts.summary(sprites.art) { out.push("opened fonts ${word(std.bytes.of_str(line))}") }
     out.push("opened arrow ${if sprites.fonts.arrow is .Some(font) { word(sprites.art.font(font).name) } else { "-" }}")
     for line in sprites.fonts.warnings { out.push("opened warning ${word(std.bytes.of_str(line))}") }
-    mounted.notes.so_far().fallbacks.for_each { line => if line.starts_with("map icons and interface") { out.push("opened fallback ${word(std.bytes.of_str(line))}") } }
+    mounted.notes.so_far().fallbacks.for_each { line => if line.starts_with("map icons and interface") { out.push("opened fallback ${word(std.bytes.of_str(line))}") } else { out.push("fallback ${word(std.bytes.of_str(line))}") } }
 }
 
 /// A window with a flag in its text stands from picture to picture until the flag comes, and is laid out anew then. For a flag alone the art is

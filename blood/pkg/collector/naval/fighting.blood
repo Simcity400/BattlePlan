@@ -1,0 +1,109 @@
+/// What a battle at sea and its result say alike: admirals, hits, and what changes how ships fight (Rust: `commander_inputs`, `naval_hit`, `air_hit` in `naval_details.rs`, and the sources of modifiers there and in `naval_result_details.rs`).
+///
+/// There are two functions for each of them. One makes the rows. The other writes down for `collector.projection` what they are made from, and a row is made only when that differs. **Whatever a row gets, the note has to
+/// say too,** or a change in it is never told.
+namespace collector.naval
+
+/// `[first, count]`, as the readers of `pkg/engine` give the parts of a list.
+fn stretch_of<T>(all: [T], span: [u64; 2]) -> [T] from { all } { all[span[0]..span[0] + span[1]] }
+priv fn letters(text: [u8], start: u64, length: u64) -> [u8] from { text } { text[start..start + length] }
+
+fn naval_hit_rows(hits: [engine.ship.NavalCombatHitRow]) -> Vec<record.tables.domains.land.NavalCombatHit> {
+    [record.tables.domains.land.NavalCombatHit { target_slot: hit.target_slot, target_name: hit.target_name.clone(), convoy: hit.convoy, damage: hit.damage, denominator: hit.denominator, last_hit: hit.last_hit } for hit in hits]
+}
+fn note_naval_hits(hits: [engine.ship.NavalCombatHitRow], mut lists: collector.projection.Record) {
+    lists.number(hits.len())
+    for hit in hits {
+        lists.numbers([hit.target_slot.to_i64(), hit.convoy.to_i64(), hit.damage, hit.denominator, hit.last_hit.to_i64()])
+        lists.text(hit.target_name)
+    }
+}
+
+fn air_hit_rows(hits: [engine.ship.NavalCombatAirHitRow]) -> Vec<record.tables.domains.land.NavalCombatAirHit> { [record.tables.domains.land.NavalCombatAirHit { variant: hit.variant, count: hit.count, country: hit.country } for hit in hits] }
+fn note_air_hits(hits: [engine.ship.NavalCombatAirHitRow], mut lists: collector.projection.Record) {
+    lists.number(hits.len())
+    for hit in hits { lists.numbers([hit.variant.to_i64(), hit.count.to_i64(), hit.country.to_i64()]) }
+}
+
+/// What changes how a ship fights, source by source.
+fn modifier_rows(sources: [engine.ship.SourceRow], terms: [engine.ship.ModifierTerm]) -> Vec<record.tables.domains.land.NavalShipModifierSource> { [modifier_row(source, stretch_of(terms, source.terms)) for source in sources] }
+priv fn modifier_row(source: engine.ship.SourceRow, terms: [engine.ship.ModifierTerm]) -> record.tables.domains.land.NavalShipModifierSource {
+    let entries: Vec<record.tables.domains.land.NavalShipModifierTerm> = [record.tables.domains.land.NavalShipModifierTerm { key: term.key, raw: term.raw, metadata_flags: term.metadata_flags, feature_selector: term.feature_selector } for term in terms]
+    record.tables.domains.land.NavalShipModifierSource {
+        r#scope: source.scope, index: source.index, selector: source.selector, reference: source.reference, weights: source.weights, movement: source.movement, dynamic_keys: source.dynamic_keys, terms: move entries
+    }
+}
+fn note_modifiers(sources: [engine.ship.SourceRow], terms: [engine.ship.ModifierTerm], mut lists: collector.projection.Record) {
+    lists.number(sources.len())
+    for source in sources {
+        lists.numbers([source.scope.to_i64(), source.index.to_i64(), source.selector.to_i64(), source.reference.to_i64(), source.weights[0], source.weights[1], source.movement, source.dynamic_keys[0].to_i64(), source.dynamic_keys[1].to_i64()])
+        lists.number(source.terms[1])
+        for term in stretch_of(terms, source.terms) { lists.numbers([term.key.to_i64(), term.raw, term.metadata_flags.to_i64(), term.feature_selector.to_i64()]) }
+    }
+}
+
+/// An admiral. `timed` are the traits with an end of all admirals that were read along with him.
+fn commander_row(one: engine.ship.NavalCommanderInputsRow, timed: [engine.army.TimedTrait]) -> record.tables.domains.land.NavalCommanderInputs {
+    let traits: Vec<record.tables.domains.land.LandCombatCommanderTrait> = [record.tables.domains.land.LandCombatCommanderTrait {
+        token_id: kept.token_id, definition_ordinal: kept.definition_ordinal, kind: kept.kind, relevant: kept.relevant, token: letters(one.trait_text, kept.token_start, kept.token_len).to_vec()
+    } for kept in one.traits]
+    let ending: Vec<record.tables.domains.land.LandCombatCommanderTimedTrait> = [record.tables.domains.land.LandCombatCommanderTimedTrait { token_id: kept.token_id, definition_ordinal: kept.definition_ordinal, remaining_days: kept.remaining_days } for kept in stretch_of(timed, one.timed_traits)]
+    let learning: Vec<record.tables.domains.land.LandCombatCommanderLearningTrait> = [record.tables.domains.land.LandCombatCommanderLearningTrait {
+        token_id: kept.token_id, definition_ordinal: kept.definition_ordinal, required_experience: kept.required_experience, experience: kept.experience, token: letters(one.learning_text, kept.token_start, kept.token_len).to_vec()
+    } for kept in one.learning_traits]
+    let modifiers: Vec<record.tables.domains.land.LandCombatCommanderPortraitModifier> = [record.tables.domains.land.LandCombatCommanderPortraitModifier {
+        source: kept.source, id: kept.id, value: kept.value, metadata_flags: kept.metadata_flags, category_mask: kept.category_mask, feature_selector: kept.feature_selector
+    } for kept in one.modifiers]
+    let tooltips: Vec<record.tables.domains.land.LandCombatCommanderPortraitTooltip> = [record.tables.domains.land.LandCombatCommanderPortraitTooltip { source: kept.source, bucket: kept.bucket, key: kept.key, text: letters(one.tooltip_text, kept.text_start, kept.text_len).to_vec() } for kept in one.tooltips]
+    record.tables.domains.land.NavalCommanderInputs {
+        commander: one.commander, country: one.country, category: one.category, experience: one.experience, skills: one.skills
+        skill_definitions: [skill_row(one.skill_definitions[0]), skill_row(one.skill_definitions[1]), skill_row(one.skill_definitions[2]), skill_row(one.skill_definitions[3]), skill_row(one.skill_definitions[4])]
+        next_skill: skill_row(one.next_skill), name: one.name.clone(), description: one.description.clone(), presentation: collector.workers.battles.commander_presentation(one.presentation), traits: move traits, learning_traits: move learning
+        learning_threshold: one.learning_threshold, modifiers: move modifiers, modifier_feature_flags: one.modifier_feature_flags, modifier_callback_kind: one.modifier_callback_kind, tooltips: move tooltips, timed_traits: .Value(move ending)
+    }
+}
+priv fn skill_row(skill: engine.ship.SkillDefinition) -> record.tables.domains.land.CombatCommanderSkillDefinition {
+    record.tables.domains.land.CombatCommanderSkillDefinition { present: skill.present, valid: skill.valid, level: skill.level, required_experience: skill.required_experience, category: skill.category }
+}
+fn note_commander(one: engine.ship.NavalCommanderInputsRow, timed: [engine.army.TimedTrait], mut lists: collector.projection.Record) {
+    lists.numbers([one.commander.to_i64(), one.country.to_i64(), one.category.to_i64(), one.experience, one.learning_threshold, one.modifier_feature_flags.to_i64(), one.modifier_callback_kind.to_i64()])
+    for skill in one.skills { lists.number(skill.to_u64()) }
+    for skill in one.skill_definitions { note_skill(skill, mut lists) }
+    note_skill(one.next_skill, mut lists)
+    lists.text(one.name)
+    lists.text(one.description)
+    note_presentation(one.presentation, mut lists)
+    note_traits(one.traits, one.trait_text, mut lists)
+    lists.number(one.timed_traits[1])
+    for kept in stretch_of(timed, one.timed_traits) { lists.numbers([kept.token_id.to_i64(), kept.definition_ordinal.to_i64(), kept.remaining_days.to_i64()]) }
+    lists.number(one.learning_traits.len())
+    for kept in one.learning_traits {
+        lists.numbers([kept.token_id.to_i64(), kept.definition_ordinal.to_i64(), kept.required_experience.to_i64(), kept.experience])
+        lists.text(letters(one.learning_text, kept.token_start, kept.token_len))
+    }
+    lists.number(one.modifiers.len())
+    for kept in one.modifiers { lists.numbers([kept.source.to_i64(), kept.id.to_i64(), kept.value, kept.metadata_flags.to_i64(), kept.category_mask.to_i64(), kept.feature_selector.to_i64()]) }
+    lists.number(one.tooltips.len())
+    for kept in one.tooltips {
+        lists.numbers([kept.source.to_i64(), kept.bucket.to_i64(), kept.key.to_i64()])
+        lists.text(letters(one.tooltip_text, kept.text_start, kept.text_len))
+    }
+}
+priv fn note_skill(skill: engine.ship.SkillDefinition, mut lists: collector.projection.Record) { lists.numbers([skill.present.to_i64(), skill.valid.to_i64(), skill.level.to_i64(), skill.required_experience.to_i64(), skill.category.to_i64()]) }
+priv fn note_traits(traits: [engine.army.CommanderTrait], text: [u8], mut lists: collector.projection.Record) {
+    lists.number(traits.len())
+    for kept in traits {
+        lists.numbers([kept.token_id.to_i64(), kept.definition_ordinal.to_i64(), kept.kind.to_i64(), kept.relevant.to_i64()])
+        lists.text(letters(text, kept.token_start, kept.token_len))
+    }
+}
+priv fn note_presentation(shown: engine.ship.NavalCommanderInputsPresentation, mut lists: collector.projection.Record) {
+    lists.numbers([shown.character.to_i64(), shown.character_state.to_i64(), shown.character_country.to_i64(), shown.character_gender.to_i64(), shown.character_role_leader.to_i64(), shown.character_fallback_leader.to_i64(), shown.character_role_source.to_i64()])
+    for text in shown.fallback_text { lists.text(text) }
+    lists.number(shown.portraits.len())
+    for one in shown.portraits {
+        lists.numbers([one.role.to_i64(), one.size.to_i64(), one.is_set.to_i64(), one.kind.to_i64()])
+        lists.text(letters(shown.portrait_text, one.text_start, one.text_len))
+    }
+    note_traits(shown.role_traits, shown.role_trait_text, mut lists)
+}

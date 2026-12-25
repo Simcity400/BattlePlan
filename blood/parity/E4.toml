@@ -7,22 +7,27 @@ inputs = "Z6's recorded runs of the game; the Rust side says which tables and wh
 
 [[case]]
 kind = "trace"
+part = "hours"
 what = "every table of countries, factions, relations and wars at every hour of the trace"
 
 [[case]]
 kind = "trace"
+part = "questions"
 what = "single questions: what countries sent each other, naval bases, friend or enemy, rivers and supply for every pair and every area that the trace holds"
 
 [[case]]
 kind = "trace"
+part = "damaged"
 what = "every table again in the memory of the last hour with damaged words: changed, cut to a half, null, unreadable, or a list that says it has four million entries; rows or the words of the refusal, and no table may ask for far more memory than without damage"
 
 [[case]]
 kind = "trace"
+part = "small"
 what = "a small world that small.py makes out of a recorded run: thirteen countries, with troops and volunteers sent, civil wars, advisors, deliveries, naval bases and states of the reserved country, a modifier on rivers, an ended war of the player's country. Every table, and thousands of times again with one or two damaged words, so that each place where a reader can refuse is reached"
 
 [[case]]
 kind = "trace"
+part = "small questions"
 what = "the single questions of that world while words of the relations are changed, null or unreadable"
 
 [[case]]
@@ -30,9 +35,9 @@ kind = "source"
 what = "the type of every field of the folder: a line in apps/parity/E1/fields.tsv with the place in the Rust crates that shows it. compare.py names a field without one, E1's fields.py a wrong one"
 
 [[allowed]]
-where = "damaged tables `relation` and `relation_shard`: the reason of a refusal"
-ours = "serializable relation has an unclassified vtable"
-rust = "relation vtable outside the module"
-why = "Rust uses other words when the number in the place of a relation's method table is smaller than the address at which the game's program begins. `exe.sites` does not say where that is. Both refuse the table, and only broken memory has such a number. compare.py counts these lines as allowed and nothing else."
+case = "small"
+line = "`serializable relation has an unclassified vtable` where Rust says `relation vtable outside the module`: 46, 62, 71 and 46 in the four runs"
+lines = 225
+reason = "In the damaged tables `relation` and `relation_shard`. Rust uses other words when the number in the place of a relation's method table is smaller than the address at which the game's program begins. `exe.sites` does not say where that is. Both refuse the table, and only broken memory has such a number. compare.py counts these lines as allowed and nothing else."
 approved = true
-agreed = "the lead, 2026-12-24, 15:09"
+agreed = "the lead, 2026-12-24, 15:09: yes to the one allowed difference"

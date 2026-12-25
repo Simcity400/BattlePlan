@@ -184,5 +184,14 @@ pub fn Vision.check(vision: Vision, hour: map.hour.Hour, viewer: Viewer, rules: 
     }
     if (own.air_defines is .None) != (long.air_defines is .None) || (own.naval_defines is .None) != (long.naval_defines is .None) { return .Some("the rules about bases") }
     if own.air_defines is .Some(one) && long.air_defines is .Some(other) && !one.same(other) { return .Some("the rules about air bases") }
+    // What is kept by row and by slot from hour to hour, against the same made anew.
+    let anew = Vision.nothing()
+    anew.seen = move long
+    anew.settle(hour)?
+    if vision.sides != anew.sides { return .Some("who shares and whom we fight, by slot") }
+    if vision.land_settled != anew.land_settled || vision.navy_settled != anew.navy_settled { return .Some("whether the rows alone tell what is seen") }
+    if vision.land_levels != anew.land_levels { return .Some("how divisions are known, by row") }
+    if vision.navy_levels != anew.navy_levels { return .Some("how task forces are known, by row") }
+    if vision.landing_at != anew.landing_at { return .Some("where divisions land, by row") }
     .None
 }

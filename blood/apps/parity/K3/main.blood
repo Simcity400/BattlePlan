@@ -1,0 +1,45 @@
+/// usage: parity_k3 day GAME TRACE FEED_HOOKS WINDOW_HOOKS OUT
+///        parity_k3 recorded RECORDING FIRST_HOUR LAST_HOUR OUT
+///        parity_k3 trade GAME TRACE MARKET_HOOKS OUT
+///        parity_k3 recorded-trade RECORDING FIRST_HOUR LAST_HOUR OUT
+///        parity_k3 made SCRIPT OUT
+///        parity_k3 cost SCRIPT OUT
+///        parity_k3 plots | plots-cost SCRIPT FEED_HOOKS OUT
+/// `day` plays the calls of a trace to our hooks and writes the row of each hour, `recorded` writes the rows that a recording holds; `trade` and
+/// `recorded-trade` do the same for the market. `made` plays made-up games of trade
+/// (`cost` too, without looking at the rows),
+/// `plots` such of events and decisions.
+namespace parity_k3
+
+struct Failure { text: str }
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks, sys.files.Native, codec.zstd.Library, collector.slots.Native, collector.memory.Keeping, collector.timing.Marking, sys.blocks.Native, sys.process.Native, engine.memory.Native } {
+        let args = std.os.args()
+        try {
+            if args.len() == 6 && args[0] == "day" { day(args[1], args[2], [args[3].clone(), args[4].clone()], args[5])? }
+            else if args.len() == 5 && args[0] == "recorded" { recorded(args[1], hour(args[2])?, hour(args[3])?, args[4])? }
+            else if args.len() == 5 && args[0] == "trade" { trade_day(args[1], args[2], args[3], args[4])? }
+            else if args.len() == 5 && args[0] == "recorded-trade" { recorded_trade(args[1], hour(args[2])?, hour(args[3])?, args[4])? }
+            else if args.len() == 3 && args[0] == "made" { made(args[1], args[2], false)? }
+            else if args.len() == 3 && args[0] == "cost" { made(args[1], args[2], true)? }
+            else if args.len() == 4 && args[0] == "plots" { plots(args[1], args[2], args[3], false)? }
+            else if args.len() == 4 && args[0] == "plots-cost" { plots(args[1], args[2], args[3], true)? }
+            else { fail Failure { text: "usage: parity_k3 day GAME TRACE FEED_HOOKS WINDOW_HOOKS OUT | recorded RECORDING FIRST_HOUR LAST_HOUR OUT | trade GAME TRACE MARKET_HOOKS OUT | recorded-trade RECORDING FIRST_HOUR LAST_HOUR OUT | made SCRIPT OUT | cost SCRIPT OUT | plots SCRIPT FEED_HOOKS OUT" } }
+            0
+        } catch {
+            Failure { text } => {
+                std.sys.Stdio.eprintln(text)
+                1
+            }
+        }
+    }
+}
+
+fn read_file(path: str) -> Vec<u8> needs { std.sys.Fs } fails { Failure } {
+    std.sys.Fs.read(path) catch { std.sys.IoError { .. } => fail Failure { text: "cannot read $path" } }
+}
+fn write_file(path: str, text: str) needs { std.sys.Fs } fails { Failure } {
+    std.sys.Fs.write(path, std.bytes.of_str(text)) catch { std.sys.IoError { .. } => fail Failure { text: "cannot write $path" } }
+}
+priv fn hour(text: str) -> i32 fails { Failure } { std.num.parse_i32(text) ?? { fail Failure { text: "not an hour: $text" } } }

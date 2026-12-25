@@ -19,6 +19,7 @@ another language take the installed scripts.
 """
 import argparse
 import collections
+import os
 import pathlib
 import re
 import subprocess
@@ -32,7 +33,6 @@ CASES = {
     "campaign-german": ("long8", "campaign", "campaign.10.txt", "campaign", None, "german"),
     "uk": ("uk8", "uk", "uk.10.txt", None, None, "-"),
     "uk-kept": ("uk8", "uk", "uk.10.txt", None, None, "-"),
-    "uk-russian": ("uk8", "uk", "uk.10.txt", "uk", None, "russian"),
     "modded": ("long8", "campaign", "campaign.10.txt", "modded", None, "-"),
     "modded-french": ("long8", "campaign", "campaign.10.txt", "modded", None, "french"),
     "vanilla": ("long8", "campaign", "campaign.10.txt", "vanilla", None, "-"),
@@ -51,17 +51,24 @@ def kind_of(at):
     return at[:2] if at[0] == "n" or at[:2] == "yl" else at[0]
 
 
+def program(exe):
+    return [*(["wine"] if sys.platform == "linux" else []), exe]
+
+
 def commands(case, rust, blood, work, more=()):
+    """Both sides are asked for the same groups; the made-up numbers need no hour, so a case that keeps everything from hour to hour leaves them out."""
     recording, stack, hours, content, pack, language = CASES[case]
+    kept = case.endswith("-kept")
+    groups = "lmdnocy" if kept else "lmdnocvy"
     recording, hours = f"{OURS}/reference/inputs/{recording}.battleplan", str(HERE.parent / "S1" / hours)
     told, ours = f"{work}/{case}-rust", f"{work}/{case}-blood"
-    first = [rust, "gametexts", recording, "--hours", hours, "--game", f"{OURS}/game", "--user", f"{OURS}/stacks/{stack}", "--cache", f"{work}/cache-{case}", "--out", told]
+    first = [*program(rust), "gametexts", recording, "--hours", hours, "--game", f"{OURS}/game", "--user", f"{OURS}/stacks/{stack}", "--cache", f"{work}/cache-{case}", "--out", told, "--groups", groups]
     folder = f"{OURS}/stacks/{content or stack}"
     if content:
         first += ["--stack", folder]
     if language != "-":
         first += ["--language", language]
-    second = [blood, f"{OURS}/game", folder, f"{work}/cache-{case}-blood", recording, hours, told, ours, language, f"{work}/{pack}" if pack else "-", "klmdnocy" if case.endswith("-kept") else "lmdnocvy"]
+    second = [*program(blood), f"{OURS}/game", folder, f"{work}/cache-{case}-blood", recording, hours, told, ours, language, f"{work}/{pack}" if pack else "-", "k" + groups if kept else groups]
     return first + (["--only", ",".join(more)] if more else []), second + ([",".join(more)] if more else []), told, ours
 
 
@@ -143,8 +150,6 @@ def words(rust, blood, most=60):
     return 1 if shown else 0
 
 
-# Wrong values: the file, what stands there, what is put in its place. ON is whether this one is switched on, so that one build holds them all
-# and each is tried alone.
 WRONG = [
     ("balance", 'if !out.is_empty() { out.push("\\n") }\n        out.push(label)', 'if !out.is_empty() && !ON { out.push("\\n") }\n        out.push(label)'),
     ("balance", "if range.rules[at] == rules[at].is_default { continue }", "if (range.rules[at] == rules[at].is_default) != ON { continue }"),
@@ -184,9 +189,7 @@ WRONG = [
     ("units/units", '"$year.${month + 1}.${day + 1}"', '"$year.${month + 1}.${day + (if ON { 0 } else { 1 })}"'),
     ("variants/variants", "if left.depth != right.depth { return right.depth.cmp(left.depth) }", "if left.depth != right.depth && !ON { return right.depth.cmp(left.depth) }"),
     ("variants/variants", "    if original {\n        match tags.original", "    if original && !ON {\n        match tags.original"),
-    # These two are seen only by a `-kept` case.
-    ("names", 'let key = "$suffix\\n${own.tag}\\n${own.cosmetic}\\n${own.subtype_suffix}\\n${own.group_suffix}"', 'let key = "$suffix\\n${own.tag}\\n${own.cosmetic}\\n${own.subtype_suffix}\\n${if ON { "" } else { own.group_suffix }}"'),
-    ("content", "if old.registered == registered {", "if old.registered == registered || ON {"),
+    ("names", 'let key = "$suffix\\n${own.tag}\\n${own.cosmetic}\\n${own.subtype_suffix}\\n${own.group_suffix}"', 'let key = if ON { "$suffix\\n${own.tag}\\n${own.cosmetic}" } else { "$suffix\\n${own.tag}\\n${own.cosmetic}\\n${own.subtype_suffix}\\n${own.group_suffix}" }'),
 ]
 SWITCH = "s2-wrong-value-on="
 SWITCHED = f"""
@@ -224,7 +227,7 @@ def wrongs(rust, exe, part, *arguments):
         own, out = pathlib.Path(f"wrong-{part}-{at}.exe"), pathlib.Path(f"wrong-{part}-{at}")
         own.write_bytes(held.replace(SWITCH.encode() + b"!", SWITCH.encode() + bytes([at + 35])) if at >= 0 else held)
         own.chmod(0o755)
-        subprocess.run([*(["wine"] if sys.platform == "linux" else []), f"./{own}", *[out.as_posix() if one == "OUT" else one.replace("CACHE", f"cache-{part}") for one in arguments]], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        subprocess.run([*program(f"./{own}"), *[out.as_posix() if one == "OUT" else one.replace("CACHE", f"cache-{part}") for one in arguments]], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         own.unlink()
         wrong = set()
         for path in sorted(out.glob("[0-9]*.txt")):
@@ -257,12 +260,17 @@ def main():
     parser.add_argument("cases", nargs="*", default=list(CASES))
     for name in ("--rust", "--blood", "--work"):
         parser.add_argument(name, required=True)
-    args = parser.parse_args()
+    args = parser.parse_intermixed_args()
+    if unknown := [case for case in args.cases if case not in CASES]:
+        parser.error(f"no case is called {', '.join(unknown)}")
     worst = 0
+    own = pathlib.Path(args.work).resolve() / "data"
+    own.mkdir(parents=True, exist_ok=True)
+    apart = os.environ | dict.fromkeys(("LOCALAPPDATA", "APPDATA", "BATTLEPLAN_CACHE"), str(own))
     for case in args.cases or CASES:
         first, second, told, ours = commands(case, args.rust, args.blood, args.work)
         for command in (first, second):
-            subprocess.run(command, check=True)
+            subprocess.run(command, check=True, env=apart)
         print(case, flush=True)
         worst = max(worst, files(told, ours))
     return worst

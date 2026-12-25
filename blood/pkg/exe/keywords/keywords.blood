@@ -40,7 +40,11 @@ pub fn KeywordTables.decode(program: exe.program.Program, identity: exe.build.Id
 
 /// The tables from words that are known already, checked against the build they come from.
 pub fn KeywordTables.recorded(move names: Vec<(u32, str)>, move modifier_names: Vec<str>, identity: Option<exe.build.Identity>) -> KeywordTables {
-    let checks = check_names(names, modifier_names, identity)
+    checked(move names, move modifier_names, keyword_digest(identity))
+}
+/// The same with the digest that the words must have, if that is known.
+priv fn checked(move names: Vec<(u32, str)>, move modifier_names: Vec<str>, digest: Option<str>) -> KeywordTables {
+    let checks = check_names(names, modifier_names, digest)
     let folded: Map<str, u32> = Map.new()
     for (id, name) in names { folded.insert(std.text.ascii_lower_str(name), id) }
     KeywordTables { names, modifier_names, folded, checks }
@@ -121,13 +125,12 @@ priv fn unpinned(what: str, reason: str) -> exe.Invalid {
 }
 priv fn not_the_gap(count: u64) -> str { "$count fixed modifiers differ from the fixed modifier gap" }
 
-priv fn check_names(names: [(u32, str)], modifiers: [str], identity: Option<exe.build.Identity>) -> NameChecks {
+priv fn check_names(names: [(u32, str)], modifiers: [str], digest: Option<str>) -> NameChecks {
     let keyword_rows = std.bytes.Bytes.new()
     for (id, name) in names { push_row(mut keyword_rows, id.to_u64(), name) }
     let modifier_rows = std.bytes.Bytes.new()
     for place in 0..modifiers.len() { push_row(mut modifier_rows, place, modifiers[place]) }
 
-    let digest = keyword_digest(identity)
     let is_1_20 = digest == .Some(KEYWORDS_DIGEST_1_20_1) || digest == .Some(KEYWORDS_DIGEST_1_20_2)
     let registry = try exe.build.verify_digest(if is_1_20 { "registry keywords" } else { "keywords" }, keyword_rows, digest ?? KEYWORDS_DIGEST)
     let fixed_modifiers = (try exe.build.verify_digest("modifiers", modifier_rows, MODIFIERS_DIGEST)).err().map { move refusal => refusal.why.clone() }
@@ -153,7 +156,7 @@ priv fn push_row(mut rows: std.bytes.Bytes, number: u64, name: str) {
 /// The digest that the words of a known build must have.
 priv fn keyword_digest(maybe: Option<exe.build.Identity>) -> Option<str> {
     let identity = maybe?
-    if identity.is_postern_1_20_2() { .Some(KEYWORDS_DIGEST_1_20_2) }
+    if identity.is_postern_1_20_2() || identity.is_native_1_20_2() { .Some(KEYWORDS_DIGEST_1_20_2) }
     else if exe.build.BUILD_1_20_1.matches(identity) { .Some(KEYWORDS_DIGEST_1_20_1) }
     else if exe.build.PINNED_BUILD.matches(identity) || exe.build.BUILD_1_19_4_2.matches(identity) { .Some(KEYWORDS_DIGEST) }
     else { .None }

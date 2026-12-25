@@ -1,0 +1,24 @@
+[package]
+name = "parity-g1"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "parity-g1"
+path = "src/main.rs"
+
+[dependencies]
+app-base = { workspace = true }
+app-details = { workspace = true }
+app-state = { workspace = true }
+catalogue = { workspace = true }
+catalogue-native = { workspace = true }
+game-model = { workspace = true }
+playback-clock = { workspace = true }
+scene-style = { workspace = true }
+serde = { workspace = true, features = ["derive"] }
+sha2 = { workspace = true }
+serde_json = { workspace = true, features = ["arbitrary_precision", "float_roundtrip"] }

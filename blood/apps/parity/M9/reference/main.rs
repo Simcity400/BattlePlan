@@ -15,7 +15,6 @@ pub struct Read {
     pub decode: content_reader_image::native::Decode,
     pub size: MapSize,
     pub defines: MapDefines,
-    /// Only what draws needs it.
     pub ground: Option<Ground>,
 }
 pub struct Ground {
@@ -55,14 +54,12 @@ fn read(game: &str, user: &str, cache: &str, draws: bool) -> io::Result<Read> {
     Ok(Read { ground, size, defines, decode, layers })
 }
 
-/// Every entity and mesh that the files declare, in one of `parts` shares.
 fn share(read: &Read, part: usize, parts: usize) -> io::Result<Vec<String>> {
     let roster = read.layers.presentation().descriptor_roster()?;
     let names: BTreeSet<String> = roster.entity_names().map(str::to_owned).chain(roster.mesh_definitions().keys().cloned()).collect();
     Ok(names.into_iter().enumerate().filter(|(at, _)| at % parts == part).map(|(_, name)| name).collect())
 }
 
-/// `models` and `poses`: what the files say of every model, and how each stands at six moments in some dozen ways of playing.
 fn models(read: &Read, part: usize, parts: usize, what: &str, only: Option<&str>) -> io::Result<Vec<String>> {
     let names = match only { Some(name) => vec![name.to_owned()], None => share(read, part, parts)? };
     let roster = read.layers.presentation().descriptor_roster()?;
