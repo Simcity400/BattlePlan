@@ -22,8 +22,9 @@ pub struct Aircraft {
     areas: map.reads.air.AreaContent
     /// By region its provinces, each once in the order of the files.
     listed: std.BTreeMap<u32, Vec<u32>>
-    /// By province the region that it lies in, 0 for none.
+    /// By province the region that it lies in, 0 for none, and whether it is sea.
     area_of: Vec<u32>
+    seas: Vec<bool>
     /// Where bases stand in their states, or why nobody knows.
     sites: Result<map.base.SiteSlots, str>
     /// How long a missile waits at most before it leaves.
@@ -52,10 +53,10 @@ pub fn Aircraft.load(given: map.world.LoadGiven, mut uploads: map.base.Uploads, 
     let rules: view content.defines_values.Defines = basis.rules
     let made = layers.artwork("aircraft") { stack => try read_aircraft(basis, stack) }
     let most_mines: i64 = if made is .Ok(own) && own.sorties is .Ok(sorties) { sorties.mine_maximum_raw } else { 0 }
-    let ranges = range_defines(rules)
+    let ranges = range_defines(rules)?
     let out = Aircraft {
         lines: AirLineDefines.read(rules), ranges, off: .None, scenes: [], scene_of: Vec.filled(SCENE_KINDS.to_u64() * 4, NO_SCENE), rules: .Err(""), sorties: .Err(""), ground: .Err(""), areas: map.reads.air.AreaContent.of(basis.regions, basis.provinces, most_mines)
-        listed: std.BTreeMap.new(), area_of: [], sites: .Err(""), most_delay: .Err(""), planes: [], one_word: []
+        listed: std.BTreeMap.new(), area_of: [], seas: [], sites: .Err(""), most_delay: .Err(""), planes: [], one_word: []
     }
     let AircraftParts { scenes, rules: flights, sorties, ground, sites, most_delay, planes, one_word } = match move made {
         .Ok(own) => own
@@ -64,6 +65,10 @@ pub fn Aircraft.load(given: map.world.LoadGiven, mut uploads: map.base.Uploads, 
             return out
         }
     }
+    basis.provinces.definitions.for_each { id, own => if id < 65_536 {
+        while out.seas.len() <= id.to_u64() { out.seas.push(false) }
+        out.seas[id.to_u64()] = own.kind == .Sea
+    } }
     for read in scenes {
         for note in read.notes { notes.push(note.clone()) }
         for scene in read.scene {
@@ -98,12 +103,12 @@ pub fn Aircraft.load(given: map.world.LoadGiven, mut uploads: map.base.Uploads, 
     out
 }
 
-/// How far planes reach: the game's scale of the map, and what an ace adds.
-priv fn range_defines(rules: content.defines_values.Defines) -> map.reads.air.RangeDefines {
-    let own = { name: str => 0 }
-    map.reads.air.RangeDefines {
-        map_scale: (try rules.fixed5("NGame", "MAP_SCALE_PIXEL_TO_KM")).ok() ?? 0, ace_wing_size: (try rules.fixed5("NAir", "ACE_WING_SIZE")).ok() ?? 0, ace_wing_size_max_bonus: (try rules.fixed5("NAir", "ACE_WING_SIZE_MAX_BONUS")).ok() ?? 0
-    }
+/// How far planes reach: the game's scale of the map, and what an ace adds. A setting that does not read refuses the part with its reason, as
+/// `RaidDefines::read` does: a ring of a guessed size would be believed.
+priv fn range_defines(rules: content.defines_values.Defines) -> map.reads.air.RangeDefines fails { content.Failure } {
+    let map_scale = rules.fixed5("NGame", "MAP_SCALE_PIXEL_TO_KM")?
+    let ace_wing_size = rules.fixed5("NAir", "ACE_WING_SIZE")?
+    map.reads.air.RangeDefines { map_scale, ace_wing_size, ace_wing_size_max_bonus: rules.fixed5("NAir", "ACE_WING_SIZE_MAX_BONUS")? }
 }
 
 priv fn read_aircraft(basis: map.world.Basis, stack: content.layers.Layers) -> AircraftParts needs { map.world.Loading } fails { content.Failure } {

@@ -1,0 +1,119 @@
+/// What the last days of the war in the air say of our side: who lost more over a region, and where fighters on patrol met ships (Rust:
+/// `scenario_history`, `NavalPatrolSources`). Only the rows of the country that looks are read; the Rust app reads those of all.
+namespace map.aircraft
+
+priv const SUNK: map.hour.NumberColumn = map.hour.number(.AirNavalPatrolHistories, "enemy_ships_sunk_raw")
+priv const LOST: map.hour.NumberColumn = map.hour.number(.AirNavalPatrolHistories, "our_fighters_lost_raw")
+priv const CHANNELS: map.hour.ByteColumn = map.hour.bytes(.AirNavalPatrolHistories, "scenario_channels")
+priv const WINDOW: map.hour.ByteColumn = map.hour.bytes(.AirNavalPatrolHistories, "window")
+priv const COMBAT_PROVINCE: map.hour.NumberColumn = map.hour.number(.AirNavalPatrolCombats, "province")
+priv const COMBAT_AREA: map.hour.NumberColumn = map.hour.number(.AirNavalPatrolCombats, "region")
+
+/// The sums, kept for as long as the days are the same. They are worked out when a region first asks: most hours nobody does.
+struct AirPast {
+    since: map.units.Since
+    ours: u32
+    is_read: bool
+    /// Why nobody knows the sums at this hour, or nothing.
+    missing: str
+    scenarios: Result<Vec<record.derive.combat.ScenarioTotal>, str>
+    totals: Vec<record.derive.combat.PatrolTotal>
+}
+fn AirPast.new() -> AirPast { AirPast { since: map.units.Since.never(), ours: 0, is_read: false, missing: "", scenarios: .Ok([]), totals: [] } }
+
+fn AirPast.begin(mut past: AirPast, hour: map.hour.Hour, ours: u32) {
+    let since = map.units.since_of(hour, [(.AirNavalPatrolHistories, [SUNK.column, LOST.column, CHANNELS.column, WINDOW.column])])
+    if since.is_known && past.since == since && past.ours == ours { return }
+    past.since = since
+    past.ours = ours
+    past.is_read = false
+}
+
+/// A value of some shape in a cell.
+priv fn nested_at<T: record.rows.Value>(cells: map.hour.Bytes, row: u64, mut room: Vec<u8>) -> T from {} fails { record.Invalid } {
+    match cells.state(row) {
+        .Value => record.rows.nested_of<T>(cells.value(row, mut room) ?? [])?
+        .Missing => fail record.Invalid { why: "a missing cell in a bytes column" }
+        .Unrecorded | .Absent => record.rows.Value.lacking<T>()?
+    }
+}
+
+fn AirPast.read(mut past: AirPast, hour: map.hour.Hour, mut room: Vec<u8>) fails { map.hour.Withheld } {
+    if past.is_read { return }
+    past.missing = ""
+    past.totals.clear()
+    past.scenarios = .Ok([])
+    let .Some(table) = whole_or_none(hour, .AirNavalPatrolHistories)? else {
+        past.missing = "first-window aircraft history census incomplete"
+        past.is_read = true
+        return
+    }
+    let days: Vec<record.tables.domains.air.AirNavalPatrolHistoryRow> = []
+    let (sunk, lost, channels, windows) = (table.numbers(SUNK)?, table.numbers(LOST)?, table.bytes(CHANNELS)?, table.bytes(WINDOW)?)
+    if table.rows() is .Some(rows) {
+        let place = map.reads.first_place(rows, record.file.Key { high: past.ours.to_u64() << 8, low: 0 })
+        while place < rows.len() {
+            let row = rows.by_key(place)
+            let key = rows.key(row)
+            if (key.high >> 8).to_u32() != past.ours { break }
+            place += 1
+            if !table.holds(row) { continue }
+            let scenario_channels: record.rows.Recorded<Option<[i64; 7]>> = nested_at(channels, row, mut room) catch { record.Invalid { why } => fail map.hour.Withheld { why } }
+            let window: Option<record.tables.domains.air.AirHistoryWindow> = nested_at(windows, row, mut room) catch { record.Invalid { why } => fail map.hour.Withheld { why } }
+            days.push(record.tables.domains.air.AirNavalPatrolHistoryRow {
+                country: past.ours, area: ((key.high & 0xff) << 24 | key.low >> 40).to_u32(), level: (key.low >> 32 & 0xff).to_u8(), index: key.low.to_u32()
+                enemy_ships_sunk_raw: sunk.value(row) ?? 0, our_fighters_lost_raw: lost.value(row) ?? 0, scenario_channels, menu: .NotRecorded, window
+            })
+        }
+    }
+    let told = record.derive.combat.scenario_history(days, past.ours) catch { record.Invalid { why } => fail map.hour.Withheld { why } }
+    past.scenarios = match move told { .Ok(own) => .Ok(own), .Err(refused) => .Err(refused.why.clone()) }
+    past.totals = record.derive.combat.patrol_totals(days) catch { record.Invalid { why } => fail map.hour.Withheld { why } }
+    past.is_read = true
+}
+
+/// The losses over a region, or why nobody knows them. `read` comes first.
+fn AirPast.losses(past: AirPast, area: u32) -> Result<[i64; 8], str> {
+    if !past.missing.is_empty() { return .Err(past.missing.clone()) }
+    match past.scenarios {
+        .Err(why) => .Err(why.clone())
+        .Ok(areas) => {
+            let at = areas.view_of().partition_point({ own => own.area < area })
+            if at == areas.len() || areas[at].area != area { return .Ok([0, 0, 0, 0, 0, 0, 0, 0]) }
+            match areas[at].sums { .Ok(sums) => .Ok(sums), .Err(refused) => .Err(refused.why.clone()) }
+        }
+    }
+}
+
+/// Where fighters on patrol over the sea fly, and how that ends: 0 or `SUCCESS`. `seas` says by province whether it is sea, `word` is the word of chance that begins the search.
+fn AirPast.patrol(past: AirPast, combats: map.hour.TableAt, seas: [bool], country: u32, area: u32, word: u32, reached: [u32]) -> Result<(u32, u8), str> fails { map.hour.Withheld } {
+    let start = word.to_u64() % reached.len()
+    let fallback: (u32, u8) = (reached[start], PLAIN)
+    let fight: Option<u32> = .None
+    if combats.rows() is .Some(rows) {
+        let (provinces, regions) = (combats.numbers(COMBAT_PROVINCE)?, combats.numbers(COMBAT_AREA)?)
+        let place = map.reads.first_place(rows, record.derive.pair_key(country, 0))
+        let next: u32 = 0
+        while place < rows.len() {
+            let row = rows.by_key(place)
+            let key = rows.key(row)
+            if key.high != 0 || (key.low >> 32).to_u32() != country { break }
+            place += 1
+            if !combats.holds(row) { continue }
+            if key.low.to_u32() != next { fail withheld("naval-patrol task-force ordinals are not contiguous") }
+            next += 1
+            if fight is .None && (regions.value(row) ?? 0).to_u32() == area { fight = .Some((provinces.value(row) ?? 0).to_u32()) }
+        }
+    }
+    let .Some(met) = fight else { return .Ok(fallback) }
+    let at = past.totals.find_index({ own => own.country == past.ours && own.area == area })
+    let .Some(sums) = at else { return .Ok(fallback) }
+    let (sunk, lost) = ((past.totals[sums].sunk / 100_000).to_i32(), (past.totals[sums].lost / 100_000).to_i32())
+    if sunk > 0 { return .Ok(if lost > 0 { (met, SUCCESS) } else { fallback }) }
+    if sunk != 0 || lost < 1 { return .Ok(fallback) }
+    for step in 0..reached.len() {
+        let province = reached[(start + step) % reached.len()]
+        if province != met && province.to_u64() < seas.len() && seas[province.to_u64()] { return .Ok((province, SUCCESS)) }
+    }
+    .Ok((reached[start], SUCCESS))
+}

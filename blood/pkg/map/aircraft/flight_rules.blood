@@ -79,6 +79,8 @@ fn FlightDefines.read(defines: content.defines_values.Defines) -> FlightDefines 
     }
     if dogfight.single <= 0 || dogfight.sizing.triple <= 0 { fail content.Failure.invalid("NAirGfx fighter pairing steps must be positive") }
     if !(clock_speed.is_finite() && clock_speed > 0.0f32) { fail content.Failure.invalid("NDefines.NAirGfx.AIRPLANES_ANIMATION_GLOBAL_SPEED_PER_GAMESPEED[0] non-positive playback is unsupported") }
+    // It decides how many points a way has. One that asks for a million on a way across the map comes from a damaged file.
+    if ways.density > 0.0f32 && ways.density < 0.006f32 { fail content.Failure.invalid("NDefines.NAirGfx.AIRPLANES_CURVE_POINT_DENSITY is too small to lay a way") }
     if ways.density.is_nan() || ways.density <= 0.0f32 { fail content.Failure.invalid("NDefines.NAirGfx.AIRPLANES_CURVE_POINT_DENSITY must be positive") }
     FlightDefines { fighter, scout, bomber, bomber_single, dogfight, fire_threshold, carpet_threshold, transport, training, missile: missile_family(defines), clock_speed, ways }
 }

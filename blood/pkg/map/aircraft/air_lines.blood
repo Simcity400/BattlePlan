@@ -40,25 +40,25 @@ pub struct AirPlaces {
 @derive(Copy)
 priv struct BaseRow { state: Option<u32>, host: u64, kind: i32 }
 
-priv const WING_OWNER: map.hour.NumberColumn = map.hour.number(.AirWings, "owner")
-priv const WING_BASE: map.hour.NumberColumn = map.hour.number(.AirWings, "air_base")
-priv const WING_TARGET: map.hour.NumberColumn = map.hour.number(.AirWings, "base_override")
-priv const WING_REGION: map.hour.NumberColumn = map.hour.number(.AirWings, "mission_region")
-priv const WING_ACTIVE: map.hour.NumberColumn = map.hour.number(.AirWings, "mission_active")
-priv const WING_VETO: map.hour.NumberColumn = map.hour.number(.AirWings, "eligibility_veto")
-priv const WING_COUNTER: map.hour.NumberColumn = map.hour.number(.AirWings, "eligibility_counter")
-priv const WING_LIMIT: map.hour.NumberColumn = map.hour.number(.AirWings, "eligibility_limit")
+const WING_OWNER: map.hour.NumberColumn = map.hour.number(.AirWings, "owner")
+const WING_BASE: map.hour.NumberColumn = map.hour.number(.AirWings, "air_base")
+const WING_TARGET: map.hour.NumberColumn = map.hour.number(.AirWings, "base_override")
+const WING_REGION: map.hour.NumberColumn = map.hour.number(.AirWings, "mission_region")
+const WING_ACTIVE: map.hour.NumberColumn = map.hour.number(.AirWings, "mission_active")
+const WING_VETO: map.hour.NumberColumn = map.hour.number(.AirWings, "eligibility_veto")
+const WING_COUNTER: map.hour.NumberColumn = map.hour.number(.AirWings, "eligibility_counter")
+const WING_LIMIT: map.hour.NumberColumn = map.hour.number(.AirWings, "eligibility_limit")
 priv const WING_FLAGS: map.hour.NumberColumn = map.hour.number(.AirWings, "map_flags")
 priv const WING_RAID: map.hour.ByteColumn = map.hour.bytes(.AirWings, "raid_reference")
 priv const MISSION_ORDER: map.hour.NumberColumn = map.hour.number(.AirRegionalMissions, "active_order")
-priv const WITNESS_KIND: map.hour.NumberColumn = map.hour.number(.AirReferenceWitnesses, "base_kind")
-priv const WITNESS_STATE: map.hour.NumberColumn = map.hour.number(.AirReferenceWitnesses, "state")
-priv const WITNESS_HOST: map.hour.NumberColumn = map.hour.number(.AirReferenceWitnesses, "host")
-priv const BASE_STATE: map.hour.NumberColumn = map.hour.number(.AirBases, "state")
-priv const BASE_HOST: map.hour.NumberColumn = map.hour.number(.AirBases, "host")
-priv const BASE_KIND: map.hour.NumberColumn = map.hour.number(.AirBases, "kind")
-priv const SHIP_FORCE: map.hour.NumberColumn = map.hour.number(.Ships, "task_force")
-priv const FORCE_PROVINCE: map.hour.NumberColumn = map.hour.number(.TaskForces, "province")
+const WITNESS_KIND: map.hour.NumberColumn = map.hour.number(.AirReferenceWitnesses, "base_kind")
+const WITNESS_STATE: map.hour.NumberColumn = map.hour.number(.AirReferenceWitnesses, "state")
+const WITNESS_HOST: map.hour.NumberColumn = map.hour.number(.AirReferenceWitnesses, "host")
+const BASE_STATE: map.hour.NumberColumn = map.hour.number(.AirBases, "state")
+const BASE_HOST: map.hour.NumberColumn = map.hour.number(.AirBases, "host")
+const BASE_KIND: map.hour.NumberColumn = map.hour.number(.AirBases, "kind")
+const SHIP_FORCE: map.hour.NumberColumn = map.hour.number(.Ships, "task_force")
+const FORCE_PROVINCE: map.hour.NumberColumn = map.hour.number(.TaskForces, "province")
 priv const TRANSFER_BASE: map.hour.NumberColumn = map.hour.number(.AirTransferInputs, "base")
 priv const TRANSFER_ORDINAL: map.hour.NumberColumn = map.hour.number(.AirTransferInputs, "ordinal")
 priv const TRANSFER_PROGRESS: map.hour.NumberColumn = map.hour.number(.AirTransferInputs, "progress_raw")
@@ -66,13 +66,13 @@ priv const TRANSFER_DISTANCE: map.hour.NumberColumn = map.hour.number(.AirTransf
 priv const SITE_LIST: map.hour.NumberColumn = map.hour.number(.RaidAirSites, "list")
 priv const SITE_BASE: map.hour.NumberColumn = map.hour.number(.RaidAirSites, "base")
 
-priv fn by_id(id: u64) -> record.file.Key { record.file.Key { high: 0, low: id } }
+fn by_id(id: u64) -> record.file.Key { record.file.Key { high: 0, low: id } }
 
 /// The bases that something in the hour points at (Rust: `AirRegistrySources`): a look by number instead of a map of all of them. None when
 /// the hour has no whole table of them.
 @derive(Copy)
-priv struct BaseBook { witnesses: view map.hour.TableAt, hour: map.hour.Hour }
-priv fn BaseBook.has(book: BaseBook, base: u64) -> bool { book.witnesses.find(by_id(base)) is .Some(_) }
+struct BaseBook { witnesses: view map.hour.TableAt, hour: map.hour.Hour }
+fn BaseBook.has(book: BaseBook, base: u64) -> bool { book.witnesses.find(by_id(base)) is .Some(_) }
 priv fn BaseBook.row(book: BaseBook, base: u64) -> Option<BaseRow> fails { map.hour.Withheld } {
     let .Some(row) = book.witnesses.find(by_id(base)) else { return .None }
     if book.witnesses.numbers(WITNESS_KIND)?.value(row) is .Some(kind) {
@@ -86,7 +86,7 @@ priv fn BaseBook.row(book: BaseBook, base: u64) -> Option<BaseRow> fails { map.h
     .Some(BaseRow { state: if state is .Some(own) { .Some(own.to_u32()) } else { .None }, host: (bases.numbers(BASE_HOST)?.value(listed) ?? 0).to_u64(), kind: (bases.numbers(BASE_KIND)?.value(listed) ?? 0).to_i32() })
 }
 /// Refuses the hour when a base is only named and nothing else is known of it, as the Rust app's register does.
-priv fn BaseBook.check(book: BaseBook) fails { map.hour.Withheld } {
+fn BaseBook.check(book: BaseBook) fails { map.hour.Withheld } {
     let kinds = book.witnesses.numbers(WITNESS_KIND)?
     for row in 0..book.witnesses.count { if book.witnesses.holds(row) && kinds.value(row) is .None { let _ = book.row(book.witnesses.key(row).low)? } }
 }
@@ -165,7 +165,7 @@ pub fn AirOrders.read(mut orders: AirOrders, hour: map.hour.Hour, viewer: map.re
     if (try orders.read_all(hour, viewer, defines, types, places, region_place)) is .Err(withheld) { orders.refused.insert(withheld.why.clone(), 1) }
 }
 
-priv fn withheld(why: str) -> map.hour.Withheld { map.hour.Withheld { why: why.clone() } }
+fn withheld(why: str) -> map.hour.Withheld { map.hour.Withheld { why: why.clone() } }
 
 /// Whether a wing flies in a raid. None where the recording does not tell.
 priv fn in_raid(flags: map.hour.Numbers, raids: map.hour.Bytes, row: u64) -> Option<bool> {
