@@ -231,22 +231,21 @@ pub fn View.draw<T>(mut view_: View, given: MapGiven, source: Source, card: wgpu
         return answer
     }
     let drawing = view_.drawing(given.world, view_.key)
-    let (made, answer) = scope {
-        let writing = fork { try drawing.record(card) }
-        let done = beside(shown, mut glides)
-        (std.tasks.Task.join_ok(move writing), done)
-    }
+    // A `fork` can neither be lent a card nor give a list of commands back: hence the callback and the channel.
+    let lists = std.sync.Channel.unbounded<wgpu.CommandBuffer>()
+    let (fault, answer) = map.world.beside({ => drawing.record_into(card, lists) }, { => beside(shown, mut glides) })
     view_.glides = move glides
-    match move made {
-        .Ok(commands) => view_.work.push_linear(move commands)
-        .Err(fault) => {
-            view_.lost()
-            fail fault
-        }
+    take_written(move lists, mut view_.work)
+    if fault is .Some(own) {
+        view_.lost()
+        fail own.clone()
     }
     view_.write_finish(given.world, card)?
     answer
 }
+
+/// Takes over the commands that the other thread wrote down.
+priv fn take_written(move lists: std.sync.Channel<wgpu.CommandBuffer>, mut work: Vec<wgpu.CommandBuffer>) { lists.close_drain { move commands => work.push_linear(move commands) } }
 
 /// The passes of the finish come behind everything else. Their number follows from the hour, so they are never finished ahead.
 priv fn View.write_finish(mut view_: View, world: map.world.World, card: wgpu.Card) needs { wgpu.Gpu } fails { wgpu.CardFault } {
@@ -346,7 +345,7 @@ priv fn View.prepare_over(mut view_: View, given: MapGiven, now: PictureNow, car
         key.names = true
         let fade = view_.fade_names(given.world, now)
         let names: view map.names.Names = if view_.slot.out(.Names) is .Some(out) { out.names[0] } else { view_.hour.no_names }
-        let asked = map.names.NamesGiven { camera, size, copies: view_.sight[0].offsets, fade, regions: now.names, sprites: parts.sprites[0] }
+        let asked = map.names.NamesGiven { camera, size, copies: view_.sight[0].copies, fade, regions: now.names, sprites: parts.sprites[0] }
         if view_.passes.names[0].prepare(names, asked, card, mut view_.constants, mut view_.writes)? { changed = true }
     }
     // Texts and smoke change from picture to picture, so commands with them are never kept.
@@ -568,6 +567,7 @@ pub fn View.restart(mut view_: View) {
     view_.light = LightGlide {}
     view_.names_fade = .None
     view_.glides.clear()
+    view_.glide_head.forget()
     view_.figures.restart(mut view_.passes.lines)
     view_.asked.clear()
 }

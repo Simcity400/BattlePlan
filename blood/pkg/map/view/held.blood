@@ -7,12 +7,12 @@
 /// let (held, first) = map.view.Held.at_first(on, options, camera, limits, moment)
 /// slot.begin_with(move first, held.history)                                    // draw it
 /// while held.next() is .Some(step) {
-///     let (news, _) = map.world.beside({ held.read(on, step) }, { draw_until_told() })
+///     let (news, _) = map.world.beside({ => held.read(on, step) }, { => draw_until_told() })
 ///     let gone = held.take(move news)                                          // between two pictures
 ///     drop_elsewhere(move gone)                                                // on a task that nobody waits for
 /// }
 /// // a new save: `newer` is the recording as it is now (H1, `Campaign.start_again`)
-/// let (news, _) = map.world.beside({ held.read(newer, .Runs) }, { draw_until_told() })
+/// let (news, _) = map.world.beside({ => held.read(newer, .Runs) }, { => draw_until_told() })
 /// let gone = held.take(move news)                                              // then `Campaign.change_to`, and draw the same hour again
 /// ```
 namespace map.view

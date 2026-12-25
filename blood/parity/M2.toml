@@ -43,13 +43,15 @@ More samples a pixel than the card can draw go down to what it can, and one note
 
 [[allowed]]
 part = "the sea bed behind the shadows"
-approved = false
+approved = true
+agreed = "the lead, 2026-12-25, 12:08"
 reason = """
 The sea bed shows the shadows of its own picture. In the Rust app it is drawn before them and shows those of the picture before, which differs
 only while the camera, the light or a figure moves."""
 
 [[allowed]]
 part = "offers of raids"
-approved = false
+approved = true
+agreed = "the lead, 2026-12-25, 12:08"
 reason = """
 The offers of an hour are all there or none is (M22's rule 2). The Rust app works out some an hour and shows the others as they were."""

@@ -8,6 +8,8 @@
 /// }
 /// ```
 ///
+/// The other thread runs in `map.world.beside`, for no `fork` is lent a card. It gets `asked` through a channel and sends `read` back through another one.
+///
 /// A single picture and a film do this until nothing is asked for, and draw then. On the screen a figure without its model is left out until it is there,
 /// as in the Rust app. Near the ground a view asks for all planes at once, so that a drag finds them. Whoever asked waits for the answer before he asks again.
 namespace map.view

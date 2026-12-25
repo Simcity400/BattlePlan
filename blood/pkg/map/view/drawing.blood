@@ -91,6 +91,17 @@ fn Drawing.record(drawing: Drawing, card: wgpu.Card) -> wgpu.CommandBuffer needs
     encoder.finish()?
 }
 
+/// The same on another thread, which can hand on what has to be closed only through a channel. Answers what went wrong, if something did.
+fn Drawing.record_into(drawing: Drawing, card: wgpu.Card, lists: std.sync.Channel<wgpu.CommandBuffer>) -> Option<wgpu.CardFault> needs { wgpu.Gpu } {
+    match move (try drawing.record(card)) {
+        .Ok(commands) => {
+            match move lists.send(move commands) { .Ok(_) => {}, .Err(.Full { item }) | .Err(.Closed { item }) => wgpu.CommandBuffer.discard(move item) }
+            .None
+        }
+        .Err(fault) => .Some(fault)
+    }
+}
+
 /// The light is white where nothing stands, and a place in full light is red alone.
 priv const WHITE: wgpu.Color = wgpu.Color { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }
 priv const FULL_LIGHT: wgpu.Color = wgpu.Color { r: 1.0, g: 0.0, b: 0.0, a: 1.0 }
