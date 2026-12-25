@@ -1,0 +1,353 @@
+/// The form in which kept values are written: each by its type alone, field after field, whole numbers in as many bytes as they need and lists
+/// behind their length. The key of a kept file names the program and the form of the piece, and a checksum stands beside it, so what is read here
+/// was written by the same code. A place past the end is still an error, never a stop.
+namespace content.kept
+
+/// `@derive(content.kept.Keep)` writes it for a struct or an enum whose fields have it.
+@deriver(content.kept.derive_keep, uses: [content.kept.put_number, content.kept.take_number, content.kept.put_each, content.kept.take_each, std.Malformed])
+pub trait Keep {
+    fn put(x: Self, mut out: std.bytes.Bytes);
+    fn take(bytes: [u8], mut at: u64) -> Self from {} fails { std.Malformed };
+    /// Many of them, without their count.
+    fn put_all(all: [Self], mut out: std.bytes.Bytes);
+    fn take_all(bytes: [u8], mut at: u64, count: u64) -> Vec<Self> from {} fails { std.Malformed };
+}
+
+/// Room for a file with these values in it: see `begin`.
+pub fn kept_bytes<T: Keep>(value: T) -> Vec<u8> {
+    let out = std.bytes.Bytes.from_vec(begin(1 << 16))
+    Keep.put(value, mut out)
+    std.bytes.Bytes.into_vec(move out)
+}
+/// The value of a kept file, if that is all it holds.
+pub fn kept_value<T: Keep>(file: [u8]) -> T from {} fails { std.Malformed } {
+    let at = HEAD
+    let value: T = Keep.take(file, mut at)?
+    if at != file.len() { fail std.Malformed { at } }
+    value
+}
+
+pub fn put_number(x: u64, mut out: std.bytes.Bytes) {
+    let left = x
+    while left >= 128 {
+        out.push_byte((left & 127 | 128).to_u8())
+        left >>= 7
+    }
+    out.push_byte(left.to_u8())
+}
+@inline
+pub fn take_number(bytes: [u8], mut at: u64) -> u64 fails { std.Malformed } {
+    if at < bytes.len() && bytes[at] < 128 {
+        let small = bytes[at].to_u64()
+        at += 1
+        return small
+    }
+    take_long(bytes, mut at)?
+}
+priv fn take_long(bytes: [u8], mut at: u64) -> u64 fails { std.Malformed } {
+    let (sum, shift): (u64, u64) = (0, 0)
+    loop {
+        if at >= bytes.len() || shift > 63 { fail std.Malformed { at } }
+        let byte = bytes[at].to_u64()
+        at += 1
+        sum = sum | (byte & 127) << shift
+        if byte < 128 { return sum }
+        shift += 7
+    }
+}
+priv fn take_run(bytes: [u8], mut at: u64, count: u64) -> [u8] from { bytes } fails { std.Malformed } {
+    if at > bytes.len() || count > bytes.len() - at { fail std.Malformed { at } }
+    let from = at
+    at += count
+    bytes[from..from + count]
+}
+/// A yes or no: 1 or 0 and no other byte.
+priv fn take_flag(bytes: [u8], mut at: u64) -> bool fails { std.Malformed } {
+    let flag = take_run(bytes, mut at, 1)?[0]
+    if flag > 1 { fail std.Malformed { at: at - 1 } }
+    flag == 1
+}
+/// How many follow. Each takes a byte at least.
+priv fn take_count(bytes: [u8], mut at: u64) -> u64 fails { std.Malformed } {
+    let count = take_number(bytes, mut at)?
+    if at > bytes.len() || count > bytes.len() - at { fail std.Malformed { at } }
+    count
+}
+pub fn put_each<T: Keep>(all: [T], mut out: std.bytes.Bytes) { for at in 0..all.len() { Keep.put(all[at], mut out) } }
+pub fn take_each<T: Keep>(bytes: [u8], mut at: u64, count: u64) -> Vec<T> from {} fails { std.Malformed } {
+    let out: Vec<T> = Vec.with_capacity(count)
+    for _ in 0..count {
+        let one: T = Keep.take(bytes, mut at)?
+        out.push(one)
+    }
+    out
+}
+/// Small negative numbers stay small.
+priv fn folded(x: i64) -> u64 { if x < 0 { ~x.to_u64() << 1 | 1 } else { x.to_u64() << 1 } }
+priv fn unfolded(x: u64) -> i64 { if x & 1 == 1 { (~(x >> 1)).to_i64() } else { (x >> 1).to_i64() } }
+
+impl Keep for u8 {
+    fn put(x: Self, mut out: std.bytes.Bytes) { out.push_byte(x) }
+    fn take(bytes: [u8], mut at: u64) -> u8 fails { std.Malformed } { take_run(bytes, mut at, 1)?[0] }
+    fn put_all(all: [Self], mut out: std.bytes.Bytes) { out.push_bytes(all) }
+    fn take_all(bytes: [u8], mut at: u64, count: u64) -> Vec<u8> fails { std.Malformed } { take_run(bytes, mut at, count)?.to_vec() }
+}
+impl Keep for bool {
+    fn put(x: Self, mut out: std.bytes.Bytes) { out.push_byte(if x { 1 } else { 0 }) }
+    fn take(bytes: [u8], mut at: u64) -> bool fails { std.Malformed } { take_flag(bytes, mut at)? }
+    fn put_all(all: [Self], mut out: std.bytes.Bytes) { put_each(all, mut out) }
+    fn take_all(bytes: [u8], mut at: u64, count: u64) -> Vec<bool> fails { std.Malformed } { take_each(bytes, mut at, count)? }
+}
+impl Keep for u16 {
+    fn put(x: Self, mut out: std.bytes.Bytes) { put_number(x.to_u64(), mut out) }
+    fn take(bytes: [u8], mut at: u64) -> u16 fails { std.Malformed } { take_number(bytes, mut at)?.to_u16() }
+    fn put_all(all: [Self], mut out: std.bytes.Bytes) { put_each(all, mut out) }
+    fn take_all(bytes: [u8], mut at: u64, count: u64) -> Vec<u16> fails { std.Malformed } { take_each(bytes, mut at, count)? }
+}
+impl Keep for u32 {
+    fn put(x: Self, mut out: std.bytes.Bytes) { put_number(x.to_u64(), mut out) }
+    fn take(bytes: [u8], mut at: u64) -> u32 fails { std.Malformed } { take_number(bytes, mut at)?.to_u32() }
+    fn put_all(all: [Self], mut out: std.bytes.Bytes) { put_each(all, mut out) }
+    fn take_all(bytes: [u8], mut at: u64, count: u64) -> Vec<u32> fails { std.Malformed } { take_each(bytes, mut at, count)? }
+}
+impl Keep for u64 {
+    fn put(x: Self, mut out: std.bytes.Bytes) { put_number(x, mut out) }
+    fn take(bytes: [u8], mut at: u64) -> u64 fails { std.Malformed } { take_number(bytes, mut at)? }
+    fn put_all(all: [Self], mut out: std.bytes.Bytes) { put_each(all, mut out) }
+    fn take_all(bytes: [u8], mut at: u64, count: u64) -> Vec<u64> fails { std.Malformed } { take_each(bytes, mut at, count)? }
+}
+impl Keep for i32 {
+    fn put(x: Self, mut out: std.bytes.Bytes) { put_number(folded(x.to_i64()), mut out) }
+    fn take(bytes: [u8], mut at: u64) -> i32 fails { std.Malformed } { unfolded(take_number(bytes, mut at)?).to_i32() }
+    fn put_all(all: [Self], mut out: std.bytes.Bytes) { put_each(all, mut out) }
+    fn take_all(bytes: [u8], mut at: u64, count: u64) -> Vec<i32> fails { std.Malformed } { take_each(bytes, mut at, count)? }
+}
+impl Keep for i64 {
+    fn put(x: Self, mut out: std.bytes.Bytes) { put_number(folded(x), mut out) }
+    fn take(bytes: [u8], mut at: u64) -> i64 fails { std.Malformed } { unfolded(take_number(bytes, mut at)?) }
+    fn put_all(all: [Self], mut out: std.bytes.Bytes) { put_each(all, mut out) }
+    fn take_all(bytes: [u8], mut at: u64, count: u64) -> Vec<i64> fails { std.Malformed } { take_each(bytes, mut at, count)? }
+}
+impl Keep for f32 {
+    fn put(x: Self, mut out: std.bytes.Bytes) { out.push_u32_le(x.to_bits()) }
+    fn take(bytes: [u8], mut at: u64) -> f32 fails { std.Malformed } { std.f32.from_bits(std.bytes.load_u32_le(take_run(bytes, mut at, 4)?, 0)) }
+    fn put_all(all: [Self], mut out: std.bytes.Bytes) { put_each(all, mut out) }
+    fn take_all(bytes: [u8], mut at: u64, count: u64) -> Vec<f32> fails { std.Malformed } { take_each(bytes, mut at, count)? }
+}
+impl Keep for f64 {
+    fn put(x: Self, mut out: std.bytes.Bytes) { out.push_u64_le(x.to_bits()) }
+    fn take(bytes: [u8], mut at: u64) -> f64 fails { std.Malformed } { std.f64.from_bits(std.bytes.load_u64_le(take_run(bytes, mut at, 8)?, 0)) }
+    fn put_all(all: [Self], mut out: std.bytes.Bytes) { put_each(all, mut out) }
+    fn take_all(bytes: [u8], mut at: u64, count: u64) -> Vec<f64> fails { std.Malformed } { take_each(bytes, mut at, count)? }
+}
+impl Keep for str {
+    fn put(x: Self, mut out: std.bytes.Bytes) {
+        put_number(x.len(), mut out)
+        out.push_str(x)
+    }
+    fn take(bytes: [u8], mut at: u64) -> str fails { std.Malformed } {
+        let count = take_count(bytes, mut at)?
+        let text = std.text.from_utf8_slice(take_run(bytes, mut at, count)?)?
+        text.clone()
+    }
+    fn put_all(all: [Self], mut out: std.bytes.Bytes) { put_each(all, mut out) }
+    fn take_all(bytes: [u8], mut at: u64, count: u64) -> Vec<str> fails { std.Malformed } { take_each(bytes, mut at, count)? }
+}
+impl<T: Keep> Keep for Vec<T> {
+    fn put(x: Self, mut out: std.bytes.Bytes) {
+        put_number(x.len(), mut out)
+        Keep.put_all(x.view_of(), mut out)
+    }
+    fn take(bytes: [u8], mut at: u64) -> Vec<T> fails { std.Malformed } {
+        let count = take_count(bytes, mut at)?
+        Keep.take_all(bytes, mut at, count)?
+    }
+    fn put_all(all: [Self], mut out: std.bytes.Bytes) { put_each(all, mut out) }
+    fn take_all(bytes: [u8], mut at: u64, count: u64) -> Vec<Vec<T>> fails { std.Malformed } { take_each(bytes, mut at, count)? }
+}
+impl<T: Keep> Keep for Option<T> {
+    fn put(x: Self, mut out: std.bytes.Bytes) {
+        match x {
+            .None => out.push_byte(0)
+            .Some(own) => {
+                out.push_byte(1)
+                Keep.put(own, mut out)
+            }
+        }
+    }
+    fn take(bytes: [u8], mut at: u64) -> Option<T> fails { std.Malformed } { if take_flag(bytes, mut at)? { .Some(Keep.take(bytes, mut at)?) } else { .None } }
+    fn put_all(all: [Self], mut out: std.bytes.Bytes) { put_each(all, mut out) }
+    fn take_all(bytes: [u8], mut at: u64, count: u64) -> Vec<Option<T>> fails { std.Malformed } { take_each(bytes, mut at, count)? }
+}
+impl<T: Keep, E: Keep> Keep for Result<T, E> {
+    fn put(x: Self, mut out: std.bytes.Bytes) {
+        match x {
+            .Ok(own) => {
+                out.push_byte(0)
+                Keep.put(own, mut out)
+            }
+            .Err(own) => {
+                out.push_byte(1)
+                Keep.put(own, mut out)
+            }
+        }
+    }
+    fn take(bytes: [u8], mut at: u64) -> Result<T, E> fails { std.Malformed } { if take_flag(bytes, mut at)? { .Err(Keep.take(bytes, mut at)?) } else { .Ok(Keep.take(bytes, mut at)?) } }
+    fn put_all(all: [Self], mut out: std.bytes.Bytes) { put_each(all, mut out) }
+    fn take_all(bytes: [u8], mut at: u64, count: u64) -> Vec<Result<T, E>> fails { std.Malformed } { take_each(bytes, mut at, count)? }
+}
+impl<T: Keep> Keep for Box<T> {
+    fn put(x: Self, mut out: std.bytes.Bytes) { Keep.put(x.slot[0u64], mut out) }
+    fn take(bytes: [u8], mut at: u64) -> Box<T> fails { std.Malformed } {
+        let own: T = Keep.take(bytes, mut at)?
+        Box.new(own)
+    }
+    fn put_all(all: [Self], mut out: std.bytes.Bytes) { put_each(all, mut out) }
+    fn take_all(bytes: [u8], mut at: u64, count: u64) -> Vec<Box<T>> fails { std.Malformed } { take_each(bytes, mut at, count)? }
+}
+impl<A: Keep, B: Keep> Keep for (A, B) {
+    fn put(x: Self, mut out: std.bytes.Bytes) {
+        Keep.put(x.0, mut out)
+        Keep.put(x.1, mut out)
+    }
+    fn take(bytes: [u8], mut at: u64) -> (A, B) fails { std.Malformed } {
+        let a: A = Keep.take(bytes, mut at)?
+        let b: B = Keep.take(bytes, mut at)?
+        (a, b)
+    }
+    fn put_all(all: [Self], mut out: std.bytes.Bytes) { put_each(all, mut out) }
+    fn take_all(bytes: [u8], mut at: u64, count: u64) -> Vec<(A, B)> fails { std.Malformed } { take_each(bytes, mut at, count)? }
+}
+impl<A: Keep, B: Keep, C: Keep> Keep for (A, B, C) {
+    fn put(x: Self, mut out: std.bytes.Bytes) {
+        Keep.put(x.0, mut out)
+        Keep.put(x.1, mut out)
+        Keep.put(x.2, mut out)
+    }
+    fn take(bytes: [u8], mut at: u64) -> (A, B, C) fails { std.Malformed } {
+        let a: A = Keep.take(bytes, mut at)?
+        let b: B = Keep.take(bytes, mut at)?
+        let c: C = Keep.take(bytes, mut at)?
+        (a, b, c)
+    }
+    fn put_all(all: [Self], mut out: std.bytes.Bytes) { put_each(all, mut out) }
+    fn take_all(bytes: [u8], mut at: u64, count: u64) -> Vec<(A, B, C)> fails { std.Malformed } { take_each(bytes, mut at, count)? }
+}
+impl<T: Keep> Keep for [T; 2] {
+    fn put(x: Self, mut out: std.bytes.Bytes) { put_each(x, mut out) }
+    fn take(bytes: [u8], mut at: u64) -> [T; 2] fails { std.Malformed } { [Keep.take(bytes, mut at)?, Keep.take(bytes, mut at)?] }
+    fn put_all(all: [Self], mut out: std.bytes.Bytes) { put_each(all, mut out) }
+    fn take_all(bytes: [u8], mut at: u64, count: u64) -> Vec<[T; 2]> fails { std.Malformed } { take_each(bytes, mut at, count)? }
+}
+impl<T: Keep> Keep for [T; 3] {
+    fn put(x: Self, mut out: std.bytes.Bytes) { put_each(x, mut out) }
+    fn take(bytes: [u8], mut at: u64) -> [T; 3] fails { std.Malformed } { [Keep.take(bytes, mut at)?, Keep.take(bytes, mut at)?, Keep.take(bytes, mut at)?] }
+    fn put_all(all: [Self], mut out: std.bytes.Bytes) { put_each(all, mut out) }
+    fn take_all(bytes: [u8], mut at: u64, count: u64) -> Vec<[T; 3]> fails { std.Malformed } { take_each(bytes, mut at, count)? }
+}
+impl<T: Keep> Keep for [T; 4] {
+    fn put(x: Self, mut out: std.bytes.Bytes) { put_each(x, mut out) }
+    fn take(bytes: [u8], mut at: u64) -> [T; 4] fails { std.Malformed } { [Keep.take(bytes, mut at)?, Keep.take(bytes, mut at)?, Keep.take(bytes, mut at)?, Keep.take(bytes, mut at)?] }
+    fn put_all(all: [Self], mut out: std.bytes.Bytes) { put_each(all, mut out) }
+    fn take_all(bytes: [u8], mut at: u64, count: u64) -> Vec<[T; 4]> fails { std.Malformed } { take_each(bytes, mut at, count)? }
+}
+impl Keep for [u32; 8] {
+    fn put(x: Self, mut out: std.bytes.Bytes) { put_each(x, mut out) }
+    fn take(bytes: [u8], mut at: u64) -> [u32; 8] fails { std.Malformed } {
+        let out: [u32; 8] = [0; 8]
+        for place in 0u64..8 { out[place] = take_number(bytes, mut at)?.to_u32() }
+        out
+    }
+    fn put_all(all: [Self], mut out: std.bytes.Bytes) { put_each(all, mut out) }
+    fn take_all(bytes: [u8], mut at: u64, count: u64) -> Vec<[u32; 8]> fails { std.Malformed } { take_each(bytes, mut at, count)? }
+}
+/// Digests.
+impl Keep for [u8; 32] {
+    fn put(x: Self, mut out: std.bytes.Bytes) { out.push_bytes(x) }
+    fn take(bytes: [u8], mut at: u64) -> [u8; 32] fails { std.Malformed } {
+        let run = take_run(bytes, mut at, 32)?
+        let out: [u8; 32] = [0; 32]
+        for place in 0u64..32 { out[place] = run[place] }
+        out
+    }
+    fn put_all(all: [Self], mut out: std.bytes.Bytes) { put_each(all, mut out) }
+    fn take_all(bytes: [u8], mut at: u64, count: u64) -> Vec<[u8; 32]> fails { std.Malformed } { take_each(bytes, mut at, count)? }
+}
+impl Keep for [i64; 78] {
+    fn put(x: Self, mut out: std.bytes.Bytes) { put_each(x, mut out) }
+    fn take(bytes: [u8], mut at: u64) -> [i64; 78] fails { std.Malformed } {
+        let out: [i64; 78] = [0; 78]
+        for place in 0u64..78 { out[place] = unfolded(take_number(bytes, mut at)?) }
+        out
+    }
+    fn put_all(all: [Self], mut out: std.bytes.Bytes) { put_each(all, mut out) }
+    fn take_all(bytes: [u8], mut at: u64, count: u64) -> Vec<[i64; 78]> fails { std.Malformed } { take_each(bytes, mut at, count)? }
+}
+impl Keep for [i32; 12] {
+    fn put(x: Self, mut out: std.bytes.Bytes) { put_each(x, mut out) }
+    fn take(bytes: [u8], mut at: u64) -> [i32; 12] fails { std.Malformed } {
+        let out: [i32; 12] = [0; 12]
+        for place in 0u64..12 { out[place] = unfolded(take_number(bytes, mut at)?).to_i32() }
+        out
+    }
+    fn put_all(all: [Self], mut out: std.bytes.Bytes) { put_each(all, mut out) }
+    fn take_all(bytes: [u8], mut at: u64, count: u64) -> Vec<[i32; 12]> fails { std.Malformed } { take_each(bytes, mut at, count)? }
+}
+impl<K: Keep + std.Ord, V: Keep> Keep for std.BTreeMap<K, V> {
+    fn put(x: Self, mut out: std.bytes.Bytes) {
+        put_number(x.len(), mut out)
+        x.for_each { key, value =>
+            Keep.put(key, mut out)
+            Keep.put(value, mut out)
+        }
+    }
+    fn take(bytes: [u8], mut at: u64) -> std.BTreeMap<K, V> fails { std.Malformed } {
+        let out: std.BTreeMap<K, V> = std.BTreeMap.new()
+        for _ in 0..take_count(bytes, mut at)? {
+            let key: K = Keep.take(bytes, mut at)?
+            let value: V = Keep.take(bytes, mut at)?
+            out.insert(key, value)
+        }
+        out
+    }
+    fn put_all(all: [Self], mut out: std.bytes.Bytes) { put_each(all, mut out) }
+    fn take_all(bytes: [u8], mut at: u64, count: u64) -> Vec<std.BTreeMap<K, V>> fails { std.Malformed } { take_each(bytes, mut at, count)? }
+}
+impl<K: Keep + std.Ord> Keep for std.BTreeSet<K> {
+    fn put(x: Self, mut out: std.bytes.Bytes) {
+        put_number(x.len(), mut out)
+        x.for_each { key => Keep.put(key, mut out) }
+    }
+    fn take(bytes: [u8], mut at: u64) -> std.BTreeSet<K> fails { std.Malformed } {
+        let out: std.BTreeSet<K> = std.BTreeSet.new()
+        for _ in 0..take_count(bytes, mut at)? {
+            let key: K = Keep.take(bytes, mut at)?
+            let _ = out.insert(key)
+        }
+        out
+    }
+    fn put_all(all: [Self], mut out: std.bytes.Bytes) { put_each(all, mut out) }
+    fn take_all(bytes: [u8], mut at: u64, count: u64) -> Vec<std.BTreeSet<K>> fails { std.Malformed } { take_each(bytes, mut at, count)? }
+}
+/// In the order in which the entries came, so that it goes on in the same one.
+impl<K: Keep + std.Eq + std.Hash, V: Keep> Keep for Map<K, V> {
+    fn put(x: Self, mut out: std.bytes.Bytes) {
+        put_number(x.len(), mut out)
+        x.for_each { key, value =>
+            Keep.put(key, mut out)
+            Keep.put(value, mut out)
+        }
+    }
+    fn take(bytes: [u8], mut at: u64) -> Map<K, V> fails { std.Malformed } {
+        let count = take_count(bytes, mut at)?
+        let out: Map<K, V> = Map.with_capacity(count)
+        for _ in 0..count {
+            let key: K = Keep.take(bytes, mut at)?
+            let value: V = Keep.take(bytes, mut at)?
+            out.insert(key, value)
+        }
+        out
+    }
+    fn put_all(all: [Self], mut out: std.bytes.Bytes) { put_each(all, mut out) }
+    fn take_all(bytes: [u8], mut at: u64, count: u64) -> Vec<Map<K, V>> fails { std.Malformed } { take_each(bytes, mut at, count)? }
+}

@@ -50,14 +50,14 @@ fn changed(basis: map.world.Basis, args: Vec<str>, ask: map.world.LoadAsk, shade
             }
             lines.push(if turn == 0 { "the next load goes through" } else { "WRONG: a load over a file that changed" })
             let written = try rewrite(path, 23)
-            for fault in own.keep(false) { lines.push("WRONG: $fault") }
+            for fault in own.keep() { lines.push("WRONG: $fault") }
             own.close()
             if written is .Err(_) || !ready { lines.push("WRONG: the file cannot be written") }
             lines.push("${files_in(kept)} files are kept of what changed")
         }
         let mount = mounted(args, .None, stop)?
         let last = map.world.Basis.load(move mount, asked, shaders, stop) catch { _ => fail Broken { why: "the last load" } }
-        for fault in last.keep(false) { lines.push("WRONG: $fault") }
+        for fault in last.keep() { lines.push("WRONG: $fault") }
         last.close()
         lines.push("${files_in(kept)} files are kept of what did not")
         stop.request()

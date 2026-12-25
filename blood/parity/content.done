@@ -1,0 +1,72 @@
+What the game's content costs at an opening: pkg/content/kept, pkg/content/layers, and the readers that use them in pkg/map/world, pkg/map/gui/files
+and pkg/content/gui.
+
+commit     the merge of blood/map-joined 50dd21efc4 (8f4f3c2f68). What is called the merged state below is the one of 5e8a9fb32a (7439527669); the later one
+           changed nothing in the folders of this unit, and after it only `check` ran.
+           C1 and C3 were compared before that merge. It changed nothing in the folders of C1 and one line of C3's own program (rest). M1 and M11 were
+           compared before it, and a sample again on it.
+reference  C1: the app's own crates out of blood-reference, the hash book out of a build of main from #2137 on. C3, M1, M11: the programs of these units.
+compiler   C1, C3 and what was timed before the merge: the pinned one, --final. The sample on the merged state and the last timing: our patched one,
+           --final, FRESH=1.
+reader     none yet
+
+DECISION 7 (25 December, 21:35, merged with the joined branch b82b91e5d6, patched compiler). It takes the place of the paragraph below it
+    changed    a piece names what its reader asked for; nothing made from a recording's own files is written; one unpacking for all threads that need a
+               chunk; the movement map is kept without the defines; Layers.facts_key, kept_on, reads_installed and kept_already are gone
+    recorded   Spain, on Windows before the merge and on Boat after it (--final): 17 parts, 0 differ in four openings; 23 pieces written, 0 of them
+               another than the installed game's own
+    again      after the merge, the installed game's pieces with Spain's mod: 28 of 28 decoded and written once more are the same bytes
+    M1         on Boat, ours twice: basis of vanilla, modded and odd, 32 pieces each, 0 differ but `camera views` (the sines of Wine, M1.toml); facts:vanilla
+               11 pieces, 0 differ
+    M11        vanilla 0/16, oddv12 5/16: 53,718 lines, 0 differ, both times; the second time no piece was made
+    C3         vanilla provinces 16610, vanilla shaders 25035, campaign windows 17849, campaign models 3822 lines: 0 differ
+               M1, M11 and C3 ran before the merge and before the words of a script were collected in a cheaper way
+    tests      the ten folders touched, after the merge: 200 of 200. check of the whole tree: ok
+    wrong.py   together j o q r c, in one build: 6 tests fail, those that have to. a, k, p and t are written and were not run
+    not run    C1
+
+AFTER THE FIRST LOOK (25 December, on the merge with the joined branch efe765fe80, patched compiler)
+    changed    a recording that carries its files keeps its pieces; the states of files that are no facts lie in the piece
+    recorded   on Boat (--final) and on Windows: 17 parts, 0 differ, made anew : first start : from the shelf twice; pieces made 0 / 30 / 0 / 0
+    again      vanilla on Boat, 28 of 28 pieces decoded and written once more are the same bytes, in the new form
+    tests      content/layers, content/map, content/kept, map/gui/files: 71 of 71. check of the whole tree: ok
+    wrong.py   j (nothing is kept of such a recording) and o (a piece forgets files that are no facts), both in one build: of 55 tests 2 fail, each
+               the one that has to. c was written anew for the changed line and not run again
+    not run    M1, M11 and C1 to C5 against Rust: no reader changed. That a recording's own mount made anew equals Rust is C3's kind `recorded`, of before
+
+COMPARED, ours twice where it says so: made anew, then from what the first run had kept
+C1, on Windows (its links and its listings of folders)
+    changes   0 of 8449 lines differ, besides 57 on purpose. One of these is new and not judged yet: `replaced-carried-in-place` (C1.toml)
+    sizes 3087, helpers 88398, packs 1703, visual 40888, extra 235832, mounts 18158, recorded 55607 lines: 0 differ
+    hashes    0 of 42546 lines and rows differ
+    places    not run: it cuts the app's functions out of crates/, which this worktree does not hold. Nothing that it reads was touched
+C3, on Boat, both sides on the same machine
+    vanilla   windows 17828, shaders 25035, models 3822, provinces 16610, rest 18152 lines, small games 0 to 25 26895: 0 differ, one line on purpose (C3.toml)
+    campaign  windows 17849, sprites 74674, models 3822, texts 108213, rest 18157: 0 differ
+    made      windows 17248, sprites 65958, models 3822: 0 differ
+    not ended in ten minutes and not asked again: vanilla sprites and texts, campaign shaders, made shaders, texts and rest, the other small games
+M1, on Windows, against the Rust answers of its own report (under Wine the system's sines differ, M1.toml), ours twice
+    basis of vanilla, campaign, modded, odd, pow2, broken, typo, visual: 32 pieces each, 0 differ, both times
+    facts of vanilla and odd: 11 pieces each, 0 differ, both times
+    changed:moving: 8 lines, 0 wrong; where 5 files were kept there are 28, on the merged state 30, and compare.py asks only that some are
+M11, on Boat, 24 steps a window, ours twice
+    vanilla 0/16, modded 3/16, odd12 5/16, oddv12 5/16, odds12 0/16: 133,005 lines, 0 differ, both times; the second time no piece was made
+on the merged state, once more
+    M1 basis of vanilla, campaign, modded, odd, pow2, visual and facts of vanilla: 0 differ, both times. M11 vanilla 0/16, oddv12 5/16, odds12 0/16:
+    87,053 lines, 0 differ, both times
+again      vanilla, modded: 28 of 28 pieces decoded and written once more are the same bytes; campaign, uk before the merge: 26 of 26. `provinces` and `terrain-marks` are not asked
+
+wrong.py   14 of 14 wrong values are found: a to h, j, k, m, n on Boat, i and l on Windows. i was missed at first, on Boat, where a folder hears of
+           everything; l until its test looked at the state that is noted and not only at what is read
+
+check      ok with the patched compiler on 8f4f3c2f68: pkg/sys, content, map, script and the programs of C1, C3, M1, M11 and content. The whole tree was asked
+           once and the job was ended for want of memory on that machine; not asked again
+tests      on the merged state, on Windows: content/layers, map/world, map/base, map/gui, map/view: 101 of 101 with the patched compiler, plain, scrubbed,
+           guarded and BLOOD_CPU=generic. Before the merge, on Boat, the eleven folders of the unit and of content/names and texts: 195 of 195 in the same
+           four ways, scrubbed, guarded and generic with the pinned one
+lint       advice only, before the merge
+
+FOUND BY THE COMPARISON AND REPAIRED
+    a file with a second name that is written through it: validate did not notice (C1, two cases). Noted one by one now
+    a file that another program holds open and writes: the mount never settled (C1, six lines). Asked itself now, as in Rust
+    each mount of a new stack opened every kept layer of the cache folder, 1,445 of them in C1's round. Tidied after the first picture now, as in Rust

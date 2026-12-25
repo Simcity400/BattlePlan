@@ -1,7 +1,7 @@
 /// What a person should hear about how content was read.
 namespace content.layers
 
-@derive(Eq, Default)
+@derive(Eq, Default, content.kept.Keep)
 pub struct Notes {
     /// Files outside the recording's content identity, by the policy that leaves them out.
     pub uncovered: std.BTreeMap<u32, std.BTreeSet<Vec<u8>>>

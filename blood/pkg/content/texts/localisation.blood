@@ -1,7 +1,7 @@
 /// The game's texts in one language.
 namespace content.texts.localisation
 
-@derive(Eq, bind.Pack)
+@derive(Eq, content.kept.Keep)
 pub struct Localisation {
     pub language: str
     pub logged: Vec<str>

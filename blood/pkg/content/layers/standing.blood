@@ -42,10 +42,13 @@ struct Seen {
     links: Map<str, Link>
     /// The folders of layers that could not be walked to the end, and that somebody may put right.
     broken: Vec<str> = []
+    /// The files whose folders are not believed (`Memory`).
+    doubted: Set<str> = Set.new()
     /// How often the mount had stirred when this began.
     since: u64 = 0
 }
 fn Seen.new() -> Seen { Seen { paths: Map.new(), links: Map.new() } }
+fn Seen.doubting(doubted: Set<str>) -> Seen { Seen { paths: Map.new(), links: Map.new(), doubted: doubted.clone() } }
 /// Whether it is new.
 fn Seen.note(mut seen: Seen, path: str, move witness: Witness) -> bool {
     let known = seen.paths.get_cloned(path) ?? []
@@ -171,50 +174,40 @@ priv fn same_place(path: str, real: str) -> bool {
 
 priv fn file_witness(path: str) -> Witness needs { std.sys.Fs } { .File((try stamp_of(path)).ok()) }
 /// A folder that is there and can't be listed counts by why it can't.
-priv fn names_witness(folder: str) -> Witness needs { std.sys.Fs } { listing_witness(try std.sys.Fs.list_lossless(folder)) }
-priv fn listing_witness(listed: Result<std.os.DirListing, std.sys.IoError>) -> Witness {
+priv fn names_witness(folder: str) -> Witness needs { content.Files } { listing_witness(try sys.files.listing(folder)) }
+priv fn listing_witness(listed: Result<sys.files.Listing, std.sys.IoError>) -> Witness {
     match listed {
-        .Ok(listing) => .Names(.Some(names_digest(listing.entries, listing.invalid)))
+        .Ok(listing) => .Names(.Some(names_in(listing)))
         .Err(error) => .Names(if error.kind is .NotFound { .None } else { .Some(std.hash.blake3(std.bytes.of_str(error.kind.message()))) })
     }
 }
 priv fn root_witness(path: str, real: Result<str, content.Failure>) -> Witness needs { std.sys.Fs } {
     if real is .Ok(name) && (try stamp_of(path)) is .Ok(stamp) { .Root(.Some((name.clone(), (stamp.volume, stamp.identity)))) } else { .Root(.None) }
 }
-priv fn files_witness(folder: str) -> Witness needs { std.sys.Fs } {
-    let entries = (try entries_in(folder)).ok() ?? return .Files(.None)
-    let stamps: Vec<FileStamp> = []
-    for entry in entries { if entry.kind is .File { stamps.push((try own_stamp(joined(folder, entry.name))).ok() ?? return .Files(.None)) } }
-    .Files(.Some((names_digest(entries, []), stamps_digest(stamps))))
+/// Of a folder's names, and of its files' stamps.
+priv fn folder_digests(folder: str, doubted: Set<str>) -> ([u8; 32], [u8; 32]) needs { content.Files } fails { content.Failure } {
+    let entries = entries_in(folder)?
+    (names_in(entries), stamps_digest(stamps_in(folder, entries, doubted)?))
 }
 /// Whether the path still is as it was seen.
-priv fn still(path: str, witness: Witness) -> bool needs { content.Files } {
-    let now: Witness = match witness { .File(_) => file_witness(path), .Names(_) => names_witness(path), .Files(_) => files_witness(path), .Leads(_) => .Leads((try canonical(path)).ok()), .Root(_) => root_witness(path, try canonical(path)) }
+priv fn still(path: str, witness: Witness, doubted: Set<str>) -> bool needs { content.Files } {
+    let now: Witness = match witness { .File(_) => file_witness(path), .Names(_) => names_witness(path), .Files(_) => .Files((try folder_digests(path, doubted)).ok()), .Leads(_) => .Leads((try canonical(path)).ok()), .Root(_) => root_witness(path, try canonical(path)) }
     now == witness
 }
 
-/// `odd` are the names that are no text.
-priv fn names_digest(entries: Vec<std.sys.DirEntry>, odd: Vec<Vec<u8>>) -> [u8; 32] {
-    let order: Vec<u64> = []
-    for at in 0..entries.len() { order.push(at) }
-    order.sort_by { a, b => entries[a].name.cmp(entries[b].name) }
-    let hash = std.hash.Blake3.new()
-    for at in order {
-        push_field(mut hash, entries[at].name)
-        hash.update(match entries[at].kind { .File => "f", .Dir => "d", .Symlink => "l", .Other => "o" })
+priv fn names_in(entries: sys.files.Listing) -> [u8; 32] {
+    let all = std.bytes.Bytes.with_capacity(entries.len() * 40)
+    for at in 0..entries.len() {
+        all.push_u64_le(entries.name(at).len())
+        all.push_bytes(entries.name(at))
+        all.push_byte(match entries.kind(at) { .File => 'f', .Folder => 'd', .Link => 'l', .Other => 'o', .Nameless => '?' })
     }
-    let rest = odd.clone()
-    rest.sort_by { a, b => std.slice.cmp(a, b) }
-    for name in rest {
-        push_field(mut hash, name)
-        hash.update("?")
-    }
-    hash.finish()
+    std.hash.blake3(all)
 }
 priv fn stamps_digest(stamps: Vec<FileStamp>) -> [u8; 32] {
-    let hash = std.hash.Blake3.new()
-    for stamp in stamps { push_stamp(mut hash, stamp) }
-    hash.finish()
+    let all = std.bytes.Bytes.with_capacity(stamps.len() * 40)
+    for stamp in stamps { for word in [stamp.length, stamp.volume, stamp.identity, stamp.modified, stamp.changed] { all.push_u64_le(word) } }
+    std.hash.blake3(all)
 }
 priv fn push_stamp(mut hash: std.hash.Blake3, stamp: FileStamp) {
     let words = std.bytes.Bytes.new()
@@ -265,7 +258,8 @@ priv fn Held.sort_out(mut held: Held) {
     held.outside = outside
 }
 /// For a reader that is about to look at more. What it notes comes back with `take`.
-fn Standing.begin(standing: Standing) -> Seen { standing.held.with { mut held => Seen { paths: Map.new(), links: held.seen.links.clone(), since: held.stirred } } }
+fn Standing.begin(standing: Standing) -> Seen { standing.held.with { mut held => Seen { paths: Map.new(), links: held.seen.links.clone(), since: held.stirred, doubted: held.seen.doubted.clone() } } }
+fn Standing.doubted(standing: Standing) -> Set<str> { standing.held.with { mut held => held.seen.doubted.clone() } }
 /// Takes over what a reader has seen, and gives what is new of it. If something stirred meanwhile it may have been there, and whoever
 /// looked then did not know of it: the next `admit` looks again.
 fn Standing.take(standing: Standing, seen: Seen) -> Vec<(str, Witness)> {
@@ -418,7 +412,8 @@ priv fn look_again(mount: Mount, all: bool) needs { content.Reading } fails { co
             rows
         }
     }
-    let answers = std.tasks.par_map(asked) { one => still(one.0, one.1) }
+    let doubted = mount.standing.doubted()
+    let answers = std.tasks.par_map(asked) { one => still(one.0, one.1, doubted) }
     for at in 0..answers.len() {
         if answers[at] { continue }
         mount.standing.held.with { mut held => held.stale = true }

@@ -2,7 +2,7 @@
 namespace content.names.equipment.rework
 
 /// By the number of the equipment: what it lists itself, its copies in other families, and the kinds of an archetype.
-@derive(Eq, Default)
+@derive(Eq, Default, content.kept.Keep)
 pub struct Sources { pub listed: Vec<u64>, pub counterparts: Vec<u64>, pub variants: Vec<u64> }
 
 pub fn resolve(database: content.names.equipment.Database) -> Vec<Sources> {
