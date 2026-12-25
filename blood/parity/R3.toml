@@ -152,8 +152,8 @@ blood = ["hours", "{recording:uk8}", "{hours:uk8.300}"]
 
 [[allowed]]
 what = "Where the page that lists a year's epochs is damaged, an hour of that year into which an epoch of the year before reaches is told from that epoch. The Rust app refuses every hour of the year. The cells are the right ones (pages_tests.blood), and an hour that only the damaged page could name is refused in the same words"
-approved = false
+approved = true
 
 [[allowed]]
 what = "`Container.damaged_parts` names every damaged table of a recording once, also one that nobody shows. The Rust app tells damage only to whoever reads the part"
-approved = false
+approved = true

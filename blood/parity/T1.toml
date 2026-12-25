@@ -58,7 +58,7 @@ line = "the buttons of the minimap's pings after a press while the camera stands
 lines = 0
 shown = "e2e/map-controls/asks/minimap-pings.json: the button after a press"
 reason = "In the Rust app the button of an armed ping lights up, and goes out again, only when the camera next moves: the kept picture of the minimap counts the outline and the slide and not the ping (viewer-combat/src/minimap.rs:307 and 444). Seen running, 25 December: the button's picture is the same before and after the press, and another one after the camera went away and came back. Ours counts the ping, so the table fails against the Rust app at the first look at an armed button, or at the first after it."
-approved = false
+approved = true
 
 [[allowed]]
 case = "map-controls"

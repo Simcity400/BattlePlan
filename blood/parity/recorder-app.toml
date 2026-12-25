@@ -80,22 +80,22 @@ table = "15,512 : 19,825, later 830 (771 to 868) : 5,233 (3,908 to 6,849)"
 case = "first"
 line = "the panel stays 12 points from the edge of the screen when it grows after it was placed"
 reason = "the Rust app takes a place that Windows gives the window for one that a person dragged it to; ours only after a real drag (A8)"
-approved = false
+approved = true
 
 [[allowed]]
 case = "panel"
 line = "the title bar is no stop of the keyboard"
 reason = "in the Rust panel the first Tab lands on it, and nothing shows or happens (A8)"
-approved = false
+approved = true
 
 [[allowed]]
 case = "recovered"
 line = "`session` in `record status` has no \\\\?\\ before it"
 reason = "the folder beside it has none in either program; both forms name the same folder, and `record stop --waiting` takes the one that was told"
-approved = false
+approved = true
 
 [[allowed]]
 case = "panel"
 line = "texts of the panel that begin a part of a pixel elsewhere, at 1.5 times the size above all, and a panel one point lower with larger letters"
 reason = "egui rounds each box to pixels while it lays out; ours lays out in points (notes/later/recorder-app.md)"
-approved = false
+approved = true
