@@ -19,7 +19,7 @@ scene-marks.workspace = true
 scene-render.workspace = true
 scene-style.workspace = true
 video-export.workspace = true
-wgpu = "30.0.1"
+wgpu = "31.0.1"
 
 [lints]
 workspace = true
