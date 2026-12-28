@@ -356,8 +356,7 @@ class Repository(unittest.TestCase):
                   case "$2" in
                     *artifacts*) echo "$2" >> asked; echo 7 ;;
                     *actions/runs/7) echo $PASSED ;;
-                    *head_sha=*) case "$2" in *"head_sha=$GREEN&"*) echo 1 ;; *) echo 0 ;; esac ;;
-                    *) echo 1 ;;
+                    --paginate) echo "$3" >> asked; echo 0000000000000000000000000000000000000000; [ -z "$GREEN" ] || echo "$GREEN" ;;
                   esac
                 }
                 """
@@ -379,6 +378,9 @@ class Repository(unittest.TestCase):
             git("commit", "--quiet", "--message", "squashed")
             self.assertEqual(outputs("push", green=parent, passed="7")["tested"], "7")
             self.assertIn(f"name={merged['mark']}&", Path(folder, "asked").read_text(encoding="utf-8"), "main asks for the mark that the pull request leaves")
+            Path(folder, "asked").unlink()
+            self.assertEqual(outputs("push", green="1" * 40)["everything"], "--everything", "no commit of this history was ever green")
+            self.assertEqual(len(Path(folder, "asked").read_text(encoding="utf-8").splitlines()), 1, "one question, however long the history is")
             for name, found in (("the run did not pass", outputs("push", green=parent)), ("the parent is not green", outputs("push", green=older, passed="7")), ("nightly", outputs("schedule", green=parent, passed="7"))):
                 self.assertNotIn("tested", found, name)
 
